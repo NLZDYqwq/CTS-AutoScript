@@ -432,6 +432,35 @@ namespace CtsStudio.Core
                 Copy(src, obj, "simSkips");
                 Copy(src, obj, "version");
 
+                // 自动领奖励（加速 / 机器人 / 离线奖励）
+                Copy(src, obj, "autoBoost");
+                Copy(src, obj, "autoNanobot");
+                Copy(src, obj, "autoOffline");
+                Copy(src, obj, "dryRun");
+                Copy(src, obj, "lastAutoAction");
+                Copy(src, obj, "boostState");
+                Copy(src, obj, "boostMinutesLeft");
+                Copy(src, obj, "freeBoostAvailable");
+                Copy(src, obj, "nanobotCharges");
+                Copy(src, obj, "nanobotNeedsRecharge");
+                Copy(src, obj, "hasPass");
+                Copy(src, obj, "darwinium");
+
+                // 自动购买
+                Copy(src, obj, "autoUpgrade");
+                Copy(src, obj, "autoGarden");
+                Copy(src, obj, "upgradeBought");
+                Copy(src, obj, "gardenBought");
+                Copy(src, obj, "lastBuyAction");
+
+                // 数据型命令（gardenList 等）的结果：原样转交前端
+                if (src["payload"] != null)
+                {
+                    obj["type"] = "agentData";
+                    obj["payload"] = src["payload"].DeepClone();
+                    return obj.ToJsonString();
+                }
+
                 // 代理明确报错时，把错误原文带给前端
                 if (IsFalse(src["ok"]) && src["error"] != null)
                 {
@@ -451,7 +480,28 @@ namespace CtsStudio.Core
                 ["connected"] = false,
                 ["running"] = false,
                 // 断开时清空仿真信息，避免前端继续按「上一次仿真」把货币灰掉
-                ["simType"] = ""
+                ["simType"] = "",
+
+                // 自动奖励：断开时全部归零/关闭，前端据此显示「未知」而不是残留旧值
+                ["autoBoost"] = "off",
+                ["autoNanobot"] = "off",
+                ["autoOffline"] = "off",
+                ["dryRun"] = true,
+                ["lastAutoAction"] = "",
+                ["boostState"] = "",
+                ["boostMinutesLeft"] = 0,
+                ["freeBoostAvailable"] = false,
+                ["nanobotCharges"] = 0,
+                ["nanobotNeedsRecharge"] = false,
+                ["hasPass"] = false,
+                ["darwinium"] = 0,
+
+                // 自动购买
+                ["autoUpgrade"] = false,
+                ["autoGarden"] = false,
+                ["upgradeBought"] = 0,
+                ["gardenBought"] = 0,
+                ["lastBuyAction"] = ""
             };
             if (!string.IsNullOrEmpty(reason))
             {

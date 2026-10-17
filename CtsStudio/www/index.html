@@ -68,6 +68,14 @@
             <svg class="ic-stop" viewBox="0 0 12 12" aria-hidden="true"><rect x="3.6" y="3.6" width="4.8" height="4.8" rx="1.1" fill="currentColor"></rect></svg>
           </button>
         </div>
+        <div class="nav-sub-item" id="subGarden" data-view="garden" role="button" tabindex="0" aria-label="生命与文明逐项购买配置">
+          <span class="nav-sub-dot"></span>
+          <span class="nav-sub-label">生命 / 文明</span>
+        </div>
+        <div class="nav-sub-item" id="subAuto" data-view="auto" role="button" tabindex="0" aria-label="自动领奖励与自动购买">
+          <span class="nav-sub-dot"></span>
+          <span class="nav-sub-label">自动奖励</span>
+        </div>
       </div>
       <button class="nav-item" data-view="logs">
         <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
@@ -356,6 +364,210 @@
       </section>
 
       <!-- ---------------------- 日志 ---------------------- -->
+      <!-- ===== 自动奖励 ===== -->
+      <section class="view" data-view="auto">
+        <div class="card">
+          <div class="card-head">
+            <h2>自动领奖励</h2>
+            <span class="badge" id="autoPassBadge" data-probe>通行证 未知</span>
+          </div>
+          <p class="hint">
+            三种奖励都遵循同一套模式；「先吃免费」对加速与机器人自动生效，离线奖励的免费与付费是互斥的，不在此列。
+          </p>
+
+          <div class="auto-row">
+            <div class="auto-label">
+              <strong>自动加速</strong>
+              <span class="auto-state" id="boostStateText" data-probe>加速状态未知</span>
+            </div>
+            <div class="segmented" id="autoBoostSeg" role="group" aria-label="自动加速模式">
+              <button class="segment is-active" id="autoBoostMode0" data-mode="0" aria-pressed="true">关</button>
+              <button class="segment" id="autoBoostMode1" data-mode="1" aria-pressed="false">仅免费</button>
+              <button class="segment" id="autoBoostMode2" data-mode="2" aria-pressed="false">仅广告</button>
+              <button class="segment" id="autoBoostMode3" data-mode="3" aria-pressed="false">仅达尔文</button>
+              <button class="segment" id="autoBoostMode4" data-mode="4" aria-pressed="false">仅通行证</button>
+            </div>
+          </div>
+
+          <div class="auto-row">
+            <div class="auto-label">
+              <strong>自动机器人</strong>
+              <span class="auto-state" id="nanoStateText" data-probe>机器人状态未知</span>
+            </div>
+            <div class="segmented" id="autoNanobotSeg" role="group" aria-label="自动机器人模式">
+              <button class="segment is-active" id="autoNanoMode0" data-mode="0" aria-pressed="true">关</button>
+              <button class="segment" id="autoNanoMode1" data-mode="1" aria-pressed="false">仅免费</button>
+              <button class="segment" id="autoNanoMode2" data-mode="2" aria-pressed="false">仅广告</button>
+              <button class="segment" id="autoNanoMode3" data-mode="3" aria-pressed="false">仅达尔文</button>
+              <button class="segment" id="autoNanoMode4" data-mode="4" aria-pressed="false">仅通行证</button>
+            </div>
+          </div>
+
+          <div class="auto-row">
+            <div class="auto-label">
+              <strong>自动离线奖励</strong>
+              <span class="auto-state" id="offlineStateText" data-probe>离线奖励</span>
+            </div>
+            <div class="segmented" id="autoOfflineSeg" role="group" aria-label="自动离线奖励模式">
+              <button class="segment is-active" id="autoOfflineMode0" data-mode="0" aria-pressed="true">关</button>
+              <button class="segment" id="autoOfflineMode1" data-mode="1" aria-pressed="false">仅免费</button>
+              <button class="segment" id="autoOfflineMode2" data-mode="2" aria-pressed="false">仅广告</button>
+              <button class="segment" id="autoOfflineMode3" data-mode="3" aria-pressed="false">仅达尔文</button>
+              <button class="segment" id="autoOfflineMode4" data-mode="4" aria-pressed="false">仅通行证</button>
+            </div>
+          </div>
+
+          <div class="auto-row">
+            <div class="auto-label">
+              <strong>达尔文护栏</strong>
+              <span class="auto-state">余额低于此值时不花费</span>
+            </div>
+            <div class="field-inline">
+              <input type="number" id="darwinFloor" min="0" step="10" value="100" aria-label="达尔文护栏" data-probe>
+              <span class="hint-inline">当前 <b id="darwinNow" data-probe>—</b></span>
+            </div>
+          </div>
+
+          <div class="auto-row">
+            <div class="auto-label">
+              <strong>干跑模式</strong>
+              <span class="auto-state">只记录「本来会做什么」，不真正触发</span>
+            </div>
+            <label class="switch" id="dryRunToggle" data-probe aria-label="干跑模式">
+              <input type="checkbox" id="dryRunToggleInput" checked aria-label="干跑模式">
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+
+          <div class="auto-log">
+            <span class="auto-state">最近一次决策：</span>
+            <code id="lastAutoAction" data-probe>—</code>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>自动购买</h2>
+            <span class="badge" id="buyStats" data-probe>升级 0 · 生命/文明 0</span>
+          </div>
+
+          <div class="auto-row">
+            <div class="auto-label">
+              <strong>自动购买进化 / 技术</strong>
+              <span class="auto-state">只买 UPGRADE 与 UPGRADE_TECH，绝不触碰成就 / 奖杯 / 剧情</span>
+            </div>
+            <label class="switch" id="autoUpgradeToggle" data-probe aria-label="自动购买进化与技术">
+              <input type="checkbox" id="autoUpgradeToggleInput" aria-label="自动购买进化与技术">
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+
+          <div class="auto-row">
+            <div class="auto-label">
+              <strong>自动购买生命 / 文明</strong>
+              <span class="auto-state">具体条目与数量在「道具」页逐项设置</span>
+            </div>
+            <label class="switch" id="autoGardenToggle" data-probe aria-label="自动购买生命与文明">
+              <input type="checkbox" id="autoGardenToggleInput" aria-label="自动购买生命与文明">
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+
+          <div class="auto-row">
+            <div class="auto-label">
+              <strong>购买数量</strong>
+              <span class="auto-state">生命 / 文明每次购买的数量</span>
+            </div>
+            <div class="segmented" id="gardenAmountSeg" role="group" aria-label="购买数量">
+              <button class="segment" data-amount="1" aria-pressed="false">1</button>
+              <button class="segment" data-amount="10" aria-pressed="false">10</button>
+              <button class="segment" data-amount="100" aria-pressed="false">100</button>
+              <button class="segment is-active" data-amount="0" aria-pressed="true">最大</button>
+            </div>
+          </div>
+
+          <div class="auto-row">
+            <div class="auto-label">
+              <strong>购买间隔</strong>
+              <span class="auto-state">每轮自动购买的间隔（秒）</span>
+            </div>
+            <div class="field-inline">
+              <input type="number" id="gardenInterval" min="0.2" max="60" step="0.2" value="1" aria-label="购买间隔" data-probe>
+              <span class="hint-inline">秒</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== 生命 / 文明逐项配置 ===== -->
+      <section class="view" data-view="garden">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <div class="segmented" id="gardenGroupSeg" role="group" aria-label="配置分组">
+              <button class="segment is-active" data-garden-group="life" aria-pressed="true" id="gardenGroupLife">生命</button>
+              <button class="segment" data-garden-group="civ" aria-pressed="false" id="gardenGroupCiv">文明</button>
+            </div>
+            <div class="search-field">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                <circle cx="7" cy="7" r="4.6"></circle><path d="M10.6 10.6L14 14"></path>
+              </svg>
+              <input class="input" id="gardenSearch" type="search" placeholder="搜索名称或 ID…" autocomplete="off">
+            </div>
+          </div>
+          <div class="toolbar-right">
+            <span class="meta-text" id="gardenCount">尚未载入</span>
+            <button class="btn btn-ghost btn-sm" id="gardenSelectAll">全选</button>
+            <button class="btn btn-ghost btn-sm" id="gardenSelectNone">全不选</button>
+            <button class="btn btn-primary btn-sm" id="gardenApply">应用配置</button>
+          </div>
+        </div>
+
+        <div class="card card-flush">
+          <div class="table-wrap table-scroll tall">
+            <table class="table table-sticky" id="gardenTable">
+              <thead>
+                <tr>
+                  <th class="g-col-check"><label class="check-inline" aria-label="全选当前列表">
+                    <input type="checkbox" id="gardenCheckAll" title="全选 / 全不选当前列表">
+                  </label></th>
+                  <th>名称</th>
+                  <th class="num g-col-owned">已拥有</th>
+                  <th class="num g-col-amount">数量</th>
+                  <th class="num g-col-cap">上限</th>
+                  <th class="num g-col-order">次序</th>
+                </tr>
+              </thead>
+              <tbody id="gardenBody">
+                <tr class="empty-row"><td colspan="6">尚未载入</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="pager">
+            <button class="btn btn-ghost btn-sm" id="gardenPrev">上一页</button>
+            <span class="pager-info" id="gardenPageInfo">第 1 / 1 页</span>
+            <button class="btn btn-ghost btn-sm" id="gardenNext">下一页</button>
+            <select class="input select select-sm" id="gardenPageSize">
+              <option value="50">每页 50</option>
+              <option value="100">每页 100</option>
+              <option value="200">每页 200</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2 class="card-title">说明</h2></div>
+          <p class="hint">
+            这里只列出<span id="gardenScopeHint">当前分组</span>中你已经解锁（已拥有 &gt; 0）的条目；
+            未解锁的条目不显示，因为它们现在还买不到。
+          </p>
+          <p class="hint">
+            「数量」覆盖自动购买页的全局数量：填 0 表示跟随全局设置，1 / 10 / 100 表示固定数量。
+            「上限」为 0 表示不限制，达到上限后不再购买。「次序」越小越先买。
+          </p>
+          <p class="hint" id="gardenDirtyHint" hidden>有未应用的修改，请点右上角「应用配置」。</p>
+        </div>
+      </section>
+
       <section class="view" data-view="logs">
         <div class="toolbar">
           <div class="toolbar-left">

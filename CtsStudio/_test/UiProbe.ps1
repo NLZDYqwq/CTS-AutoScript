@@ -20,7 +20,38 @@
 #    Click-Key '#agentToggle'
 # ============================================================================
 
-$script:ProbePath = Join-Path $env:APPDATA 'CtsStudio\ui-probe.json'
+# 探针文件位置取决于宿主的数据目录：
+# 正常情况下是 %APPDATA%\CtsStudio，但当 %APPDATA% 不可写时宿主会回落到
+# %LOCALAPPDATA% 或程序目录下的 .CtsStudioData（见 AppSettings.ResolveConfigDir）。
+# 所以这里取「最新生成」的那一份，而不是写死 %APPDATA%。
+function Get-ProbePath {
+    $candidates = @(
+        (Join-Path $env:APPDATA      'CtsStudio\ui-probe.json'),
+        (Join-Path $env:LOCALAPPDATA 'CtsStudio\ui-probe.json')
+    )
+    # 注意：本脚本常以 Invoke-Expression 加载，此时 $PSScriptRoot 为空，
+    # 程序目录只能从「已运行进程的可执行路径」反推；拿不到就跳过。
+    try {
+        $proc = Get-Process CtsStudio -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($proc -and $proc.Path) {
+            $exeDir = Split-Path -Parent $proc.Path
+            $candidates += (Join-Path $exeDir '.CtsStudioData\ui-probe.json')
+            $candidates += (Join-Path (Split-Path -Parent $exeDir) '.CtsStudioData\ui-probe.json')
+        }
+    } catch { }
+
+    $best = $null; $newest = [DateTime]::MinValue
+    foreach ($c in $candidates) {
+        if (Test-Path $c) {
+            $t = (Get-Item $c).LastWriteTime
+            if ($t -gt $newest) { $newest = $t; $best = $c }
+        }
+    }
+    if ($best) { return $best }
+    return $candidates[0]
+}
+
+$script:ProbePath = Get-ProbePath
 $script:Probe = $null
 
 # ---- Win32 / 输入注入 ------------------------------------------------------
@@ -179,7 +210,7 @@ function Refresh-Probe {
         }
     }
 
-    $script:Probe = Get-Content -Raw -Encoding UTF8 $script:ProbePath | ConvertFrom-Json
+    $script:ProbePath = Get-ProbePath; $script:Probe = Get-Content -Raw -Encoding UTF8 $script:ProbePath | ConvertFrom-Json
     return $script:Probe
 }
 

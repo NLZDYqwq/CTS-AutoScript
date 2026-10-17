@@ -29,6 +29,13 @@ namespace CtsAgent
         /// <summary>命令自带的 value 字段原文（数字、true/false 或货币目标名），无则 null。</summary>
         public string Value;
 
+        /// <summary>
+        /// 数据型命令（如 gardenList）的执行结果。
+        /// 放在这里而不是 Value，是因为 Value 是「入参」，两者语义不同，
+        /// 且 BuildResponse 不会回传 Value。
+        /// </summary>
+        public string Data;
+
         /// <summary>主线程执行失败时写入的错误描述（成功为空）。</summary>
         private string _error = "";
 
@@ -127,6 +134,33 @@ namespace CtsAgent
         public long SimSkips;
         public string Version = "1.0.0";
 
+        // ---- 自动领奖励（加速 / 机器人 / 离线奖励）----
+        public string AutoBoost = "off";
+        public string AutoNanobot = "off";
+        public string AutoOffline = "off";
+        /// <summary>干跑模式（只记录不执行）。</summary>
+        public bool DryRun = true;
+        /// <summary>最近一次自动决策。</summary>
+        public string LastAutoAction = "";
+        /// <summary>加速状态：active / expired / unknown。</summary>
+        public string BoostState = "";
+        public double BoostMinutesLeft;
+        /// <summary>当前世界的一次性免费加速是否还没用掉。</summary>
+        public bool FreeBoostAvailable;
+        public int NanobotCharges;
+        public bool NanobotNeedsRecharge;
+        /// <summary>是否持有通行证（noAdsActive）。</summary>
+        public bool HasPass;
+        /// <summary>达尔文元素余额（bank.c）。</summary>
+        public double Darwinium;
+
+        // ---- 自动购买 ----
+        public bool AutoUpgrade;
+        public bool AutoGarden;
+        public long UpgradeBought;
+        public long GardenBought;
+        public string LastBuyAction = "";
+
         public AgentStatus Clone()
         {
             // 逐字段复制而不是 MemberwiseClone：成员全是值类型 / 不可变 string，浅拷贝即可，
@@ -148,6 +182,23 @@ namespace CtsAgent
             c.SimType = SimType;
             c.SimSkips = SimSkips;
             c.Version = Version;
+            c.AutoBoost = AutoBoost;
+            c.AutoNanobot = AutoNanobot;
+            c.AutoOffline = AutoOffline;
+            c.DryRun = DryRun;
+            c.LastAutoAction = LastAutoAction;
+            c.BoostState = BoostState;
+            c.BoostMinutesLeft = BoostMinutesLeft;
+            c.FreeBoostAvailable = FreeBoostAvailable;
+            c.NanobotCharges = NanobotCharges;
+            c.NanobotNeedsRecharge = NanobotNeedsRecharge;
+            c.HasPass = HasPass;
+            c.Darwinium = Darwinium;
+            c.AutoUpgrade = AutoUpgrade;
+            c.AutoGarden = AutoGarden;
+            c.UpgradeBought = UpgradeBought;
+            c.GardenBought = GardenBought;
+            c.LastBuyAction = LastBuyAction;
             return c;
         }
     }
@@ -479,6 +530,13 @@ namespace CtsAgent
             {
                 return BuildResponse(false, command.Error);
             }
+
+            // 数据型命令（gardenList 等）：执行结果放在 command.Data 里，
+            // 通过独立的 payload 字段一次性回传。空则走普通成功响应。
+            if (!string.IsNullOrEmpty(command.Data))
+            {
+                return BuildDataResponse(command.Data);
+            }
             return BuildResponse(true, "");
         }
 
@@ -492,6 +550,13 @@ namespace CtsAgent
         }
 
         // ================= 响应构造 =================
+
+        /// <summary>数据型响应：把执行结果放在 payload 字段里回传（一行 JSON）。</summary>
+        private string BuildDataResponse(string payload)
+        {
+            return "{\"ok\":true,\"connected\":true,\"payload\":"
+                 + MiniJson.Quote(payload ?? "") + "}";
+        }
 
         /// <summary>失败响应：只带 ok=false / error，客户端据此报错。</summary>
         private string ErrorResponse(string message)
@@ -526,6 +591,23 @@ namespace CtsAgent
             sb.Append(",\"simType\":").Append(MiniJson.Quote(s.SimType ?? ""));
             sb.Append(",\"simSkips\":").Append(s.SimSkips.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"version\":").Append(MiniJson.Quote(_version));
+            sb.Append(",\"autoBoost\":").Append(MiniJson.Quote(s.AutoBoost ?? "off"));
+            sb.Append(",\"autoNanobot\":").Append(MiniJson.Quote(s.AutoNanobot ?? "off"));
+            sb.Append(",\"autoOffline\":").Append(MiniJson.Quote(s.AutoOffline ?? "off"));
+            sb.Append(",\"dryRun\":").Append(s.DryRun ? "true" : "false");
+            sb.Append(",\"lastAutoAction\":").Append(MiniJson.Quote(s.LastAutoAction ?? ""));
+            sb.Append(",\"boostState\":").Append(MiniJson.Quote(s.BoostState ?? ""));
+            sb.Append(",\"boostMinutesLeft\":").Append(NumD(s.BoostMinutesLeft));
+            sb.Append(",\"freeBoostAvailable\":").Append(s.FreeBoostAvailable ? "true" : "false");
+            sb.Append(",\"nanobotCharges\":").Append(s.NanobotCharges.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"nanobotNeedsRecharge\":").Append(s.NanobotNeedsRecharge ? "true" : "false");
+            sb.Append(",\"hasPass\":").Append(s.HasPass ? "true" : "false");
+            sb.Append(",\"darwinium\":").Append(NumD(s.Darwinium));
+            sb.Append(",\"autoUpgrade\":").Append(s.AutoUpgrade ? "true" : "false");
+            sb.Append(",\"autoGarden\":").Append(s.AutoGarden ? "true" : "false");
+            sb.Append(",\"upgradeBought\":").Append(s.UpgradeBought.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"gardenBought\":").Append(s.GardenBought.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"lastBuyAction\":").Append(MiniJson.Quote(s.LastBuyAction ?? ""));
             if (!ok)
             {
                 // 只在失败时附加 error 字段，成功响应保持与协议文档完全一致的字段集
@@ -533,6 +615,13 @@ namespace CtsAgent
             }
             sb.Append('}');
             return sb.ToString();
+        }
+
+        /// <summary>double 按不变文化输出；NaN/Infinity 输出为 0，避免产生非法 JSON。</summary>
+        private static string NumD(double v)
+        {
+            if (double.IsNaN(v) || double.IsInfinity(v)) return "0";
+            return v.ToString("0.###", CultureInfo.InvariantCulture);
         }
 
         /// <summary>数字按不变文化输出（避免某些区域设置写出 "10,5" 这种非法 JSON）。</summary>

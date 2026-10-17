@@ -116,6 +116,23 @@ namespace CtsAgent
         private float _configTimer;
         private const float ConfigFlushSeconds = 1.5f;
 
+        /// <summary>自动领奖励（加速 / 机器人 / 离线奖励）。全部在主线程 Tick。</summary>
+        private AutoReward _autoReward;
+
+        private ConfigEntry<string> _cfgAutoBoost;
+        private ConfigEntry<string> _cfgAutoNanobot;
+        private ConfigEntry<string> _cfgAutoOffline;
+        private ConfigEntry<bool> _cfgAutoDryRun;
+        private ConfigEntry<int> _cfgDarwinFloor;
+
+        /// <summary>自动购买（进化/技术 + 生命/文明）。</summary>
+        private AutoBuy _autoBuy;
+        private ConfigEntry<bool> _cfgBuyUpgrade;
+        private ConfigEntry<bool> _cfgBuyGarden;
+        private ConfigEntry<int> _cfgGardenAmount;
+        private ConfigEntry<float> _cfgGardenInterval;
+        private ConfigEntry<string> _cfgGardenJson;
+
         // ================= 生命周期 =================
 
         private void Awake()
@@ -145,6 +162,35 @@ namespace CtsAgent
                 "不属于当前仿真类型的货币会被自动跳过（不会产生无效点击）。" +
                 "桌面程序会改写并持久化此项。");
 
+            // ---- 自动领奖励配置（默认全关；DryRun 默认 true，先观察再放行真实点击）----
+            _cfgAutoBoost = Config.Bind("AutoReward", "AutoBoost", "off",
+                "自动加速模式：off / 1 仅免费 / 2 仅广告 / 3 仅达尔文 / 4 仅通行证。" +
+                "模式 2 / 3 在有通行证时优先用通行证（游戏无广告入口，无通行证时模式 2 停手）。" +
+                "所有模式都会先吃掉一次性免费机会。");
+            _cfgAutoNanobot = Config.Bind("AutoReward", "AutoNanobot", "off",
+                "自动机器人模式，取值同 AutoBoost。");
+            _cfgAutoOffline = Config.Bind("AutoReward", "AutoOffline", "off",
+                "自动领取离线/待机奖励，取值同 AutoBoost。");
+            _cfgAutoDryRun = Config.Bind("AutoReward", "DryRun", true,
+                "干跑模式：只记录「本来会做什么」写日志，不真正触发。" +
+                "免费加速机会不可再生（用掉即永久失去），首次启用请先观察日志确认判断正确再关闭此项。");
+            _cfgDarwinFloor = Config.Bind("AutoReward", "DarwinFloor", 100,
+                "达尔文元素花费护栏：余额低于此值时不花费。");
+
+            // ---- 自动购买配置 ----
+            _cfgBuyUpgrade = Config.Bind("AutoBuy", "UpgradeEnabled", false,
+                "自动购买「进化 / 技术」里的升级。只购买 CategoryType 为 UPGRADE / UPGRADE_TECH 的条目，" +
+                "绝不触碰成就 / 奖杯 / 目标 / 剧情等类别（旧版事故的红线）。");
+            _cfgBuyGarden = Config.Bind("AutoBuy", "GardenEnabled", false,
+                "自动购买「生命 / 文明」。具体买哪些、买多少由 GardenConfigJson 决定。");
+            _cfgGardenAmount = Config.Bind("AutoBuy", "GardenDefaultAmount", 0,
+                "生命/文明的默认每次购买数量：1 / 10 / 100，0 表示 max。");
+            _cfgGardenInterval = Config.Bind("AutoBuy", "GardenIntervalSeconds", 1f,
+                "生命/文明的自动购买间隔（秒）。");
+            _cfgGardenJson = Config.Bind("AutoBuy", "GardenConfigJson", "",
+                "逐项配置（JSON）：{\"type\":{\"a\":数量,\"c\":上限,\"s\":是否选中,\"o\":次序}}。" +
+                "由桌面程序写入，a=0 表示 max，c=0 表示无上限。");
+
             // ---- 运行时真值初始化 ----
             _running = _cfgEnabled.Value;
             _rate = Mathf.Clamp(_cfgClicksPerSecond.Value, MinCps, MaxCps);
@@ -161,6 +207,14 @@ namespace CtsAgent
             {
                 Log.LogWarning($"[CTS Agent] 设置 runInBackground 失败（忽略）: {e.Message}");
             }
+
+            // ---- 自动领奖励 ----
+            _autoReward = new AutoReward(Log);
+            ApplyAutoRewardConfig();
+
+            // ---- 自动购买 ----
+            _autoBuy = new AutoBuy(Log);
+            ApplyAutoBuyConfig();
 
             // ---- 命名管道服务端 ----
             try
@@ -255,6 +309,26 @@ namespace CtsAgent
                 {
                     FlushConfig();
                 }
+            }
+
+            // ---- 自动领奖励（独立于自动点击，两者可同时开）----
+            // 状态刷新始终进行：前端要能看到通行证/达尔文/机器人状态，即使功能全关。
+            if (_autoReward != null)
+            {
+                if (_autoReward.AnyEnabled)
+                {
+                    _autoReward.Tick(dt);
+                }
+                else
+                {
+                    _autoReward.TickStatusOnly(dt);
+                }
+            }
+
+            // ---- 自动购买（进化/技术、生命/文明）----
+            if (_autoBuy != null && _autoBuy.AnyEnabled)
+            {
+                _autoBuy.Tick(dt);
             }
 
             // ---- 自动点击（节流算法逐字移植自原 Plugin.cs:210-232）----
@@ -447,11 +521,402 @@ namespace CtsAgent
                 case "ping":
                     break;
 
+                case "setAutoBoost":
+                case "setAutoNanobot":
+                case "setAutoOffline":
+                    {
+                        var mode = ParseAutoMode(cmd.Value);
+                        if (cmd.Value != null && mode == AutoMode.Off &&
+                            !string.Equals(cmd.Value.Trim(), "off", StringComparison.OrdinalIgnoreCase) &&
+                            cmd.Value.Trim() != "0")
+                        {
+                            cmd.Error = cmd.Cmd + " 的取值非法: " + cmd.Value + "（可用 off/1/2/3/4）";
+                            break;
+                        }
+                        if (cmd.Cmd == "setAutoBoost") _cfgAutoBoost.Value = ModeToText(mode);
+                        else if (cmd.Cmd == "setAutoNanobot") _cfgAutoNanobot.Value = ModeToText(mode);
+                        else _cfgAutoOffline.Value = ModeToText(mode);
+
+                        ApplyAutoRewardConfig();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：{cmd.Cmd} = {mode}");
+                    }
+                    break;
+
+                case "setAutoDryRun":
+                    {
+                        bool v;
+                        if (!cmd.TryGetBool(out v)) { cmd.Error = "setAutoDryRun 缺少布尔字段 value"; break; }
+                        _cfgAutoDryRun.Value = v;
+                        ApplyAutoRewardConfig();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：干跑模式 = {v}");
+                    }
+                    break;
+
+                case "setDarwinFloor":
+                    {
+                        double v;
+                        if (!cmd.TryGetDouble(out v)) { cmd.Error = "setDarwinFloor 缺少数值字段 value"; break; }
+                        _cfgDarwinFloor.Value = Mathf.Max(0, (int)v);
+                        ApplyAutoRewardConfig();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：达尔文护栏 = {_cfgDarwinFloor.Value}");
+                    }
+                    break;
+
+                case "setAutoUpgrade":
+                    {
+                        bool v;
+                        if (!cmd.TryGetBool(out v)) { cmd.Error = "setAutoUpgrade 缺少布尔字段 value"; break; }
+                        _cfgBuyUpgrade.Value = v;
+                        ApplyAutoBuyConfig();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：自动购买升级 = {v}");
+                    }
+                    break;
+
+                case "setAutoGarden":
+                    {
+                        bool v;
+                        if (!cmd.TryGetBool(out v)) { cmd.Error = "setAutoGarden 缺少布尔字段 value"; break; }
+                        _cfgBuyGarden.Value = v;
+                        ApplyAutoBuyConfig();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：自动购买生命/文明 = {v}");
+                    }
+                    break;
+
+                case "setGardenAmount":
+                    {
+                        double v;
+                        if (!cmd.TryGetDouble(out v)) { cmd.Error = "setGardenAmount 缺少数值字段 value"; break; }
+                        _cfgGardenAmount.Value = Mathf.Max(0, (int)v);
+                        ApplyAutoBuyConfig();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：生命/文明默认购买数量 = {_cfgGardenAmount.Value}");
+                    }
+                    break;
+
+                case "setGardenInterval":
+                    {
+                        double v;
+                        if (!cmd.TryGetDouble(out v)) { cmd.Error = "setGardenInterval 缺少数值字段 value"; break; }
+                        _cfgGardenInterval.Value = Mathf.Clamp((float)v, 0.2f, 60f);
+                        ApplyAutoBuyConfig();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：生命/文明购买间隔 = {_cfgGardenInterval.Value}s");
+                    }
+                    break;
+
+                case "setGardenConfig":
+                    {
+                        if (cmd.Value == null) { cmd.Error = "setGardenConfig 缺少字段 value"; break; }
+                        _cfgGardenJson.Value = cmd.Value;
+                        ApplyAutoBuyConfig();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：生命/文明逐项配置已更新（{_autoBuy.GardenConfig.Count} 项）");
+                    }
+                    break;
+
+                case "debugClearBoost":
+                    {
+                        // ⚠ 仅用于自动化测试：把当前加速余量清零并置为已过期，
+                        // 以便在有限时间内验证四种加速模式。不是面向用户的功能。
+                        try
+                        {
+                            var wv = AutoReward.GetSingletonPublic("UIWatchVideo");
+                            if (wv == null) { cmd.Error = "UIWatchVideo 未找到"; break; }
+                            var t = wv.GetType();
+                            var mf = t.GetField("minutesLeft", System.Reflection.BindingFlags.Public |
+                                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                            if (mf != null) mf.SetValue(wv, 0.0);
+                            var tf = t.GetField("timeOut", System.Reflection.BindingFlags.Public |
+                                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                            if (tf != null) tf.SetValue(wv, true);
+                            _statusDirty = true;
+                            Log.LogInfo("[CTS Agent] 【测试】已清空加速余量");
+                        }
+                        catch (Exception e)
+                        {
+                            cmd.Error = "清空加速失败: " + (e.InnerException?.Message ?? e.Message);
+                        }
+                    }
+                    break;
+
+                case "debugDecide":
+                    {
+                        // 【测试专用】把 Decide / DecideOffline 在 8 组组合下的结果直接打出来。
+                        // 纯函数，不读也不改任何游戏状态，因此结果是确定的、可复现的。
+                        var sb = new System.Text.StringBuilder();
+                        sb.AppendLine("===== 决策矩阵（加速 / 机器人，免费不可用时）=====");
+                        foreach (var free in new[] { true, false })
+                        {
+                            foreach (var pass in new[] { true, false })
+                            {
+                                foreach (var m in new[] { AutoMode.FreeOnly, AutoMode.AdOnly, AutoMode.DarwinOnly, AutoMode.PassOnly })
+                                {
+                                    var r = AutoReward.Decide(m, free, pass, 1000, true);
+                                    sb.AppendLine($"  免费={free,-5} 通行证={pass,-5} 模式{(int)m} → {r}");
+                                }
+                            }
+                        }
+                        sb.AppendLine("===== 决策矩阵（离线奖励）=====");
+                        foreach (var pass in new[] { true, false })
+                        {
+                            foreach (var m in new[] { AutoMode.FreeOnly, AutoMode.AdOnly, AutoMode.DarwinOnly, AutoMode.PassOnly })
+                            {
+                                var r = AutoReward.DecideOffline(m, pass, 1000);
+                                sb.AppendLine($"  通行证={pass,-5} 模式{(int)m} → {r}");
+                            }
+                        }
+                        Log.LogInfo(sb.ToString());
+                        _statusDirty = true;
+                    }
+                    break;
+
+                case "debugForcePass":
+                    {
+                        // 【测试专用】强制指定「有无通行证」参与决策，不修改任何游戏状态。
+                        // value: "true" / "false" / "auto"
+                        string v = (cmd.Value ?? "").Trim().ToLowerInvariant();
+                        if (v == "auto" || v == "")
+                        {
+                            _autoReward.DebugForcePass = null;
+                        }
+                        else if (v == "true" || v == "1")
+                        {
+                            _autoReward.DebugForcePass = true;
+                        }
+                        else if (v == "false" || v == "0")
+                        {
+                            _autoReward.DebugForcePass = false;
+                        }
+                        else
+                        {
+                            cmd.Error = "debugForcePass 取值应为 true / false / auto";
+                            break;
+                        }
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 【测试】通行证判定覆盖 = {v}");
+                    }
+                    break;
+
+                case "debugSetPass":
+                    {
+                        // ⚠ 仅用于自动化测试：临时给/去掉通行证时长，验证四种模式的组合行为。
+                        // 这是维护者自测工具，不是面向用户的功能。
+                        double mins;
+                        if (!cmd.TryGetDouble(out mins)) { cmd.Error = "debugSetPass 缺少数值字段 value（分钟，可为负）"; break; }
+                        try
+                        {
+                            var som = AutoReward.GetSingletonPublic("SpecialOfferManager");
+                            if (som == null) { cmd.Error = "SpecialOfferManager 未找到"; break; }
+                            var t = som.GetType();
+                            var flags = System.Reflection.BindingFlags.Public |
+                                        System.Reflection.BindingFlags.NonPublic |
+                                        System.Reflection.BindingFlags.Instance;
+
+                            // 直接改写 noAdsActive 字段。
+                            // 说明：真实通行证由服务器签发，GiftNoAds* 只能本地加时长、无法真正撤销；
+                            // 这里绕过服务器，仅用于验证「无通行证」分支的行为。
+                            // ⚠ 只改内存字段，不落盘、不改存档，重启游戏即恢复真实状态。
+                            var f = t.GetField("noAdsActive", flags);
+                            if (f == null) { cmd.Error = "noAdsActive 字段不存在"; break; }
+                            f.SetValue(som, mins > 0);
+
+                            // 兜底：若是属性则走 setter
+                            if (f == null)
+                            {
+                                var p = t.GetProperty("noAdsActive", flags);
+                                p?.SetValue(som, mins > 0, null);
+                            }
+
+                            _statusDirty = true;
+                            Log.LogInfo($"[CTS Agent] 【测试】noAdsActive 模拟为 {(mins > 0)}");
+                        }
+                        catch (Exception e)
+                        {
+                            cmd.Error = "调整通行证失败: " + (e.InnerException?.Message ?? e.Message);
+                        }
+                    }
+                    break;
+
+                case "gardenList":
+                    {
+                        // 分页列出生命 / 文明条目，供前端「自动购买」页逐项配置。
+                        // value 形如 "life,0,100" 或 "civ,1,100"（类型,页,每页数）。
+                        string v = cmd.Value ?? "life,0,100";
+                        var parts = v.Split(',');
+                        bool life = parts.Length < 1 || parts[0].Trim() != "civ";
+                        int pg = 0, sz = 100;
+                        if (parts.Length > 1) int.TryParse(parts[1], out pg);
+                        if (parts.Length > 2) int.TryParse(parts[2], out sz);
+
+                        string result;
+                        try
+                        {
+                            result = Probe.GardenList(pg, sz, life);
+                        }
+                        catch (Exception ex)
+                        {
+                            cmd.Error = "gardenList 失败: " + (ex.InnerException?.Message ?? ex.Message);
+                            break;
+                        }
+
+                        // 结果已被分页约束；仍做上限保护，超过则截断并提示
+                        if (result.Length > 3500)
+                        {
+                            result = result.Substring(0, 3400) + "\nTRUNCATED";
+                        }
+                        cmd.Data = result;       // 通过独立 payload 字段回传
+                        _statusDirty = true;
+                    }
+                    break;
+
+                case "probe":
+                    // 只读探测：把加速 / 机器人 / 离线奖励 / 通行证的真实结构写进日志。
+                    // 不修改任何游戏状态，供开发期确定反射目标。
+                    try
+                    {
+                        Log.LogInfo(Probe.Run());
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.LogError("[CTS Agent] 探针失败: " + ex);
+                    }
+                    _statusDirty = true;
+                    break;
+
                 default:
                     cmd.Error = "未知命令: " + cmd.Cmd;
                     Log.LogWarning($"[CTS Agent] 收到未知命令: {cmd.Cmd}");
                     break;
             }
+        }
+
+        /// <summary>把配置项同步到 AutoReward 运行时对象。</summary>
+        private void ApplyAutoRewardConfig()
+        {
+            if (_autoReward == null) return;
+            _autoReward.BoostMode = ParseAutoMode(_cfgAutoBoost?.Value);
+            _autoReward.NanobotMode = ParseAutoMode(_cfgAutoNanobot?.Value);
+            _autoReward.OfflineMode = ParseAutoMode(_cfgAutoOffline?.Value);
+            _autoReward.DryRun = _cfgAutoDryRun == null || _cfgAutoDryRun.Value;
+            _autoReward.DarwinFloor = _cfgDarwinFloor == null ? 100 : _cfgDarwinFloor.Value;
+        }
+
+        private static string ModeToText(AutoMode m)
+        {
+            return m == AutoMode.Off ? "off" : ((int)m).ToString();
+        }
+
+        /// <summary>把自动购买配置同步到 AutoBuy 运行时对象。</summary>
+        private void ApplyAutoBuyConfig()
+        {
+            if (_autoBuy == null) return;
+            _autoBuy.UpgradeEnabled = _cfgBuyUpgrade != null && _cfgBuyUpgrade.Value;
+            _autoBuy.GardenEnabled = _cfgBuyGarden != null && _cfgBuyGarden.Value;
+            _autoBuy.GardenDefaultAmount = _cfgGardenAmount == null ? 0 : _cfgGardenAmount.Value;
+            _autoBuy.GardenInterval = _cfgGardenInterval == null ? 1f : _cfgGardenInterval.Value;
+
+            _autoBuy.GardenConfig.Clear();
+            string json = _cfgGardenJson?.Value;
+            if (!string.IsNullOrWhiteSpace(json))
+            {
+                foreach (var kv in ParseGardenConfig(json))
+                {
+                    _autoBuy.GardenConfig[kv.Key] = kv.Value;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 解析逐项配置。为避免引入 JSON 依赖，这里用一个极简解析：
+        /// {"type":{"a":N,"c":N,"s":true,"o":N}, ...}
+        /// 解析失败的条目直接忽略（宁可少买，不可乱买）。
+        /// </summary>
+        private static Dictionary<string, AutoBuy.GardenItemCfg> ParseGardenConfig(string json)
+        {
+            var result = new Dictionary<string, AutoBuy.GardenItemCfg>(StringComparer.Ordinal);
+            try
+            {
+                int i = 0;
+                while (i < json.Length)
+                {
+                    int q1 = json.IndexOf('"', i);
+                    if (q1 < 0) break;
+                    int q2 = json.IndexOf('"', q1 + 1);
+                    if (q2 < 0) break;
+                    string type = json.Substring(q1 + 1, q2 - q1 - 1);
+                    int brace = json.IndexOf('{', q2);
+                    if (brace < 0) break;
+                    int close = json.IndexOf('}', brace);
+                    if (close < 0) break;
+
+                    string body = json.Substring(brace + 1, close - brace - 1);
+                    var cfg = new AutoBuy.GardenItemCfg();
+                    cfg.Amount = ReadJsonInt(body, "a", 0);
+                    cfg.Cap = ReadJsonInt(body, "c", 0);
+                    cfg.Selected = ReadJsonBool(body, "s", true);
+                    cfg.Order = ReadJsonInt(body, "o", 0);
+                    result[type] = cfg;
+
+                    i = close + 1;
+                }
+            }
+            catch (Exception e)
+            {
+                Log.LogWarning("[CTS Agent] 解析 GardenConfigJson 失败（忽略）: " + e.Message);
+            }
+            return result;
+        }
+
+        private static int ReadJsonInt(string body, string key, int fallback)
+        {
+            string pat = "\"" + key + "\"";
+            int k = body.IndexOf(pat, StringComparison.Ordinal);
+            if (k < 0) return fallback;
+            int colon = body.IndexOf(':', k);
+            if (colon < 0) return fallback;
+            int end = colon + 1;
+            while (end < body.Length && (char.IsWhiteSpace(body[end]) || body[end] == ' ')) end++;
+            int start = end;
+            while (end < body.Length && (char.IsDigit(body[end]) || body[end] == '-')) end++;
+            if (end <= start) return fallback;
+            int v;
+            return int.TryParse(body.Substring(start, end - start), out v) ? v : fallback;
+        }
+
+        private static bool ReadJsonBool(string body, string key, bool fallback)
+        {
+            string pat = "\"" + key + "\"";
+            int k = body.IndexOf(pat, StringComparison.Ordinal);
+            if (k < 0) return fallback;
+            int colon = body.IndexOf(':', k);
+            if (colon < 0) return fallback;
+            string rest = body.Substring(colon + 1).TrimStart();
+            if (rest.StartsWith("true", StringComparison.OrdinalIgnoreCase)) return true;
+            if (rest.StartsWith("false", StringComparison.OrdinalIgnoreCase)) return false;
+            return fallback;
+        }
+
+        /// <summary>解析模式取值：off / 1 / 2 / 3 / 4（大小写不敏感；非法值按 off 处理）。</summary>
+        private static AutoMode ParseAutoMode(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return AutoMode.Off;
+            string s = raw.Trim().ToLowerInvariant();
+            if (s == "off" || s == "0" || s == "false" || s == "none") return AutoMode.Off;
+            int n;
+            if (int.TryParse(s, out n) && n >= 1 && n <= 4) return (AutoMode)n;
+            switch (s)
+            {
+                case "free": return AutoMode.FreeOnly;
+                case "ad": return AutoMode.AdOnly;
+                case "darwin": return AutoMode.DarwinOnly;
+                case "pass": return AutoMode.PassOnly;
+            }
+            return AutoMode.Off;
         }
 
         private void MarkConfigDirty()
@@ -527,6 +992,31 @@ namespace CtsAgent
             status.SimType = _simType ?? "";
             status.SimSkips = _simSkips;
             status.Version = PluginVersion;
+
+            if (_autoReward != null)
+            {
+                status.AutoBoost = ModeToText(_autoReward.BoostMode);
+                status.AutoNanobot = ModeToText(_autoReward.NanobotMode);
+                status.AutoOffline = ModeToText(_autoReward.OfflineMode);
+                status.DryRun = _autoReward.DryRun;
+                status.LastAutoAction = _autoReward.LastAction ?? "";
+                status.BoostState = _autoReward.BoostState ?? "";
+                status.BoostMinutesLeft = _autoReward.BoostMinutesLeft;
+                status.FreeBoostAvailable = _autoReward.FreeBoostAvailable;
+                status.NanobotCharges = _autoReward.NanobotCharges;
+                status.NanobotNeedsRecharge = _autoReward.NanobotNeedsRecharge;
+                status.HasPass = _autoReward.HasPass;
+                status.Darwinium = _autoReward.Darwinium;
+            }
+
+            if (_autoBuy != null)
+            {
+                status.AutoUpgrade = _autoBuy.UpgradeEnabled;
+                status.AutoGarden = _autoBuy.GardenEnabled;
+                status.UpgradeBought = _autoBuy.UpgradeBought;
+                status.GardenBought = _autoBuy.GardenBought;
+                status.LastBuyAction = _autoBuy.LastBuyAction ?? "";
+            }
 
             server.Publish(status);
         }

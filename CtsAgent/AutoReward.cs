@@ -1,0 +1,620 @@
+using System;
+using System.Reflection;
+using BepInEx.Logging;
+using UnityEngine;
+
+namespace CtsAgent
+{
+    /// <summary>自动领奖励的模式。数值与前端/协议一致（off=0）。</summary>
+    internal enum AutoMode
+    {
+        Off = 0,
+        FreeOnly = 1,     // 仅自动使用免费
+        AdOnly = 2,       // 仅自动看广告
+        DarwinOnly = 3,   // 仅自动使用达尔文元素
+        PassOnly = 4,     // 仅自动使用通行证
+    }
+
+    /// <summary>一次自动决策的结果（便于日志与前端显示）。</summary>
+    internal enum AutoAction
+    {
+        None,
+        ClaimFree,      // 领取一次性免费
+        UsePass,        // 用通行证免费获得
+        UseDarwin,      // 花达尔文元素
+        WatchAd,        // 看广告（当前游戏版本各路径实际不存在，保留语义）
+        SkipNoPass,     // 无通行证且模式不允许其他手段 → 跳过
+        SkipNoDarwin,   // 达尔文低于护栏 → 跳过
+        SkipNotReady,   // 面板/状态未就绪
+    }
+
+    /// <summary>
+    /// 自动领奖励：加速 / 机器人 / 离线奖励。
+    ///
+    /// ── 设计约束（务必遵守）──
+    /// 1) 只调用游戏自身的按钮回调方法（与真人点按钮完全同一条路径），
+    ///    不自己加 buff、不改数值、不写存档。
+    /// 2) 免费机会不可再生：kfreeboost* 一旦写 true 就永久失去，
+    ///    所以决策与执行分离，并支持 DryRun（只决策不执行）。
+    /// 3) 全部在主线程（Update 内）调用。
+    /// </summary>
+    internal sealed class AutoReward
+    {
+        private const BindingFlags All =
+            BindingFlags.Public | BindingFlags.NonPublic |
+            BindingFlags.Instance | BindingFlags.Static;
+
+        /// <summary>同一动作最小间隔（秒）。避免面板连弹。 */
+        private const float MinActionInterval = 2f;
+        /// <summary>失败后的退避时间（秒）。</summary>
+        private const float FailBackoff = 30f;
+        /// <summary>没有可做动作时的检查间隔（秒）。*/
+        private const float IdleCheckInterval = 1f;
+
+        private readonly ManualLogSource _log;
+
+        public AutoMode BoostMode = AutoMode.Off;
+        public AutoMode NanobotMode = AutoMode.Off;
+        public AutoMode OfflineMode = AutoMode.Off;
+
+        /// <summary>达尔文元素花费护栏：余额低于此值不花。</summary>
+        public int DarwinFloor = 100;
+
+        /// <summary>干跑：只记录「本来会做什么」，不真正触发。</summary>
+        public bool DryRun = true;
+
+        /// <summary>
+        /// 【测试专用】强制把「有无通行证」当作指定值参与决策。
+        /// null = 用真实状态。
+        /// 存在的理由：真实通行证由服务器签发，本地改 noAdsActive 会被游戏每帧覆盖，
+        /// 没法可靠地验证「无通行证」分支。这个开关只影响本插件的判断，不触碰任何游戏状态。
+        /// </summary>
+        public bool? DebugForcePass;
+
+        // ---- 运行时状态（供状态回报）----
+        public string LastAction = "";
+        public string BoostState = "";
+        public double BoostMinutesLeft;
+        public bool FreeBoostAvailable;
+        public int NanobotCharges;
+        public bool NanobotNeedsRecharge;
+        public bool HasPass;
+        public double Darwinium;
+
+        private float _timer;
+        private float _boostCooldown;
+        private float _nanoCooldown;
+        private float _offlineCooldown;
+
+        public AutoReward(ManualLogSource log)
+        {
+            _log = log;
+        }
+
+        public bool AnyEnabled
+        {
+            get { return BoostMode != AutoMode.Off || NanobotMode != AutoMode.Off || OfflineMode != AutoMode.Off; }
+        }
+
+        /// <summary>
+        /// 状态刷新：即使三个模式全关也要跑，否则前端看不到
+        /// 「有没有通行证 / 达尔文多少 / 机器人剩几次」这些只读信息。
+        /// </summary>
+        public void TickStatusOnly(float dt)
+        {
+            _statusTimer += dt;
+            if (_statusTimer < StatusInterval) return;
+            _statusTimer = 0f;
+            RefreshState();
+        }
+
+        private float _statusTimer;
+        private const float StatusInterval = 1f;
+
+        // ================= 主入口 =================
+
+        /// <summary>每帧调用（主线程）。</summary>
+        public void Tick(float dt)
+        {
+            _timer += dt;
+            if (_timer < IdleCheckInterval)
+            {
+                return;
+            }
+            _timer = 0f;
+
+            _boostCooldown = Mathf.Max(0f, _boostCooldown - IdleCheckInterval);
+            _nanoCooldown = Mathf.Max(0f, _nanoCooldown - IdleCheckInterval);
+            _offlineCooldown = Mathf.Max(0f, _offlineCooldown - IdleCheckInterval);
+
+            RefreshState();
+
+            if (BoostMode != AutoMode.Off && _boostCooldown <= 0f)
+            {
+                StepBoost();
+            }
+            if (NanobotMode != AutoMode.Off && _nanoCooldown <= 0f)
+            {
+                StepNanobot();
+            }
+            if (OfflineMode != AutoMode.Off && _offlineCooldown <= 0f)
+            {
+                StepOffline();
+            }
+        }
+
+        // ================= 状态采集 =================
+
+        private void RefreshState()
+        {
+            try
+            {
+                var wv = GetStaticInstance("UIWatchVideo", "instance");
+                if (wv != null)
+                {
+                    var t = wv.GetType();
+                    object ml = t.GetField("minutesLeft", All)?.GetValue(wv);
+                    double minutes = ml == null ? 0 : Convert.ToDouble(ml);
+                    if (double.IsNaN(minutes) || double.IsInfinity(minutes)) minutes = 0;
+                    BoostMinutesLeft = minutes;
+                    object to = t.GetField("timeOut", All)?.GetValue(wv);
+                    bool timeOut = to is bool && (bool)to;
+                    BoostState = timeOut ? "expired" : "active";
+                }
+                else
+                {
+                    BoostState = "unknown";
+                }
+
+                FreeBoostAvailable = IsFreeBoostAvailable();
+
+                var btm = GetSingleton("BoostTimerManager");
+                if (btm != null)
+                {
+                    var t = btm.GetType();
+                    object rc = t.GetField("remainingCharges", All)?.GetValue(btm);
+                    NanobotCharges = rc == null ? 0 : Convert.ToInt32(rc);
+                    var need = t.GetMethod("DoPlayerNeedRecharge", All);
+                    object nr = null;
+                    try { nr = need?.Invoke(btm, null); } catch { }
+                    NanobotNeedsRecharge = nr is bool && (bool)nr;
+                }
+
+                HasPass = DebugForcePass.HasValue ? DebugForcePass.Value : ReadNoAdsActive();
+                _ = 0;
+                Darwinium = ReadDarwinium();
+            }
+            catch (Exception e)
+            {
+                _log?.LogWarning("[CTS Agent] 自动奖励状态采集异常: " + e.Message);
+            }
+        }
+
+        /// <summary>
+        /// 当前世界的一次性免费加速是否还没用掉。
+        /// 四个世界各有独立键：kfreeboost / kfreeboostDino / kfreeboostBeyond / kfreeboostEventGame。
+        /// 缺键（HasKey=false）视为「还没用过」，即免费可用。
+        /// </summary>
+        private bool IsFreeBoostAvailable()
+        {
+            try
+            {
+                string key = FreeBoostKeyForCurrentWorld();
+                if (string.IsNullOrEmpty(key)) return false;
+                return !PlayerPrefs.HasKey(key) || PlayerPrefs.GetInt(key, 0) == 0;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>按当前仿真挑出对应的免费加速键（与游戏 ADBoostButton 的分支一致）。</summary>
+        private static string FreeBoostKeyForCurrentWorld()
+        {
+            try
+            {
+                var lteC = TypeOf("LteController");
+                if (lteC != null && GetStaticInstance("LteController", "instance") != null) return "kfreeboostDino";
+                var lteB = TypeOf("LteBeyond");
+                if (lteB != null && GetStaticInstance("LteBeyond", "instance") != null) return "kfreeboostBeyond";
+                var ev = TypeOf("EventController");
+                if (ev != null && GetStaticInstance("EventController", "instance") != null) return "kfreeboostEventGame";
+                return "kfreeboost";
+            }
+            catch { return "kfreeboost"; }
+        }
+
+        private bool ReadNoAdsActive()
+        {
+            try
+            {
+                var som = GetSingleton("SpecialOfferManager");
+                if (som == null) return false;
+                object v = som.GetType().GetField("noAdsActive", All)?.GetValue(som);
+                return v is bool && (bool)v;
+            }
+            catch { return false; }
+        }
+
+        private double ReadDarwinium()
+        {
+            try
+            {
+                var calc = GetSingleton("Calculator");
+                if (calc == null) return 0;
+                var bankP = calc.GetType().GetProperty("bank", All);
+                var bank = bankP?.GetValue(calc, null);
+                if (bank == null) return 0;
+                var cF = bank.GetType().GetField("c", All);
+                var cP = bank.GetType().GetProperty("c", All);
+                object c = null;
+                if (cP != null) { try { c = cP.GetValue(bank, null); } catch { } }
+                if (c == null && cF != null) c = cF.GetValue(bank);
+                return c == null ? 0 : Convert.ToDouble(c);
+            }
+            catch { return 0; }
+        }
+
+        // ================= 加速 =================
+
+        private void StepBoost()
+        {
+            try
+            {
+                var btn = GetStaticInstance("ADBoostButton", "instance");
+                if (btn == null) { SetAction(AutoAction.SkipNotReady, "加速按钮不存在"); _boostCooldown = IdleCheckInterval; return; }
+
+                // ★ 只在「加速已过期」时才续，不在还有余量时往上叠。
+                //   语义：这是「自动续 buff」，不是「尽量叠满」。
+                //   否则每 2 秒白拿 240 分钟，会瞬间堆满上限（实测踩过：4 次调用把 0 堆到 960 分钟）。
+                bool expired = BoostState == "expired" || BoostMinutesLeft <= 0;
+                if (!expired)
+                {
+                    // 加速仍在生效：无需动作。清掉上一次的动作残留，
+                    // 否则前端会一直显示「已用通行证」，看起来像刚执行过。
+                    if (LastAction.StartsWith("UsePass") || LastAction.StartsWith("UseDarwin") ||
+                        LastAction.StartsWith("ClaimFree"))
+                    {
+                        LastAction = "";
+                    }
+                    _boostCooldown = IdleCheckInterval;
+                    return;
+                }
+
+                var act = Decide(BoostMode, FreeBoostAvailable, HasPass, Darwinium, true);
+                if (act == AutoAction.None) { _boostCooldown = IdleCheckInterval; return; }
+
+                Execute(btn, act, "加速");
+                _boostCooldown = MinActionInterval;
+            }
+            catch (Exception e)
+            {
+                _log?.LogWarning("[CTS Agent] 自动加速异常: " + e.Message);
+                _boostCooldown = FailBackoff;
+            }
+        }
+
+        private static double ReadMaxMinutes()
+        {
+            try
+            {
+                var t = TypeOf("UIWatchVideo");
+                object v = t?.GetField("MaxMinutes", All)?.GetValue(null);
+                return v == null ? 4320 : Convert.ToDouble(v);
+            }
+            catch { return 4320; }
+        }
+
+        // ================= 机器人 =================
+
+        private void StepNanobot()
+        {
+            try
+            {
+                var btm = GetSingleton("BoostTimerManager");
+                if (btm == null) { _nanoCooldown = FailBackoff; return; }
+
+                if (!NanobotNeedsRecharge)
+                {
+                    // 不在冷却中（state != COOLDOWN）就不需要补充，这是正常等待，不写 LastAction
+                    _nanoCooldown = IdleCheckInterval;
+                    return;
+                }
+
+                // 机器人没有独立的「免费领取」按钮：免费体现在 remainingCharges 里，
+                // 因此「先用免费」= 有剩余次数时直接用通行证/达尔文路径都不会消耗额外资源。
+                var act = Decide(NanobotMode, false, HasPass, Darwinium, false);
+                if (act == AutoAction.None) { _nanoCooldown = IdleCheckInterval; return; }
+
+                ExecuteNanobot(btm, act);
+                _nanoCooldown = MinActionInterval;
+            }
+            catch (Exception e)
+            {
+                _log?.LogWarning("[CTS Agent] 自动机器人异常: " + e.Message);
+                _nanoCooldown = FailBackoff;
+            }
+        }
+
+        // ================= 离线奖励 =================
+
+        private void StepOffline()
+        {
+            try
+            {
+                var tm = GetSingleton("TimeManager");
+                if (tm == null) { _offlineCooldown = IdleCheckInterval; return; }
+
+                // 离线奖励：面板是否弹出决定要不要领。未弹出时 TryShowIdlePopup 也不会做什么，
+                // 因此先看「是否有待领的离线收益」。
+                if (!HasPendingOffline())
+                {
+                    _offlineCooldown = IdleCheckInterval;
+                    return;
+                }
+
+                var act = DecideOffline(OfflineMode, HasPass, Darwinium);
+                if (act == AutoAction.None) { _offlineCooldown = IdleCheckInterval; return; }
+
+                ExecuteOffline(tm, act);
+                _offlineCooldown = MinActionInterval;
+            }
+            catch (Exception e)
+            {
+                _log?.LogWarning("[CTS Agent] 自动离线奖励异常: " + e.Message);
+                _offlineCooldown = FailBackoff;
+            }
+        }
+
+        /// <summary>是否有待领取的离线/待机收益（secondAwayFromGame 超过阈值即算）。</summary>
+        private bool HasPendingOffline()
+        {
+            try
+            {
+                var tm = GetSingleton("TimeManager");
+                if (tm == null) return false;
+                var t = tm.GetType();
+                object away = t.GetField("secondAwayFromGame", All)?.GetValue(tm);
+                object need = t.GetField("TIME_NEEDED_FOR_IDLE", All)?.GetValue(null);
+                double sec = away == null ? 0 : Convert.ToDouble(away);
+                double threshold = need == null ? 140 : Convert.ToDouble(need);
+                return sec >= threshold;
+            }
+            catch { return false; }
+        }
+
+        // ================= 决策（纯函数，便于验证）=================
+
+        /// <summary>
+        /// 四种模式的统一决策。
+        /// 规则：
+        ///   1 仅免费   —— 只在免费可用时 ClaimFree，否则 None（永不花资源）
+        ///   2 仅广告   —— 先吃免费；之后有通行证用通行证，无通行证停手（游戏无广告入口）
+        ///   3 仅达尔文 —— 先吃免费；之后有通行证优先通行证，否则花达尔文（受护栏限制）
+        ///   4 仅通行证 —— 先吃免费；之后仅在有通行证时用通行证，否则停手
+        /// </summary>
+        public static AutoAction Decide(AutoMode mode, bool freeAvailable, bool hasPass, double darwinium, bool freeMatters)
+        {
+            if (mode == AutoMode.Off) return AutoAction.None;
+
+            // 所有模式都先吃一次性免费机会（离线奖励按 freeMatters=false 跳过这条）
+            if (freeMatters && freeAvailable) return AutoAction.ClaimFree;
+
+            switch (mode)
+            {
+                case AutoMode.FreeOnly:
+                    return AutoAction.None;
+
+                case AutoMode.AdOnly:
+                    // 加速/机器人/离线在游戏里都没有可调用的广告入口；有通行证则等同通行证免费
+                    if (hasPass) return AutoAction.UsePass;
+                    return AutoAction.SkipNoPass;
+
+                case AutoMode.DarwinOnly:
+                    if (hasPass) return AutoAction.UsePass;
+                    if (darwinium <= 0) return AutoAction.SkipNoDarwin;
+                    return AutoAction.UseDarwin;
+
+                case AutoMode.PassOnly:
+                    if (hasPass) return AutoAction.UsePass;
+                    return AutoAction.SkipNoPass;
+            }
+            return AutoAction.None;
+        }
+
+        /// <summary>
+        /// 离线奖励的决策。**与加速/机器人不同**：
+        /// 加速那边「免费」是一次性红利，先拿掉再谈付费，两者可叠加；
+        /// 离线奖励这边「免费领取」与「广告/达尔文/通行证」是**互斥**的——
+        /// 一旦免费领了，就不能再用其他方式领，所以不能盲目先吃免费。
+        ///
+        /// 规则（按用户明确要求）：
+        ///   1 仅免费   → 直接领取免费（ClaimFree）
+        ///   2 仅广告   → 有通行证用通行证；无通行证停手（游戏无可用广告入口）
+        ///   3 仅达尔文 → 有通行证优先通行证；否则花达尔文（受护栏限制）；都不行则停手
+        ///   4 仅通行证 → 有通行证用通行证；**无通行证则退回只用免费**（用户明确要求）
+        /// </summary>
+        public static AutoAction DecideOffline(AutoMode mode, bool hasPass, double darwinium)
+        {
+            switch (mode)
+            {
+                case AutoMode.Off:
+                    return AutoAction.None;
+
+                case AutoMode.FreeOnly:
+                    return AutoAction.ClaimFree;
+
+                case AutoMode.AdOnly:
+                    return hasPass ? AutoAction.UsePass : AutoAction.SkipNoPass;
+
+                case AutoMode.DarwinOnly:
+                    if (hasPass) return AutoAction.UsePass;
+                    return darwinium > 0 ? AutoAction.UseDarwin : AutoAction.SkipNoDarwin;
+
+                case AutoMode.PassOnly:
+                    return hasPass ? AutoAction.UsePass : AutoAction.ClaimFree;
+            }
+            return AutoAction.None;
+        }
+
+        /// <summary>达尔文护栏：余额必须高于阈值才允许花费。</summary>
+        public bool DarwinAllowed()
+        {
+            return Darwinium > DarwinFloor;
+        }
+
+        // ================= 执行 =================
+
+        private void Execute(object boostButton, AutoAction act, string label)
+        {
+            if (act == AutoAction.SkipNoPass || act == AutoAction.SkipNoDarwin)
+            {
+                SetAction(act, label + "：跳过");
+                return;
+            }
+
+            if (act == AutoAction.UseDarwin && !DarwinAllowed())
+            {
+                SetAction(AutoAction.SkipNoDarwin, label + "：达尔文低于护栏 " + DarwinFloor);
+                return;
+            }
+
+            if (DryRun)
+            {
+                SetAction(act, label + "：干跑（未执行）");
+                return;
+            }
+
+            var t = boostButton.GetType();
+            switch (act)
+            {
+                case AutoAction.ClaimFree:
+                    // 必须先开面板：FirstFreeRewardSucess 内部会 view.ClosePanel()，
+                    // 没有面板会 NRE。开面板本身也就是玩家点按钮的第一步。
+                    Invoke(t, boostButton, "OnAdBoostButtonPressed");
+                    Invoke(t, boostButton, "FirstFreeRewardSucess");
+                    SetAction(act, label + "：已领取免费");
+                    break;
+
+                case AutoAction.UsePass:
+                    Invoke(t, boostButton, "OnPressedNoAds");
+                    SetAction(act, label + "：已用通行证");
+                    break;
+
+                case AutoAction.UseDarwin:
+                    Invoke(t, boostButton, "OnPressedPremium");
+                    SetAction(act, label + "：已花达尔文");
+                    break;
+            }
+        }
+
+        private void ExecuteNanobot(object mgr, AutoAction act)
+        {
+            if (act == AutoAction.SkipNoPass || act == AutoAction.SkipNoDarwin) { SetAction(act, "机器人：跳过"); return; }
+            if (act == AutoAction.UseDarwin && !DarwinAllowed()) { SetAction(AutoAction.SkipNoDarwin, "机器人：达尔文低于护栏"); return; }
+            if (DryRun) { SetAction(act, "机器人：干跑（未执行）"); return; }
+
+            var t = mgr.GetType();
+            switch (act)
+            {
+                case AutoAction.UsePass:
+                    Invoke(t, mgr, "OnPressedNoAds");
+                    SetAction(act, "机器人：已用通行证");
+                    break;
+                case AutoAction.UseDarwin:
+                    Invoke(t, mgr, "OnPressedPremium");
+                    SetAction(act, "机器人：已花达尔文");
+                    break;
+                case AutoAction.ClaimFree:
+                    // 机器人无独立免费按钮，此分支理论上不会进入
+                    SetAction(act, "机器人：无免费入口");
+                    break;
+            }
+        }
+
+        private void ExecuteOffline(object tm, AutoAction act)
+        {
+            if (act == AutoAction.SkipNoPass || act == AutoAction.SkipNoDarwin) { SetAction(act, "离线奖励：跳过"); return; }
+            if (act == AutoAction.UseDarwin && !DarwinAllowed()) { SetAction(AutoAction.SkipNoDarwin, "离线奖励：达尔文低于护栏"); return; }
+            if (DryRun) { SetAction(act, "离线奖励：干跑（未执行）"); return; }
+
+            var t = tm.GetType();
+            switch (act)
+            {
+                case AutoAction.ClaimFree:
+                    Invoke(t, tm, "OnPressedCollect");
+                    SetAction(act, "离线奖励：已领取");
+                    break;
+                case AutoAction.UsePass:
+                    Invoke(t, tm, "OnPressedNoAds");
+                    SetAction(act, "离线奖励：已用通行证");
+                    break;
+                case AutoAction.UseDarwin:
+                    Invoke(t, tm, "OnPressedUsePremium");
+                    SetAction(act, "离线奖励：已花达尔文");
+                    break;
+            }
+        }
+
+        private void SetAction(AutoAction act, string detail)
+        {
+            LastAction = act + " | " + detail;
+            _log?.LogInfo("[CTS Agent] 自动奖励 → " + LastAction + (DryRun ? "（干跑模式）" : ""));
+        }
+
+        private void Invoke(Type t, object target, string method)
+        {
+            var m = t.GetMethod(method, All);
+            if (m == null)
+            {
+                _log?.LogWarning("[CTS Agent] 方法不存在: " + t.Name + "." + method);
+                return;
+            }
+            try { m.Invoke(target, null); }
+            catch (Exception e)
+            {
+                _log?.LogWarning("[CTS Agent] 调用 " + method + " 失败: " + (e.InnerException?.Message ?? e.Message));
+            }
+        }
+
+        // ================= 反射工具 =================
+
+        private static Type TypeOf(string name)
+        {
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                var t = asm.GetType(name, false);
+                if (t != null) return t;
+            }
+            return null;
+        }
+
+        private static object GetStaticInstance(string typeName, string fieldName)
+        {
+            try
+            {
+                var t = TypeOf(typeName);
+                if (t == null) return null;
+                for (Type cur = t; cur != null && cur != typeof(object); cur = cur.BaseType)
+                {
+                    var p = cur.GetProperty("instance", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                    if (p != null) { try { var v = p.GetValue(null, null); if (v != null) return v; } catch { } }
+                    var f = cur.GetField(fieldName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
+                            ?? cur.GetField("_instance", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                    if (f != null) { try { var v = f.GetValue(null); if (v != null) return v; } catch { } }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        /// <summary>供 Plugin 复用（调试命令需要访问特殊单例）。</summary>
+        public static object GetSingletonPublic(string typeName)
+        {
+            return GetStaticInstance(typeName, "instance");
+        }
+
+        private static object GetSingleton(string typeName)
+        {
+            return GetStaticInstance(typeName, "instance");
+        }
+    }
+}
