@@ -179,7 +179,8 @@ if ($Uninstall) {
     if ($RemoveBepInEx) {
         Write-Step '移除 BepInEx'
         Write-Warn2 '这会一并停用游戏里所有依赖 BepInEx 的 mod'
-        foreach ($item in @('winhttp.dll', 'doorstop_config.ini', '.doorstop_version')) {
+        # changelog.txt 也是 BepInEx 官方包放到游戏根目录的，一并清掉
+        foreach ($item in @('winhttp.dll', 'doorstop_config.ini', '.doorstop_version', 'changelog.txt')) {
             $p = Join-Path $GameDir $item
             if (Test-Path $p) { Remove-Item -LiteralPath $p -Force; Write-Ok "已删除 $item" }
         }
