@@ -30,3 +30,9 @@ Desktop.ini
 
 # 数据目录回落位置（当 %APPDATA% 不可写时程序会写到这里）
 .CtsStudioData/
+
+# 一次性调试脚本与备份（不入库）
+/_*.ps1
+/_probe_boost/
+/_backup/
+/_ui.png
