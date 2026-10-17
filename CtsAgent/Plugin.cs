@@ -1,0 +1,1417 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Reflection;
+using BepInEx;
+using BepInEx.Configuration;
+using BepInEx.Logging;
+using UnityEngine;
+
+namespace CtsAgent
+{
+    /// <summary>
+    /// 《从细胞到奇点》极简代理插件（CTS Agent v1.0.0）
+    ///
+    /// ──────────────── 设计原则（务必遵守）────────────────
+    /// 本插件只做两件事：
+    ///   1) 模拟玩家点击。调用游戏自身的 TapEmptySpace.ExecuteTriggerBackgroundTap()，
+    ///      与真人点击走完全相同的代码路径（含 PlayFabWrapper.UpdateLastActiveTime()
+    ///      活跃上报），因此行为与手点一致。
+    ///   2) 提供一个本地命名管道服务端，供外部桌面程序（CtsStudio）控制。
+    ///
+    /// ★ 本插件不包含任何购买 / 解锁 / 改数值的功能，今后也不会加入。
+    ///
+    ///   事故记录（继承自原插件 CtsAuto v0.5，2026-09-29）：
+    ///   早期版本为"自动买下所有买得起的东西"，直接遍历了 ItemInfo._items
+    ///   全表并调用 Calculator.BuyItem()。但该表的 CategoryType 包含
+    ///   ACHIEVEMENT(成就) / TROPHY(奖杯) / GOAL(目标) / STORY_EVENT(剧情)
+    ///   / RESEARCH(研究) 等非升级条目，导致成就与奖励被一并解锁。
+    ///   该功能已彻底删除。
+    ///   教训：任何"遍历游戏对象表"的操作，必须先按类别白名单严格过滤，
+    ///        且绝不能在未验证类别语义的情况下批量调用游戏的事务方法。
+    ///
+    ///   相比原插件（CtsAuto）的差异：
+    ///   - 删除了全部 IMGUI 面板、全部热键（F8/F9/F10/F11）；
+    ///   - 删除了全部存档读取 / 对比 / 诊断代码（已移到独立桌面程序）；
+    ///   - 新增命名管道 IPC（见 AgentServer.cs），配置项精简为 4 项，
+    ///     Enabled 默认 false（加载后不自动点击，必须由桌面程序显式 start）。
+    /// ────────────────────────────────────────────────
+    /// </summary>
+    [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
+    public class CtsAgentPlugin : BaseUnityPlugin
+    {
+        public const string PluginGuid = "local.cts.agent";
+        public const string PluginName = "CTS Agent";
+        public const string PluginVersion = "1.0.0";
+
+        internal static ManualLogSource Log;
+
+        // 速率上下限：与原 Plugin.cs:102-106 的 AcceptableValueRange(1f, 50f) 一致
+        private const float MinCps = 1f;
+        private const float MaxCps = 50f;
+
+        // ---------------- 配置项（精简为 4 项，见 README） ----------------
+        private ConfigEntry<bool> _cfgEnabled;
+        private ConfigEntry<float> _cfgClicksPerSecond;
+        private ConfigEntry<bool> _cfgRespectTapLimit;
+        private ConfigEntry<bool> _cfgUseSceneInstance;
+        private ConfigEntry<string> _cfgTapTargets;
+
+        // ---------------- 运行状态 ----------------
+        // 说明：以下 _running / _rate / _respectLimit 是「运行时真值」，
+        // 配置项只作为持久化载体；桌面程序的命令先改运行时真值，再延迟落盘。
+        private bool _running;
+        private float _rate = 10f;
+        private bool _respectLimit = true;
+
+        // 点击目标货币：多选，取值 evo / idea / sci / dino 的任意非空组合。
+        // 存储为规范化后的逗号分隔串（如 "evo,idea"），每秒按轮转顺序在各目标之间循环点击。
+        // ★ 「非当前仿真的货币」仍然可以被选中，但自动点击会自动跳过它们（见 FilterTargetsBySim），
+        //   因此不会出现「点了半天没收益」的情况。
+        private string _tapTargets = "evo";
+        // 多选轮转游标：每次 DoTap 后前进一格
+        private int _targetCursor;
+        // 游戏当前仿真类型缓存（main / dino / beyond / event / invalid）
+        private string _simType = "";
+        private float _simTimer;
+        private long _simSkips;
+        private float _tapTimer;
+        private long _tapCount;
+        private long _verifiedTaps;
+        private long _notReadySkips;
+        private long _limitSkips;
+        private long _failCount;
+        private string _lastError = "";
+
+        // 速率统计（移植自原 Plugin.cs:71-73）
+        private float _rateWindow;
+        private int _rateCount;
+        private int _lastRate;
+
+        // bank 采样（移植自原 Plugin.cs:75-78）。
+        // 原实现把采到的量级存进 _bankLog10 供 IMGUI 显示；本插件改为直接存格式化文本，
+        // 并按「当前点击目标」对应槽位采样（见 BankSlotOfTarget），
+        // _lastDeltaLog / _lastTapGainLog 保留原语义（本次点击收益 / 点击后绝对量级）。
+        private double _lastTapGainLog = double.NaN;
+        private double _lastDeltaLog = double.NaN;
+        private string _lastTapGainKey = "";
+        private string _bankLog10Text = "";
+        /// <summary>每个已选目标当前量级，形如 "evo:1.61e168,idea:2.57e152"（多选时前端要分别显示）。</summary>
+        private string _bankLog10Map = "";
+        private float _bankTimer;
+
+        // 非 EVO 货币的飘字提示异常只记前几次，避免刷爆日志
+        private int _popupWarnCount;
+        private const int PopupWarnLimit = 3;
+
+        // ---------------- 管道 / 状态快照 ----------------
+        private AgentServer _server;
+        private float _statusTimer;
+        private bool _statusDirty = true;
+
+        // ---------------- 配置延迟落盘 ----------------
+        // 桌面程序的速率滑杆会在拖动过程中连续发 setRate，
+        // 而 BepInEx 的 ConfigEntry.Value 赋值会立即写磁盘，故做 1.5s 去抖。
+        private bool _configDirty;
+        private float _configTimer;
+        private const float ConfigFlushSeconds = 1.5f;
+
+        // ================= 生命周期 =================
+
+        private void Awake()
+        {
+            Log = Logger;
+
+            // ---- 配置绑定（移植自原 Plugin.cs:99-112，Enabled 默认值由 true 改为 false）----
+            _cfgEnabled = Config.Bind("AutoTap", "Enabled", false,
+                "自动点击总开关。默认 false：插件加载后不自动点击，必须由桌面程序发送 start 命令启动。" +
+                "桌面程序的 start/stop 会改写并持久化此项。");
+
+            _cfgClicksPerSecond = Config.Bind("AutoTap", "ClicksPerSecond", 10f,
+                new ConfigDescription(
+                    "每秒点击次数。游戏自身限流为 50 次/秒（Calculator.tapLimitCounter 每秒重置，上限 50），" +
+                    "超过 50 的部分会被游戏直接忽略。建议 5~20 接近真人手速。",
+                    new AcceptableValueRange<float>(MinCps, MaxCps)));
+
+            _cfgRespectTapLimit = Config.Bind("AutoTap", "RespectGameTapLimit", true,
+                "遵守游戏自身的每秒 50 次上限（推荐开启）");
+
+            _cfgUseSceneInstance = Config.Bind("AutoTap", "UseSceneInstance", true,
+                "优先调用场景中真实存在的 TapEmptySpace 实例（更贴近真人点击）");
+
+            _cfgTapTargets = Config.Bind("AutoTap", "TapTargets", "evo",
+                "自动点击的目标货币（可多选，逗号分隔）：evo（熵/星尘）/ idea（理念/能量）/ " +
+                "sci（突变/物质）/ dino（化石/感知）。每秒按此顺序轮转点击。" +
+                "不属于当前仿真类型的货币会被自动跳过（不会产生无效点击）。" +
+                "桌面程序会改写并持久化此项。");
+
+            // ---- 运行时真值初始化 ----
+            _running = _cfgEnabled.Value;
+            _rate = Mathf.Clamp(_cfgClicksPerSecond.Value, MinCps, MaxCps);
+            _respectLimit = _cfgRespectTapLimit.Value;
+            _tapTargets = NormalizeTapTargets(_cfgTapTargets.Value);
+
+            // 游戏窗口失焦时 Unity 默认会停掉 Update；而桌面程序必然会把焦点抢走，
+            // 一旦 Update 停摆，管道命令无处执行、自动点击也会停。故强制后台运行。
+            try
+            {
+                Application.runInBackground = true;
+            }
+            catch (Exception e)
+            {
+                Log.LogWarning($"[CTS Agent] 设置 runInBackground 失败（忽略）: {e.Message}");
+            }
+
+            // ---- 命名管道服务端 ----
+            try
+            {
+                _server = new AgentServer(AgentServer.DefaultPipeName, Log, PluginVersion);
+                PublishStatus();
+                _server.Start();
+            }
+            catch (Exception e)
+            {
+                _server = null;
+                Log.LogError($"[CTS Agent] 命名管道服务启动失败，插件将以「无外部控制」模式运行: {e}");
+            }
+
+            Log.LogInfo("==================================================");
+            Log.LogInfo($"  {PluginName} v{PluginVersion}  已加载");
+            Log.LogInfo("  功能范围：仅自动点击（无购买 / 无解锁 / 不改数值）");
+            Log.LogInfo($"  命名管道：{AgentServer.DefaultPipeName}");
+            Log.LogInfo($"  初始状态：{(_running ? "运行中" : "已停止")}  速率 {_rate:0.##}/s  遵守游戏限流 {_respectLimit}");
+            Log.LogInfo("==================================================");
+        }
+
+        /// <summary>
+        /// 每帧主循环。
+        /// 与原 Plugin.cs:143-233 的差异：
+        ///   - 删除全部热键处理与自动诊断 / 自动存档对比；
+        ///   - 命令出队提前到时间基准判断之前（dt 为 0 时也必须能响应命令）；
+        ///   - 自动点击的节流算法逐字保留。
+        /// </summary>
+        private void Update()
+        {
+            // ---- 时间基准（移植自原 Plugin.cs:164-172）----
+            float dt = Time.unscaledDeltaTime;
+            if (dt <= 0f)
+            {
+                dt = Time.deltaTime;
+            }
+
+            // ★ 桌面程序的命令必须先于一切时间判断被取出执行：
+            //   即使 dt 为 0（暂停 / timeScale=0 / 首帧），也要能 start/stop/单次点击。
+            DrainAgentCommands();
+
+            if (dt <= 0f)
+            {
+                return;
+            }
+
+            _cacheAge += dt;
+            _readyCacheAge += dt;
+
+            // ---- 速率统计（移植自原 Plugin.cs:193-200）----
+            _rateWindow += dt;
+            if (_rateWindow >= 1f)
+            {
+                _lastRate = _rateCount;
+                _rateCount = 0;
+                _rateWindow = 0f;
+            }
+
+            // ---- bank 采样（移植自原 Plugin.cs:202-208，低频，供状态回报）----
+            // 采样「本次将要点击的目标」对应的槽位；收益确认在 DoTap 里单独做全槽位采样。
+            _bankTimer += dt;
+            if (_bankTimer >= 0.5f)
+            {
+                _bankTimer = 0f;
+                string cur = CurrentTapTarget();
+                _bankLog10Text = FormatLog10(ReadBankSlotLog10(BankSlotOfTarget(cur)));
+                _bankLog10Map = BuildBankLog10Map();
+            }
+
+            // ---- 当前仿真类型采样（决定哪些货币「有效」）----
+            // 0.5 秒一次足够：仿真切换是玩家主动操作，不是每帧变化。
+            _simTimer += dt;
+            if (_simTimer >= 0.5f)
+            {
+                _simTimer = 0f;
+                _simType = ReadSimType();
+            }
+
+            // ---- 状态快照发布（后台管道线程读它）----
+            _statusTimer += dt;
+            if (_statusDirty || _statusTimer >= 0.25f)
+            {
+                PublishStatus();
+            }
+
+            // ---- 配置延迟落盘 ----
+            if (_configDirty)
+            {
+                _configTimer += dt;
+                if (_configTimer >= ConfigFlushSeconds)
+                {
+                    FlushConfig();
+                }
+            }
+
+            // ---- 自动点击（节流算法逐字移植自原 Plugin.cs:210-232）----
+            if (!_running)
+            {
+                return;
+            }
+
+            float cps = Mathf.Clamp(_rate, MinCps, MaxCps);
+            float interval = 1f / cps;
+
+            _tapTimer += dt;
+            if (_tapTimer < interval)
+            {
+                return;
+            }
+
+            // 用减法保留节拍精度；若因卡顿积压过多则直接丢弃，避免爆发式连点
+            _tapTimer -= interval;
+            if (_tapTimer > interval * 3f)
+            {
+                _tapTimer = 0f;
+            }
+
+            DoTap(false);
+        }
+
+        private void OnDestroy()
+        {
+            FlushConfig();
+            StopServer();
+        }
+
+        private void OnApplicationQuit()
+        {
+            FlushConfig();
+            StopServer();
+        }
+
+        private void StopServer()
+        {
+            var server = _server;
+            _server = null;
+            if (server == null)
+            {
+                return;
+            }
+            try
+            {
+                server.Stop();
+            }
+            catch (Exception e)
+            {
+                Log.LogWarning($"[CTS Agent] 关闭管道服务端时出错（忽略）: {e.Message}");
+            }
+        }
+
+        // ================= 桌面程序命令执行（全部在主线程） =================
+
+        /// <summary>
+        /// 从线程安全队列取出桌面程序的命令并在主线程执行。
+        /// 每帧最多处理 <see cref="MaxCommandsPerFrame"/> 条，避免刷命令卡住渲染。
+        /// </summary>
+        private void DrainAgentCommands()
+        {
+            var server = _server;
+            if (server == null)
+            {
+                return;
+            }
+            for (int i = 0; i < MaxCommandsPerFrame; i++)
+            {
+                AgentCommand cmd;
+                if (!server.TryDequeue(out cmd))
+                {
+                    return;
+                }
+                try
+                {
+                    ExecuteCommand(cmd);
+                }
+                catch (Exception e)
+                {
+                    cmd.Error = e.GetType().Name + ": " + e.Message;
+                    Log.LogError($"[CTS Agent] 执行命令 {cmd.Cmd} 异常: {e}");
+                }
+                finally
+                {
+                    // 先把最新状态发布出去，再唤醒等待响应的后台线程：
+                    // 「先 volatile 写状态、后 volatile 写完成标志」保证客户端读到的是新状态。
+                    PublishStatus();
+                    cmd.Complete();
+                }
+            }
+        }
+
+        private const int MaxCommandsPerFrame = 16;
+
+        /// <summary>在主线程执行一条命令。注意：本方法全程只碰 Unity 主线程可碰的对象。</summary>
+        private void ExecuteCommand(AgentCommand cmd)
+        {
+            switch (cmd.Cmd)
+            {
+                case "start":
+                    _running = true;
+                    FlushConfig();
+                    _statusDirty = true;
+                    Log.LogInfo("[CTS Agent] 桌面程序：启动自动点击");
+                    break;
+
+                case "stop":
+                    _running = false;
+                    FlushConfig();
+                    _statusDirty = true;
+                    Log.LogInfo("[CTS Agent] 桌面程序：停止自动点击");
+                    break;
+
+                case "singleTap":
+                    DoTap(true);
+                    _statusDirty = true;
+                    break;
+
+                case "setRate":
+                    {
+                        double value;
+                        if (!cmd.TryGetDouble(out value))
+                        {
+                            cmd.Error = "setRate 缺少合法的数值字段 value";
+                            break;
+                        }
+                        _rate = Mathf.Clamp((float)value, MinCps, MaxCps);
+                        MarkConfigDirty();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：速率调整为 {_rate:0.##}/s");
+                    }
+                    break;
+
+                case "setRespectLimit":
+                    {
+                        bool value;
+                        if (!cmd.TryGetBool(out value))
+                        {
+                            cmd.Error = "setRespectLimit 缺少合法的布尔字段 value";
+                            break;
+                        }
+                        _respectLimit = value;
+                        MarkConfigDirty();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：遵守游戏限流 = {value}");
+                    }
+                    break;
+
+                case "setTapTargets":
+                case "setTapTarget":
+                    {
+                        if (string.IsNullOrEmpty(cmd.Value))
+                        {
+                            cmd.Error = "setTapTargets 缺少字段 value（evo / idea / sci / dino，可多选用逗号分隔）";
+                            break;
+                        }
+                        string want = NormalizeTapTargets(cmd.Value);
+                        // NormalizeTapTargets 在「一个合法目标都没有」时会回落 "evo"；
+                        // 这里要区分「用户真的传了 evo」和「用户传的全是垃圾」，故重新校验一遍。
+                        if (!TapTargetsInputIsValid(cmd.Value))
+                        {
+                            cmd.Error = "setTapTargets 的目标非法: " + cmd.Value +
+                                        "（可用：evo / idea / sci / dino，多选用逗号分隔）";
+                            break;
+                        }
+                        if (!string.Equals(want, _tapTargets, StringComparison.Ordinal))
+                        {
+                            _tapTargets = want;
+                            _targetCursor = 0;
+                            // 目标变了：立刻换掉缓存的场景实例，并马上重采一次 bank 量级
+                            _cachedTap = null;
+                            _cacheAge = 999f;
+                            _bankTimer = 1f;
+                            MarkConfigDirty();
+                            Log.LogInfo($"[CTS Agent] 桌面程序：点击目标切换为 {_tapTargets}");
+                        }
+                        _statusDirty = true;
+                    }
+                    break;
+
+                case "status":
+                case "refreshStatus":
+                    _statusDirty = true;
+                    break;
+
+                case "ping":
+                    break;
+
+                default:
+                    cmd.Error = "未知命令: " + cmd.Cmd;
+                    Log.LogWarning($"[CTS Agent] 收到未知命令: {cmd.Cmd}");
+                    break;
+            }
+        }
+
+        private void MarkConfigDirty()
+        {
+            _configDirty = true;
+            _configTimer = 0f;
+        }
+
+        /// <summary>把运行时真值写回 BepInEx 配置（仅在值发生变化时写，避免无谓磁盘 I/O）。</summary>
+        private void FlushConfig()
+        {
+            _configDirty = false;
+            _configTimer = 0f;
+            try
+            {
+                if (_cfgEnabled != null && _cfgEnabled.Value != _running)
+                {
+                    _cfgEnabled.Value = _running;
+                }
+                if (_cfgClicksPerSecond != null)
+                {
+                    float clamped = Mathf.Clamp(_rate, MinCps, MaxCps);
+                    if (Math.Abs(_cfgClicksPerSecond.Value - clamped) > 0.0001f)
+                    {
+                        _cfgClicksPerSecond.Value = clamped;
+                    }
+                }
+                if (_cfgRespectTapLimit != null && _cfgRespectTapLimit.Value != _respectLimit)
+                {
+                    _cfgRespectTapLimit.Value = _respectLimit;
+                }
+                if (_cfgTapTargets != null &&
+                    !string.Equals(_cfgTapTargets.Value, _tapTargets, StringComparison.Ordinal))
+                {
+                    _cfgTapTargets.Value = _tapTargets;
+                }
+            }
+            catch (Exception e)
+            {
+                Log.LogWarning($"[CTS Agent] 写入配置失败（忽略）: {e.Message}");
+            }
+        }
+
+        /// <summary>
+        /// 发布一份不可变状态快照供后台管道线程读取。
+        /// 只在主线程调用；管道线程只读 volatile 引用，绝不触碰任何 Unity 对象。
+        /// </summary>
+        private void PublishStatus()
+        {
+            _statusTimer = 0f;
+            _statusDirty = false;
+
+            var server = _server;
+            if (server == null)
+            {
+                return;
+            }
+
+            var status = new AgentStatus();
+            status.Running = _running;
+            status.Rate = _rate;
+            status.RespectLimit = _respectLimit;
+            status.TapCount = _tapCount;
+            status.VerifiedTaps = _verifiedTaps;
+            status.NotReadySkips = _notReadySkips;
+            status.LimitSkips = _limitSkips;
+            status.FailCount = _failCount;
+            status.LastError = _lastError ?? "";
+            status.LastRate = _lastRate;
+            status.BankALog10 = _bankLog10Text ?? "";
+            status.BankLog10 = _bankLog10Map ?? "";
+            status.TapTargets = _tapTargets ?? "evo";
+            status.SimType = _simType ?? "";
+            status.SimSkips = _simSkips;
+            status.Version = PluginVersion;
+
+            server.Publish(status);
+        }
+
+        // ================= 点击（移植自原 Plugin.cs，语义不变） =================
+
+        /// <summary>
+        /// 执行一次点击。（移植自原 Plugin.cs:240-321，语义保真）
+        /// 优先使用场景实例，失败则退回静态方法；
+        /// 两条路径最终都会走到游戏自己的 ExecuteTriggerBackgroundTap。
+        ///
+        /// 多货币（多选）：每次点击按轮转顺序取一个「属于当前仿真」的目标，
+        /// 再用它的 ClickerType / CurrencyType 调游戏；不属于当前仿真的目标会被跳过。
+        /// 收益确认改为「同时采样 bank.a/b/e/f 四个槽位，取增量最大的那个」，
+        /// 因为游戏在「事件场景」下会互换 Dino/Sci 与 e/f 的对应关系
+        /// （见 TapClasses.cs:648-671），写死单一槽位会误判为未入账。
+        /// </summary>
+        private void DoTap(bool manual)
+        {
+            try
+            {
+                if (!IsGameReady())
+                {
+                    _notReadySkips++;
+                    if (manual)
+                    {
+                        Log.LogWarning("[CTS Agent] 游戏尚未就绪（GameController.UI 未初始化），已跳过");
+                    }
+                    return;
+                }
+
+                if (_respectLimit && !AllowTapInput())
+                {
+                    _limitSkips++;
+                    if (manual)
+                    {
+                        Log.LogWarning("[CTS Agent] 已达游戏每秒点击上限，本次跳过");
+                    }
+                    return;
+                }
+
+                var pos = new Vector2(Screen.width * 0.5f, Screen.height * 0.5f);
+
+                // 多选轮转：取下一个「属于当前仿真」的目标。
+                // 全部目标都属于别的仿真时返回 null —— 此时不点击、只记一次 simSkip，
+                // 因为点了也不会入账（游戏的 UpdateStat 根本不会把该槽位算进当前仿真）。
+                string target = NextValidTarget();
+                if (target == null)
+                {
+                    _simSkips++;
+                    if (manual)
+                    {
+                        Log.LogWarning($"[CTS Agent] 当前仿真为 {DescribeSim(_simType)}，" +
+                                       $"所选目标 {_tapTargets} 均不适用，已跳过");
+                    }
+                    return;
+                }
+                var want = TargetToClickerType(target);
+
+                // 点击前后各采样 bank 的 a/b/e/f，用于精确测量本次点击的真实收益。
+                // 两次采样位于同一次 Update 调用内，中间不会插入 Calculator.FixedUpdate，
+                // 因此差值纯来自本次点击，不受被动收入干扰。
+                ReadAllBanks(out var before);
+
+                bool done = false;
+                string via = "";
+                Exception tapError = null;
+
+                // ★ 必须先记账再弹提示：游戏自己的 ExecuteTriggerBackgroundTap 在最后一步
+                //   调用 GameController.UI.Popups.ShowCurrencyMessage(...)，而 UIPopupManager
+                //   对「非 EVO 货币」取不到目标图标时会抛 NullReferenceException
+                //   （UIPopupManager.GetCurrencyTarget）。该异常发生在记账
+                //   （CreditTapValue / bank 入账）之后，所以钱已到手，只是提示弹不出来。
+                //   这里捕获它并视作成功，避免把真实入账的点击记成失败。
+                try
+                {
+                    if (_cfgUseSceneInstance.Value && want != TapEmptySpace.ClickerType.ALL)
+                    {
+                        var inst = FindTapInstance(want);
+                        if (inst != null && inst.type == want)
+                        {
+                            // 场景实例的 type 固定、不能改；类型不符时改走静态路径，
+                            // 否则点的是实例自身的货币而不是用户选的目标。
+                            inst.TriggerBackgroundTap(pos);
+                            done = true;
+                            via = $"instance({inst.type})";
+                        }
+                    }
+                    if (!done)
+                    {
+                        // via 必须在调用前写好：游戏在该调用内部抛异常时，后面那句赋值不会执行。
+                        via = $"static({want})";
+                        TapEmptySpace.ExecuteTriggerBackgroundTap(
+                            pos, want, 1.0, TargetToCurrencyType(target));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    // 只在「确实已经发生入账」时才吞掉异常（见下方 before/after 比对）；
+                    // 这里先记下来，等采样完再决定是否算失败。
+                    tapError = ex;
+                }
+
+                ReadAllBanks(out var after);
+                // 找出本次真正增加的槽位（正常只有一两个）
+                double bestDelta = double.NegativeInfinity;
+                string bestKey = "";
+                for (int i = 0; i < BankKeys.Length; i++)
+                {
+                    double b = before[i], a = after[i];
+                    if (double.IsNaN(b) || double.IsNaN(a))
+                    {
+                        continue;
+                    }
+                    double d = a - b;
+                    if (d > bestDelta)
+                    {
+                        bestDelta = d;
+                        bestKey = BankKeys[i];
+                    }
+                }
+
+                if (!double.IsInfinity(bestDelta))
+                {
+                    _lastDeltaLog = bestDelta;
+                    if (bestDelta > 0)
+                    {
+                        _lastTapGainKey = bestKey;
+                        // 换算出本次点击后的绝对量级
+                        int idx = Array.IndexOf(BankKeys, bestKey);
+                        _lastTapGainLog = after[idx];
+                    }
+                }
+
+                // 入账判定（两种证据，任一成立即算钱已到手）：
+                //   ① 银行槽位量级确实增长了 —— 最直接；
+                //   ② 异常栈里已经出现 ShowCurrencyMessage / ShowSfx：游戏的分发顺序是
+                //      CreditTapValue（入账）→ PlaySfx → ShowCurrencyMessage，所以能走到弹提示
+                //      就说明入账早已完成，只是量级差太小（小货币、ALL 随机挑到低量级槽位）
+                //      落在双精度噪声里没测出来。
+                bool banked = !double.IsInfinity(bestDelta) && bestDelta > 0;
+                if (!banked && tapError != null && TapReachedPopup(tapError))
+                {
+                    banked = true;
+                }
+                if (banked)
+                {
+                    _verifiedTaps++;
+                    // 量级差测不出来时（bestDelta <= 0），至少把槽位标成当前目标，
+                    // 免得日志里显示出上一次点击的旧槽位。
+                    if (bestKey.Length == 0)
+                    {
+                        string wantKey = BankSlotOfTarget(target);
+                        _lastTapGainKey = wantKey;
+                        if (after != null)
+                        {
+                            int wi = Array.IndexOf(BankKeys, wantKey);
+                            if (wi >= 0) { _lastTapGainLog = after[wi]; }
+                        }
+                    }
+                }
+
+                if (tapError != null && !banked)
+                {
+                    throw tapError;
+                }
+                if (tapError != null && _popupWarnCount < PopupWarnLimit)
+                {
+                    _popupWarnCount++;
+                    Log.LogWarning("[CTS Agent] 点击已入账，但游戏的货币飘字提示抛异常（已知：" +
+                                   "非 EVO 货币时 UIPopupManager.GetCurrencyTarget 取不到图标）：" +
+                                   tapError.GetType().Name);
+                }
+
+                _tapCount++;
+                _rateCount++;
+
+                if (manual)
+                {
+                    Log.LogInfo($"[CTS Agent] 手动点击成功，经由 {via}（累计 {_tapCount} 次，" +
+                                $"本次收益量级 {FormatLog10(_lastDeltaLog)}，" +
+                                $"槽位 {_lastTapGainKey} 当前量级 {FormatLog10(_lastTapGainLog)}）");
+                }
+            }
+            catch (Exception e)
+            {
+                _failCount++;
+                _lastError = e.GetType().Name + ": " + e.Message;
+                if (manual || _failCount <= 3 || _failCount % 200 == 0)
+                {
+                    Log.LogError($"[CTS Agent] 点击异常（第 {_failCount} 次）: {e}");
+                }
+            }
+        }
+
+        // ================= 游戏状态读取（全部只读） =================
+
+        /// <summary>场景实例缓存（移植自原 Plugin.cs:91-93）。</summary>
+        private static TapEmptySpace _cachedTap;
+        private static TapEmptySpace.ClickerType _cachedTapWant;
+        private static float _cacheAge = 999f;
+        private const float CacheSeconds = 5f;
+
+        /// <summary>
+        /// 找场景里的 TapEmptySpace 实例（移植自原 Plugin.cs:325-359）。
+        /// want 是本次想点的货币类型：优先找类型完全一致的实例，
+        /// 找不到再退回「任意非 None 类型」的实例（游戏内部会按 type 分发，
+        /// 因此退回实例的行为依然由游戏自己决定，不会凭空改变货币语义）。
+        /// </summary>
+        private static TapEmptySpace FindTapInstance(TapEmptySpace.ClickerType want)
+        {
+            if (_cachedTap != null && _cachedTapWant == want && _cacheAge < CacheSeconds)
+            {
+                return _cachedTap;
+            }
+            _cacheAge = 0f;
+
+            TapEmptySpace best = null, fallback = null;
+            try
+            {
+                foreach (var t in Resources.FindObjectsOfTypeAll<TapEmptySpace>())
+                {
+                    if (t == null || !t.allowTap)
+                    {
+                        continue;
+                    }
+                    if (t.type == want)
+                    {
+                        best = t;
+                        break;
+                    }
+                    if (fallback == null && t.type != TapEmptySpace.ClickerType.None)
+                    {
+                        fallback = t;
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Log.LogWarning($"[CTS Agent] 搜索 TapEmptySpace 失败: {e.Message}");
+            }
+            _cachedTap = best ?? fallback;
+            _cachedTapWant = want;
+            return _cachedTap;
+        }
+
+        private static bool? _cachedReady;
+        private static float _readyCacheAge;
+
+        /// <summary>
+        /// 检查游戏是否已就绪到可以安全点击（移植自原 Plugin.cs:370-400）。
+        /// ExecuteTriggerBackgroundTap 的最后一步会访问 GameController.UI.Popups 显示飘字，
+        /// 若 UI 尚未初始化就会抛 NullReferenceException（IL 偏移 0x345）。
+        /// 货币入账发生在该步之前，因此不影响收益，但会刷错误日志，故提前拦截。
+        /// </summary>
+        private static bool IsGameReady()
+        {
+            if (_cachedReady.HasValue && _readyCacheAge < 0.5f)
+            {
+                return _cachedReady.Value;
+            }
+            _readyCacheAge = 0f;
+
+            bool ready = false;
+            try
+            {
+                var gc = FindType("GameController");
+                if (gc != null)
+                {
+                    var uiField = gc.GetField("UI", BindingFlags.Public |
+                        BindingFlags.NonPublic | BindingFlags.Static);
+                    if (uiField != null)
+                    {
+                        var ui = uiField.GetValue(null);
+                        ready = ui != null && !(ui is UnityEngine.Object uo && uo == null);
+                    }
+                }
+            }
+            catch
+            {
+                ready = false;
+            }
+
+            _cachedReady = ready;
+            return ready;
+        }
+
+        private static MethodInfo _allowTapMethod;
+
+        /// <summary>读取游戏的点击限流判定（移植自原 Plugin.cs:405-429，不会推进计数器以外的状态）。</summary>
+        private static bool AllowTapInput()
+        {
+            try
+            {
+                var calc = GetCalculator();
+                if (calc == null)
+                {
+                    return true;
+                }
+                if (_allowTapMethod == null)
+                {
+                    _allowTapMethod = calc.GetType().GetMethod("AllowTapInput", BindingFlags.Public |
+                        BindingFlags.NonPublic | BindingFlags.Instance);
+                }
+                if (_allowTapMethod == null)
+                {
+                    return true;
+                }
+                return (bool)_allowTapMethod.Invoke(calc, null);
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        /// <summary>只读观察限流计数器，不改动它（移植自原 Plugin.cs:432-448）。</summary>
+        private static int ReadTapLimitCounter(object calc)
+        {
+            try
+            {
+                var f = calc.GetType().GetField("tapLimitCounter",
+                    BindingFlags.NonPublic | BindingFlags.Instance);
+                if (f != null)
+                {
+                    return (int)f.GetValue(calc);
+                }
+            }
+            catch
+            {
+                // 忽略
+            }
+            return -1;
+        }
+
+        private static object _calcInstance;
+        private static PropertyInfo _bankProp;
+        private static readonly Dictionary<string, PropertyInfo> _bankSlotProps =
+            new Dictionary<string, PropertyInfo>();
+        /// <summary>e / f 是 double 字段而非属性，故属性查不到时回落到字段。</summary>
+        private static readonly Dictionary<string, FieldInfo> _bankSlotFields =
+            new Dictionary<string, FieldInfo>();
+        private static PropertyInfo _mantissaProp;
+        private static PropertyInfo _exponentProp;
+
+        /// <summary>bank 里承载货币的槽位字母，顺序与 ReadAllBanks 的输出一一对应。</summary>
+        private static readonly string[] BankKeys = { "a", "b", "e", "f" };
+
+        private static object GetCalculator()
+        {
+            if (_calcInstance != null && !(_calcInstance is UnityEngine.Object uo && uo == null))
+            {
+                return _calcInstance;
+            }
+            _calcInstance = GetSingletonInstance("Calculator");
+            return _calcInstance;
+        }
+
+        /// <summary>读取 bank 中某个槽位（"a"/"b"/"e"/"f"）的量级 log10(value)；失败返回 NaN。</summary>
+        private static double ReadBankSlotLog10(string key)
+        {
+            try
+            {
+                var calc = GetCalculator();
+                if (calc == null)
+                {
+                    return double.NaN;
+                }
+                var ct = calc.GetType();
+                if (_bankProp == null)
+                {
+                    _bankProp = ct.GetProperty("bank", BindingFlags.Public |
+                        BindingFlags.NonPublic | BindingFlags.Instance);
+                }
+                if (_bankProp == null)
+                {
+                    return double.NaN;
+                }
+                var bank = _bankProp.GetValue(calc, null);
+                if (bank == null)
+                {
+                    return double.NaN;
+                }
+
+                // Cry 的成员不统一：a / b 是 BigDouble 属性，而 e / f 是 double 公有字段
+                // （已用 Mono.Cecil 核对 Assembly-CSharp：Cry 有 _a/_b + backingA/B 与
+                //   属性 a、b，另有 c/d/e/f/g/h 六个 double 字段）。只取属性会漏掉 e/f。
+                object slot = null;
+                PropertyInfo slotProp;
+                if (!_bankSlotProps.TryGetValue(key, out slotProp))
+                {
+                    slotProp = bank.GetType().GetProperty(key, BindingFlags.Public |
+                        BindingFlags.Instance);
+                    _bankSlotProps[key] = slotProp;
+                }
+                if (slotProp != null)
+                {
+                    slot = slotProp.GetValue(bank, null);
+                }
+                else
+                {
+                    FieldInfo slotField;
+                    if (!_bankSlotFields.TryGetValue(key, out slotField))
+                    {
+                        slotField = bank.GetType().GetField(key, BindingFlags.Public |
+                            BindingFlags.Instance);
+                        _bankSlotFields[key] = slotField;
+                    }
+                    if (slotField == null)
+                    {
+                        return double.NaN;
+                    }
+                    slot = slotField.GetValue(bank);
+                }
+                if (slot == null)
+                {
+                    return double.NaN;
+                }
+
+                // 已经是原生浮点的槽位（e / f）：直接取 log10
+                if (slot is double rawDouble)
+                {
+                    return rawDouble > 0 && !double.IsNaN(rawDouble)
+                        ? Math.Log10(rawDouble)
+                        : double.NaN;
+                }
+                if (slot is float rawFloat)
+                {
+                    return rawFloat > 0 && !float.IsNaN(rawFloat)
+                        ? Math.Log10(rawFloat)
+                        : double.NaN;
+                }
+
+                var big = slot;
+                var bt = big.GetType();
+                if (_mantissaProp == null)
+                {
+                    _mantissaProp = bt.GetProperty("Mantissa", BindingFlags.Public |
+                        BindingFlags.Instance);
+                }
+                if (_exponentProp == null)
+                {
+                    _exponentProp = bt.GetProperty("Exponent", BindingFlags.Public |
+                        BindingFlags.Instance);
+                }
+                if (_mantissaProp == null || _exponentProp == null)
+                {
+                    return double.NaN;
+                }
+
+                double mantissa = Convert.ToDouble(_mantissaProp.GetValue(big, null));
+                long exponent = Convert.ToInt64(_exponentProp.GetValue(big, null));
+                if (mantissa <= 0 || double.IsNaN(mantissa))
+                {
+                    return double.NaN;
+                }
+                // BreakInfinity.BigDouble 无法直接转 double（可达 1e160+），
+                // 但它暴露 Mantissa / Exponent，故用 exponent + log10(mantissa) 精确表示数量级。
+                return exponent + Math.Log10(mantissa);
+            }
+            catch
+            {
+                return double.NaN;
+            }
+        }
+
+        /// <summary>
+        /// 一次采样 bank 的 a/b/e/f 四个槽位（顺序同 <see cref="BankKeys"/>）。
+        /// 单次点击的收益确认必须同时看这四个槽位：游戏在「事件场景」下会互换
+        /// Dino/Sci 与 e/f 的对应关系（见 TapClasses.cs:648-671），写死单一槽位会误判。
+        /// </summary>
+        private static void ReadAllBanks(out double[] values)
+        {
+            values = new double[BankKeys.Length];
+            for (int i = 0; i < BankKeys.Length; i++)
+            {
+                values[i] = ReadBankSlotLog10(BankKeys[i]);
+            }
+        }
+
+        /// <summary>
+        /// 判断异常是否来自「入账之后」的弹提示/音效阶段。
+        /// 游戏 ExecuteTriggerBackgroundTap 的顺序是 CreditTapValue → PlaySfx → ShowCurrencyMessage，
+        /// 所以栈里出现弹提示/音效即证明入账已经完成（非 EVO 时 UIPopupManager 取不到图标会 NRE）。
+        /// </summary>
+        private static bool TapReachedPopup(Exception ex)
+        {
+            for (Exception e = ex; e != null; e = e.InnerException)
+            {
+                string st = e.StackTrace;
+                if (string.IsNullOrEmpty(st))
+                {
+                    continue;
+                }
+                if (st.Contains("ShowCurrencyMessage") || st.Contains("UIPopupManager") ||
+                    st.Contains("ShowSfx") || st.Contains("PlaySfx"))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>当前会话是否存在事件场景（决定 SCI/DINO 落在 e 还是 f 槽位）。</summary>
+        private static bool IsEventScene()
+        {
+            try
+            {
+                return GetSingletonInstance("EventController") != null;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>某个点击目标所对应的 bank 槽位字母（用于状态回报里显示「该货币当前量级」）。</summary>
+        private static string BankSlotOfTarget(string target)
+        {
+            bool ev = IsEventScene();
+            switch (target)
+            {
+                case "idea":
+                    return "b";
+                case "sci":
+                    return ev ? "f" : "e";
+                case "dino":
+                    return ev ? "e" : "f";
+                default:
+                    return "a";
+            }
+        }
+
+        /// <summary>
+        /// 采样「每个已选目标」当前的货币量级，拼成 "evo:1.61e168,idea:2.57e152"。
+        /// 多选时前端要逐个显示各货币量级；只上报轮转到的那个槽位会全部显示成同一个数。
+        /// 取不到值的目标直接省略（前端会显示 —）。
+        /// </summary>
+        private string BuildBankLog10Map()
+        {
+            string[] targets = SplitTargets(_tapTargets);
+            var parts = new List<string>(targets.Length);
+            for (int i = 0; i < targets.Length; i++)
+            {
+                string text = FormatLog10(ReadBankSlotLog10(BankSlotOfTarget(targets[i])));
+                if (text.Length > 0)
+                {
+                    parts.Add(targets[i] + ":" + text);
+                }
+            }
+            return string.Join(",", parts.ToArray());
+        }
+
+        /// <summary>可选的点击目标全集（顺序即界面顺序，也是轮转顺序）。</summary>
+        private static readonly string[] AllTapTargets = { "evo", "idea", "sci", "dino" };
+
+        /// <summary>判断单个目标字符串是否是合法取值。</summary>
+        private static bool IsLegalTarget(string raw)
+        {
+            if (string.IsNullOrEmpty(raw))
+            {
+                return false;
+            }
+            string t = raw.Trim().ToLowerInvariant();
+            for (int i = 0; i < AllTapTargets.Length; i++)
+            {
+                if (AllTapTargets[i] == t)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 校验桌面程序传来的多选串是否「至少含一个合法目标、且不含非法 token」。
+        /// 用于区分「用户传了 evo」与「用户传的全是垃圾」——后者要报错而不是静默回落。
+        /// </summary>
+        private static bool TapTargetsInputIsValid(string raw)
+        {
+            if (string.IsNullOrEmpty(raw))
+            {
+                return false;
+            }
+            bool any = false;
+            foreach (string token in raw.Split(new[] { ',', ';', '|', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (!IsLegalTarget(token))
+                {
+                    return false;
+                }
+                any = true;
+            }
+            return any;
+        }
+
+        /// <summary>
+        /// 把桌面程序传来的多选串归一化成「逗号分隔、去重、按固定顺序」的规范形式。
+        /// 空串 / 全非法时回落 "evo"（绝不抛异常）；「全部」选项已按需求删除。
+        /// </summary>
+        private static string NormalizeTapTargets(string raw)
+        {
+            var seen = new HashSet<string>();
+            if (!string.IsNullOrEmpty(raw))
+            {
+                foreach (string token in raw.Split(new[] { ',', ';', '|', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string t = token.Trim().ToLowerInvariant();
+                    if (IsLegalTarget(t))
+                    {
+                        seen.Add(t);
+                    }
+                }
+            }
+            return JoinTargets(seen);
+        }
+
+        /// <summary>把目标集合按固定顺序拼成规范串；空集合回落 "evo"。</summary>
+        private static string JoinTargets(HashSet<string> set)
+        {
+            var parts = new List<string>(4);
+            for (int i = 0; i < AllTapTargets.Length; i++)
+            {
+                if (set.Contains(AllTapTargets[i]))
+                {
+                    parts.Add(AllTapTargets[i]);
+                }
+            }
+            return parts.Count == 0 ? "evo" : string.Join(",", parts.ToArray());
+        }
+
+        /// <summary>把多选串拆成目标数组（已归一化，至少一项）。</summary>
+        private static string[] SplitTargets(string raw)
+        {
+            string norm = NormalizeTapTargets(raw);
+            return norm.Split(',');
+        }
+
+        /// <summary>
+        /// 取「本次要点击的目标」：多选轮转 + 按当前仿真过滤非适用货币。
+        /// 游标在每次调用时前进一格，保证多选时各货币被均匀点击。
+        /// 若所选目标全部不适用于当前仿真，返回 null（调用方跳过本次点击）。
+        /// </summary>
+        private string NextValidTarget()
+        {
+            string[] all = SplitTargets(_tapTargets);
+            string sim = _simType;
+            // 放宽：仿真未知（尚未采到）时不过滤，避免开局几帧完全点不动
+            bool filter = !string.IsNullOrEmpty(sim) && sim != "invalid";
+
+            int n = all.Length;
+            for (int step = 0; step < n; step++)
+            {
+                int idx = (_targetCursor + step) % n;
+                string cand = all[idx];
+                if (!filter || TargetAppliesToSim(cand, sim))
+                {
+                    _targetCursor = (idx + 1) % n;
+                    return cand;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>「当前该点的目标」（只读，不推进游标），供状态回报显示量级。</summary>
+        private string CurrentTapTarget()
+        {
+            string[] all = SplitTargets(_tapTargets);
+            string sim = _simType;
+            bool filter = !string.IsNullOrEmpty(sim) && sim != "invalid";
+            int n = all.Length;
+            for (int step = 0; step < n; step++)
+            {
+                int idx = (_targetCursor + step) % n;
+                string cand = all[idx];
+                if (!filter || TargetAppliesToSim(cand, sim))
+                {
+                    return cand;
+                }
+            }
+            return all[0];
+        }
+
+        /// <summary>
+        /// 某目标货币是否适用于给定仿真类型。依据 Calculator.UpdateStat()
+        /// （recon/Calculator.cs:1424-1456）——游戏自己也只在对应仿真下把该槽位算进统计：
+        ///   主进化：a(熵) / b(理念)
+        ///   恐龙  ：f(化石) / e(突变)
+        ///   超越  ：a(星尘) / b(能量) / e(暗物质)
+        ///   事件  ：a / b
+        /// 注意 evo 在三种非事件仿真下都有效（主进化=熵、恐龙/超越下 a 槽另有用途）。
+        /// </summary>
+        internal static bool TargetAppliesToSim(string target, string sim)
+        {
+            switch (sim)
+            {
+                case "main":
+                    return target == "evo" || target == "idea";
+                case "dino":
+                    return target == "sci" || target == "dino";
+                case "beyond":
+                    return target == "evo" || target == "idea" || target == "sci";
+                case "event":
+                    return target == "evo" || target == "idea";
+                default:
+                    return true; // invalid / 未知：不过滤
+            }
+        }
+
+        /// <summary>仿真类型的可读名（日志用）。</summary>
+        internal static string DescribeSim(string sim)
+        {
+            switch (sim)
+            {
+                case "main": return "主进化";
+                case "dino": return "恐龙";
+                case "beyond": return "超越";
+                case "event": return "事件";
+                default: return "未知";
+            }
+        }
+
+        /// <summary>
+        /// 读取游戏当前仿真类型（GameScene.Simulation 静态属性）。
+        /// 返回 main / dino / beyond / event / invalid（取不到时返回 ""）。
+        /// 依据 iltypes 反编译：SimulationOrigin{Invalid=0,MainSimulation=1,Dinosaurs=2,Beyond=3,Event=4}。
+        /// </summary>
+        private static string ReadSimType()
+        {
+            try
+            {
+                var t = FindType("GameScene");
+                if (t == null)
+                {
+                    return "";
+                }
+                var prop = t.GetProperty("Simulation", BindingFlags.Public |
+                    BindingFlags.NonPublic | BindingFlags.Static);
+                object v;
+                if (prop != null)
+                {
+                    v = prop.GetValue(null, null);
+                }
+                else
+                {
+                    var f = t.GetField("<Simulation>k__BackingField", BindingFlags.Public |
+                        BindingFlags.NonPublic | BindingFlags.Static);
+                    v = f != null ? f.GetValue(null) : null;
+                }
+                if (v == null)
+                {
+                    return "";
+                }
+                switch (Convert.ToInt32(v, CultureInfo.InvariantCulture))
+                {
+                    case 1: return "main";
+                    case 2: return "dino";
+                    case 3: return "beyond";
+                    case 4: return "event";
+                    case 0: return "invalid";
+                    default: return "";
+                }
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private static TapEmptySpace.ClickerType TargetToClickerType(string target)
+        {
+            switch (target)
+            {
+                case "idea":
+                    return TapEmptySpace.ClickerType.Idea;
+                case "sci":
+                    return TapEmptySpace.ClickerType.Sci;
+                case "dino":
+                    return TapEmptySpace.ClickerType.Dino;
+                default:
+                    return TapEmptySpace.ClickerType.Evolution;
+            }
+        }
+
+        /// <summary>
+        /// 静态调用路径的 defaultType 参数：只影响游戏内部 ClickerType.ALL 分支的候选集，
+        /// 单一目标时游戏不看这个参数（本插件已不再传 ALL，此参数仅作兼容保留）。
+        /// </summary>
+        private static CurrencyType TargetToCurrencyType(string target)
+        {
+            switch (target)
+            {
+                case "idea":
+                    return CurrencyType.IDEA;
+                case "sci":
+                    return CurrencyType.SCI;
+                case "dino":
+                    return CurrencyType.DINO;
+                default:
+                    return CurrencyType.EVO;
+            }
+        }
+
+        /// <summary>
+        /// 把 log10 数量级格式化成可读字符串。
+        /// 原 Plugin.cs:540-549 输出形如 "1.234 E43"，此处按 CtsStudio 协议改为 "9.63e43"；
+        /// NaN（尚未取到值）时返回空串（原实现返回 "-"，空串更贴合协议里的 lastError/bankALog10 约定）。
+        /// </summary>
+        private static string FormatLog10(double log10v)
+        {
+            if (double.IsNaN(log10v))
+            {
+                return "";
+            }
+            double exp = Math.Floor(log10v);
+            double mant = Math.Pow(10, log10v - exp);
+            return mant.ToString("F2", CultureInfo.InvariantCulture) + "e" +
+                   exp.ToString("F0", CultureInfo.InvariantCulture);
+        }
+
+        // ================= 反射工具（移植自原 Plugin.cs:1020-1085） =================
+
+        private static readonly Dictionary<string, Type> TypeCache = new Dictionary<string, Type>();
+
+        private static Type FindType(string name)
+        {
+            Type cached;
+            if (TypeCache.TryGetValue(name, out cached))
+            {
+                return cached;
+            }
+            Type found = null;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                try
+                {
+                    var t = asm.GetType(name, false);
+                    if (t != null)
+                    {
+                        found = t;
+                        break;
+                    }
+                }
+                catch
+                {
+                    // 某些程序集反射会抛异常，忽略
+                }
+            }
+            TypeCache[name] = found;
+            return found;
+        }
+
+        /// <summary>沿继承链查找单例的 instance 静态成员。</summary>
+        private static object GetSingletonInstance(string typeName)
+        {
+            var t = FindType(typeName);
+            if (t == null)
+            {
+                return null;
+            }
+            var cur = t;
+            while (cur != null && cur != typeof(object))
+            {
+                try
+                {
+                    var p = cur.GetProperty("instance", BindingFlags.Public |
+                        BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly);
+                    if (p != null)
+                    {
+                        return p.GetValue(null, null);
+                    }
+                    var f = cur.GetField("instance", BindingFlags.Public |
+                        BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly);
+                    if (f != null)
+                    {
+                        return f.GetValue(null);
+                    }
+                }
+                catch
+                {
+                    // 忽略并继续向上
+                }
+                cur = cur.BaseType;
+            }
+            return null;
+        }
+    }
+}

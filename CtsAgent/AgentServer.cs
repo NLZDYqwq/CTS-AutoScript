@@ -1,0 +1,872 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.IO.Pipes;
+using System.Text;
+using System.Threading;
+using BepInEx.Logging;
+
+namespace CtsAgent
+{
+    /// <summary>
+    /// 从客户端收到的一条命令。
+    ///
+    /// 线程模型（本文件的核心约定）：
+    ///   - 本对象由「管道后台线程」创建并填充 Cmd / Value，
+    ///     随后经 <see cref="AgentServer.TryDequeue"/> 交给「Unity 主线程」；
+    ///   - 主线程执行完毕后调用 <see cref="Complete"/>；
+    ///   - 后台线程在 <see cref="Wait"/> 上等待该信号，然后读 Error 并写响应。
+    ///   - Cmd / Value 只在入队前写、出队后读，中间有 Queue 的内存屏障，无竞争；
+    ///     Error 与 Done 用 volatile 保证跨线程可见性。
+    /// </summary>
+    internal sealed class AgentCommand
+    {
+        /// <summary>命令名，如 start / stop / singleTap / setRate / setRespectLimit / setTapTarget / status / ping。</summary>
+        public string Cmd = "";
+
+        /// <summary>命令自带的 value 字段原文（数字、true/false 或货币目标名），无则 null。</summary>
+        public string Value;
+
+        /// <summary>主线程执行失败时写入的错误描述（成功为空）。</summary>
+        private string _error = "";
+
+        public string Error
+        {
+            get { return _error; }
+            set { _error = value ?? ""; }
+        }
+
+        private volatile bool _done;
+
+        public void Complete()
+        {
+            _done = true;
+        }
+
+        /// <summary>后台线程调用：等待主线程执行完成，最多等待 <paramref name="timeoutMs"/> 毫秒。</summary>
+        public bool Wait(int timeoutMs)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (!_done)
+            {
+                if (sw.ElapsedMilliseconds > timeoutMs)
+                {
+                    return false;
+                }
+                Thread.Sleep(2);
+            }
+            return true;
+        }
+
+        /// <summary>解析 value 为 double（协议规定是 JSON 数字）。</summary>
+        public bool TryGetDouble(out double value)
+        {
+            value = 0d;
+            if (string.IsNullOrEmpty(Value))
+            {
+                return false;
+            }
+            return double.TryParse(Value, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+        }
+
+        /// <summary>解析 value 为 bool（接受 true/false，也接受 1/0）。</summary>
+        public bool TryGetBool(out bool value)
+        {
+            value = false;
+            if (string.IsNullOrEmpty(Value))
+            {
+                return false;
+            }
+            if (string.Equals(Value, "true", StringComparison.OrdinalIgnoreCase) || Value == "1")
+            {
+                value = true;
+                return true;
+            }
+            if (string.Equals(Value, "false", StringComparison.OrdinalIgnoreCase) || Value == "0")
+            {
+                value = false;
+                return true;
+            }
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 状态的不可变快照。
+    /// 主线程每次 <see cref="AgentServer.Publish"/> 都创建一个全新实例并整份替换引用，
+    /// 后台线程只读该实例，因此无需加锁，也不会读到「一半新一半旧」的状态。
+    /// </summary>
+    internal sealed class AgentStatus
+    {
+        public bool Running;
+        public float Rate = 10f;
+        public bool RespectLimit = true;
+        public long TapCount;
+        public long VerifiedTaps;
+        public long NotReadySkips;
+        public long LimitSkips;
+        public long FailCount;
+        public string LastError = "";
+        public int LastRate;
+        public string BankALog10 = "";
+        /// <summary>
+        /// 每个已选点击目标当前的货币量级，形如 "evo:1.61e168,idea:2.57e152"。
+        /// 多选时前端要分别显示各货币量级，只给单个槽位（BankALog10）会全部显示成同一个数。
+        /// </summary>
+        public string BankLog10 = "";
+        /// <summary>
+        /// 当前启用的点击目标货币集合（逗号分隔，如 "evo,idea"）。
+        /// 多选：每秒按轮转顺序在这几个目标之间循环点击。
+        /// </summary>
+        public string TapTargets = "evo";
+        /// <summary>游戏当前仿真类型：main / dino / beyond / event / invalid；空串表示未取到。</summary>
+        public string SimType = "";
+        /// <summary>因「所选目标全部不属于当前仿真」而跳过的点击次数。</summary>
+        public long SimSkips;
+        public string Version = "1.0.0";
+
+        public AgentStatus Clone()
+        {
+            // 逐字段复制而不是 MemberwiseClone：成员全是值类型 / 不可变 string，浅拷贝即可，
+            // 这里手写是为了让「新增字段必须同步」这件事在编译期就看得见。
+            var c = new AgentStatus();
+            c.Running = Running;
+            c.Rate = Rate;
+            c.RespectLimit = RespectLimit;
+            c.TapCount = TapCount;
+            c.VerifiedTaps = VerifiedTaps;
+            c.NotReadySkips = NotReadySkips;
+            c.LimitSkips = LimitSkips;
+            c.FailCount = FailCount;
+            c.LastError = LastError;
+            c.LastRate = LastRate;
+            c.BankALog10 = BankALog10;
+            c.BankLog10 = BankLog10;
+            c.TapTargets = TapTargets;
+            c.SimType = SimType;
+            c.SimSkips = SimSkips;
+            c.Version = Version;
+            return c;
+        }
+    }
+
+    /// <summary>
+    /// 本地命名管道服务端（管道名 CtsStudio.Agent）。
+    ///
+    /// ★ 绝不阻塞 Unity 主线程：
+    ///   - Accept 循环 / 读写全部跑在 IsBackground = true 的后台线程上；
+    ///   - 命令通过 <see cref="ConcurrentQueue{T}"/> 投递给主线程，
+    ///     由 CtsAgentPlugin.Update() 出队执行（点击必须在主线程做）；
+    ///   - 状态由主线程经 <see cref="Publish"/> 发布为不可变快照，
+    ///     后台线程只读 <see cref="_status"/> 这个 volatile 引用，
+    ///     因此后台线程永远不会触碰任何 Unity 对象。
+    ///
+    /// 任何异常都在后台线程内部被捕获并写日志，绝不让异常逃逸到游戏主循环。
+    /// </summary>
+    internal sealed class AgentServer
+    {
+        /// <summary>管道名（协议固定，桌面程序必须用同一个名字）。</summary>
+        public const string DefaultPipeName = "CtsStudio.Agent";
+
+        /// <summary>单条命令等待主线程执行的超时（主线程卡住时不能把后台线程吊死）。</summary>
+        private const int CommandTimeoutMs = 3000;
+
+        /// <summary>单条报文长度上限，防止畸形客户端撑爆内存。</summary>
+        private const int MaxLineLength = 4096;
+
+        private readonly string _pipeName;
+        private readonly ManualLogSource _log;
+        private readonly string _version;
+
+        private readonly ConcurrentQueue<AgentCommand> _commands = new ConcurrentQueue<AgentCommand>();
+
+        // 状态快照：只在主线程写，后台线程读。volatile 保证引用写入的可见性。
+        private volatile AgentStatus _status = new AgentStatus();
+        private volatile bool _running;
+        private volatile bool _clientConnected;
+
+        private Thread _thread;
+        private NamedPipeServerStream _currentPipe;
+
+        public AgentServer(string pipeName, ManualLogSource log, string version)
+        {
+            _pipeName = string.IsNullOrEmpty(pipeName) ? DefaultPipeName : pipeName;
+            _log = log;
+            _version = string.IsNullOrEmpty(version) ? "1.0.0" : version;
+        }
+
+        /// <summary>当前是否有客户端连着（供主线程参考，不影响点击逻辑）。</summary>
+        public bool ClientConnected
+        {
+            get { return _clientConnected; }
+        }
+
+        /// <summary>主线程调用：发布新的状态快照。</summary>
+        public void Publish(AgentStatus status)
+        {
+            if (status == null)
+            {
+                return;
+            }
+            _status = status;
+        }
+
+        /// <summary>主线程调用：取出一条待执行命令（无则返回 false）。</summary>
+        public bool TryDequeue(out AgentCommand command)
+        {
+            return _commands.TryDequeue(out command);
+        }
+
+        /// <summary>启动后台 accept 线程。可重复调用（已启动时忽略）。</summary>
+        public void Start()
+        {
+            if (_running)
+            {
+                return;
+            }
+            _running = true;
+            _thread = new Thread(Loop)
+            {
+                IsBackground = true,           // 游戏退出时不阻塞进程结束
+                Name = "CtsAgent.PipeServer"
+            };
+            _thread.Start();
+            _log.LogInfo($"[CTS Agent] 命名管道服务端已启动: {_pipeName}");
+        }
+
+        /// <summary>
+        /// 停止服务：关闭当前管道（让阻塞中的 ReadLine 立刻抛异常退出），
+        /// 然后等后台线程收尾。最多等 1 秒，绝不无限等待，避免拖住游戏退出。
+        /// </summary>
+        public void Stop()
+        {
+            if (!_running)
+            {
+                return;
+            }
+            _running = false;
+
+            try
+            {
+                var pipe = _currentPipe;
+                if (pipe != null)
+                {
+                    pipe.Dispose();
+                }
+            }
+            catch
+            {
+                // 已释放 / 已断开，忽略
+            }
+
+            try
+            {
+                var t = _thread;
+                if (t != null && t.IsAlive)
+                {
+                    t.Join(1000);
+                }
+            }
+            catch
+            {
+                // 忽略
+            }
+
+            _thread = null;
+            _currentPipe = null;
+            _log.LogInfo($"[CTS Agent] 命名管道服务端已停止: {_pipeName}");
+        }
+
+        // ================= 后台线程 =================
+
+        /// <summary>
+        /// 后台 accept 循环：一次服务一个客户端，处理完继续 accept 下一个。
+        /// 整段被 try/catch 包住，任何异常都只写日志，不让线程带着异常退出进程。
+        /// </summary>
+        private void Loop()
+        {
+            while (_running)
+            {
+                NamedPipeServerStream pipe = null;
+                try
+                {
+                    // 说明：这里刻意使用同步的 WaitForConnection + StreamReader.ReadLine。
+                    // 它们只阻塞本后台线程，不阻塞 Unity 主线程；
+                    // 而异步的 BeginWaitForConnection 需要在同步上下文外做回调编排、
+                    // 且同样占用线程池线程，对「一次只有一个客户端」的场景并不更优。
+                    pipe = NewPipe();
+                    _currentPipe = pipe;
+                    pipe.WaitForConnection();
+
+                    _clientConnected = true;
+                    _log.LogInfo("[CTS Agent] 桌面程序已连接");
+
+                    ServeClient(pipe);
+                }
+                catch (Exception e)
+                {
+                    // 停止时主动 Dispose 会让 WaitForConnection / ReadLine 抛异常，
+                    // 这是预期的退出路径，不当作错误。
+                    if (_running)
+                    {
+                        _log.LogError($"[CTS Agent] 管道服务异常: {e}");
+                    }
+                }
+                finally
+                {
+                    _clientConnected = false;
+                    _currentPipe = null;
+                    try
+                    {
+                        if (pipe != null)
+                        {
+                            if (pipe.IsConnected)
+                            {
+                                pipe.Disconnect();
+                            }
+                            pipe.Dispose();
+                        }
+                    }
+                    catch
+                    {
+                        // 忽略清理异常
+                    }
+                }
+
+                if (_running)
+                {
+                    _log.LogInfo("[CTS Agent] 桌面程序已断开，继续等待连接");
+                    // 轻微退避：避免客户端反复秒连造成空转
+                    Thread.Sleep(50);
+                }
+            }
+        }
+
+        private NamedPipeServerStream NewPipe()
+        {
+            return new NamedPipeServerStream(
+                _pipeName,
+                PipeDirection.InOut,
+                1,                                      // 同时只服务一个客户端
+                PipeTransmissionMode.Byte,
+                PipeOptions.None);
+        }
+
+        /// <summary>
+        /// 服务一个已连接的客户端：一行一条 JSON 请求，一行一条 JSON 响应。
+        /// </summary>
+        private void ServeClient(NamedPipeServerStream pipe)
+        {
+            // UTF-8 无 BOM；与桌面程序的 StreamWriter/StreamReader 对称。
+            var encoding = new UTF8Encoding(false);
+            using (var reader = new StreamReader(pipe, encoding, false, 1024, true))
+            using (var writer = new StreamWriter(pipe, encoding, 1024, true))
+            {
+                writer.AutoFlush = true;     // 每行写完立刻 flush，否则客户端会一直等
+
+                while (_running)
+                {
+                    bool connected;
+                    try
+                    {
+                        connected = pipe.IsConnected;
+                    }
+                    catch
+                    {
+                        return;              // 管道已被 Stop() 释放
+                    }
+                    if (!connected)
+                    {
+                        return;
+                    }
+
+                    string line;
+                    try
+                    {
+                        line = reader.ReadLine();
+                    }
+                    catch (Exception e)
+                    {
+                        if (_running)
+                        {
+                            _log.LogWarning($"[CTS Agent] 读管道失败: {e.Message}");
+                        }
+                        return;
+                    }
+
+                    if (line == null)
+                    {
+                        return;              // 客户端关闭了连接
+                    }
+                    if (line.Length == 0)
+                    {
+                        continue;
+                    }
+                    if (line.Length > MaxLineLength)
+                    {
+                        WriteLine(writer, ErrorResponse("报文过长"));
+                        continue;
+                    }
+
+                    string response;
+                    try
+                    {
+                        response = HandleLine(line);
+                    }
+                    catch (Exception e)
+                    {
+                        _log.LogError($"[CTS Agent] 处理请求异常: {e}");
+                        response = ErrorResponse(e.GetType().Name + ": " + e.Message);
+                    }
+
+                    try
+                    {
+                        WriteLine(writer, response);
+                    }
+                    catch (Exception e)
+                    {
+                        if (_running)
+                        {
+                            _log.LogWarning($"[CTS Agent] 写管道失败: {e.Message}");
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+
+        private static void WriteLine(StreamWriter writer, string text)
+        {
+            writer.Write(text);
+            writer.Write('\n');
+            writer.Flush();
+        }
+
+        /// <summary>
+        /// 解析并执行一行请求。返回要写给客户端的响应字符串。
+        /// 命令的执行本身不在这里做——这里只负责投递给主线程并等结果。
+        /// </summary>
+        private string HandleLine(string line)
+        {
+            string cmd;
+            string value;
+            string parseError;
+            if (!MiniJson.TryGetStringField(line, "cmd", out cmd, out parseError) || string.IsNullOrEmpty(cmd))
+            {
+                var msg = parseError != null ? parseError : "缺少 cmd 字段";
+                _log.LogWarning($"[CTS Agent] 收到无法解析的请求: {msg} | 原文: {Truncate(line)}");
+                return ErrorResponse(msg);
+            }
+
+            // value 字段可选；解析失败不致命，留给具体命令判定（会回一个明确的错误）
+            MiniJson.TryGetStringField(line, "value", out value, out parseError);
+
+            var command = new AgentCommand();
+            command.Cmd = cmd;
+            command.Value = value;
+
+            _commands.Enqueue(command);
+
+            if (!command.Wait(CommandTimeoutMs))
+            {
+                _log.LogWarning($"[CTS Agent] 命令 {cmd} 等待主线程执行超时（{CommandTimeoutMs}ms）");
+                return BuildResponse(false, "主线程未在超时时间内执行该命令（游戏可能卡住/未进入主循环）");
+            }
+
+            if (!string.IsNullOrEmpty(command.Error))
+            {
+                return BuildResponse(false, command.Error);
+            }
+            return BuildResponse(true, "");
+        }
+
+        private static string Truncate(string s)
+        {
+            if (string.IsNullOrEmpty(s))
+            {
+                return "";
+            }
+            return s.Length <= 200 ? s : s.Substring(0, 200) + "...";
+        }
+
+        // ================= 响应构造 =================
+
+        /// <summary>失败响应：只带 ok=false / error，客户端据此报错。</summary>
+        private string ErrorResponse(string message)
+        {
+            return BuildResponse(false, message);
+        }
+
+        /// <summary>
+        /// 构造响应。成功时带上完整状态字段（与协议中的 status 响应一致），
+        /// 这样客户端不必再补一次 status 往返。
+        /// </summary>
+        private string BuildResponse(bool ok, string error)
+        {
+            var s = _status ?? new AgentStatus();
+            var sb = new StringBuilder(320);
+            sb.Append('{');
+            sb.Append("\"ok\":").Append(ok ? "true" : "false");
+            sb.Append(",\"connected\":").Append(_clientConnected ? "true" : "false");
+            sb.Append(",\"running\":").Append(s.Running ? "true" : "false");
+            sb.Append(",\"rate\":").Append(Num(s.Rate));
+            sb.Append(",\"respectLimit\":").Append(s.RespectLimit ? "true" : "false");
+            sb.Append(",\"tapCount\":").Append(s.TapCount.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"verifiedTaps\":").Append(s.VerifiedTaps.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"notReadySkips\":").Append(s.NotReadySkips.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"limitSkips\":").Append(s.LimitSkips.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"failCount\":").Append(s.FailCount.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"lastError\":").Append(MiniJson.Quote(s.LastError ?? ""));
+            sb.Append(",\"lastRate\":").Append(s.LastRate.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"bankALog10\":").Append(MiniJson.Quote(s.BankALog10 ?? ""));
+            sb.Append(",\"bankLog10\":").Append(MiniJson.Quote(s.BankLog10 ?? ""));
+            sb.Append(",\"tapTargets\":").Append(MiniJson.Quote(s.TapTargets ?? "evo"));
+            sb.Append(",\"simType\":").Append(MiniJson.Quote(s.SimType ?? ""));
+            sb.Append(",\"simSkips\":").Append(s.SimSkips.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"version\":").Append(MiniJson.Quote(_version));
+            if (!ok)
+            {
+                // 只在失败时附加 error 字段，成功响应保持与协议文档完全一致的字段集
+                sb.Append(",\"error\":").Append(MiniJson.Quote(error ?? ""));
+            }
+            sb.Append('}');
+            return sb.ToString();
+        }
+
+        /// <summary>数字按不变文化输出（避免某些区域设置写出 "10,5" 这种非法 JSON）。</summary>
+        private static string Num(float v)
+        {
+            // 整数时省掉小数尾巴（10 而不是 10.0），更贴近协议示例
+            if (Math.Abs(v - Math.Round(v)) < 0.0001f)
+            {
+                return ((long)Math.Round(v)).ToString(CultureInfo.InvariantCulture);
+            }
+            return v.ToString("0.###", CultureInfo.InvariantCulture);
+        }
+    }
+
+    /// <summary>
+    /// 极简 JSON 工具：只支持「扁平对象 + 字符串/数字/布尔字段」，
+    /// 正好覆盖本插件的协议。刻意不引入 Newtonsoft.Json（离线环境无 NuGet 包）。
+    /// </summary>
+    internal static class MiniJson
+    {
+        /// <summary>读取扁平 JSON 对象里的一个字段，返回其原文（字符串去引号后还原转义）。</summary>
+        public static bool TryGetStringField(string json, string field, out string value, out string error)
+        {
+            value = null;
+            error = null;
+
+            if (string.IsNullOrEmpty(json))
+            {
+                error = "空报文";
+                return false;
+            }
+
+            int i = SkipWhitespace(json, 0);
+            if (i >= json.Length || json[i] != '{')
+            {
+                error = "报文不是 JSON 对象";
+                return false;
+            }
+            i++;
+
+            // 注意：不能用 value != null 判断「是否命中字段」——
+            // 未命中的字段 value 本来就是 null，命中且值为 null 的字段 value 是空串，
+            // 两者必须区分，故单独用 found 标志。
+            bool found = false;
+
+            while (true)
+            {
+                i = SkipWhitespace(json, i);
+                if (i >= json.Length)
+                {
+                    error = "JSON 对象未闭合";
+                    return false;
+                }
+                if (json[i] == '}')
+                {
+                    return found;    // 走完了也没这个字段
+                }
+                if (json[i] == ',')
+                {
+                    i++;
+                    continue;
+                }
+                if (json[i] != '"')
+                {
+                    error = "字段名必须以引号开始";
+                    return false;
+                }
+
+                string key;
+                if (!ReadString(json, ref i, out key, out error))
+                {
+                    return false;
+                }
+
+                i = SkipWhitespace(json, i);
+                if (i >= json.Length || json[i] != ':')
+                {
+                    error = "字段 " + key + " 后缺少冒号";
+                    return false;
+                }
+                i++;
+                i = SkipWhitespace(json, i);
+                if (i >= json.Length)
+                {
+                    error = "字段 " + key + " 缺少值";
+                    return false;
+                }
+
+                string raw;
+                if (!ReadValueRaw(json, ref i, out raw, out error))
+                {
+                    return false;
+                }
+
+                if (string.Equals(key, field, StringComparison.Ordinal))
+                {
+                    value = raw;
+                    found = true;
+                    // 命中了也继续把剩余结构扫完，确保报文本身是合法的
+                }
+
+                i = SkipWhitespace(json, i);
+                if (i < json.Length && json[i] == ',')
+                {
+                    i++;
+                    continue;
+                }
+                if (i < json.Length && json[i] == '}')
+                {
+                    // 交给下一轮循环统一处理闭合
+                    continue;
+                }
+                if (i >= json.Length)
+                {
+                    error = "JSON 对象未闭合";
+                    return false;
+                }
+                error = "字段 " + key + " 之后语法错误";
+                return false;
+            }
+        }
+
+        private static int SkipWhitespace(string s, int i)
+        {
+            while (i < s.Length && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n'))
+            {
+                i++;
+            }
+            return i;
+        }
+
+        /// <summary>从 i（指向开引号）读一个 JSON 字符串，i 停在闭引号之后。</summary>
+        private static bool ReadString(string s, ref int i, out string value, out string error)
+        {
+            value = null;
+            error = null;
+            if (i >= s.Length || s[i] != '"')
+            {
+                error = "期望字符串起始引号";
+                return false;
+            }
+            i++;
+            var sb = new StringBuilder();
+            while (true)
+            {
+                if (i >= s.Length)
+                {
+                    error = "字符串未闭合";
+                    return false;
+                }
+                char c = s[i];
+                if (c == '"')
+                {
+                    i++;
+                    value = sb.ToString();
+                    return true;
+                }
+                if (c == '\\')
+                {
+                    i++;
+                    if (i >= s.Length)
+                    {
+                        error = "转义序列不完整";
+                        return false;
+                    }
+                    char e = s[i];
+                    switch (e)
+                    {
+                        case '"': sb.Append('"'); break;
+                        case '\\': sb.Append('\\'); break;
+                        case '/': sb.Append('/'); break;
+                        case 'b': sb.Append('\b'); break;
+                        case 'f': sb.Append('\f'); break;
+                        case 'n': sb.Append('\n'); break;
+                        case 'r': sb.Append('\r'); break;
+                        case 't': sb.Append('\t'); break;
+                        case 'u':
+                            if (i + 4 >= s.Length)
+                            {
+                                error = "\\u 转义不完整";
+                                return false;
+                            }
+                            int code;
+                            if (!int.TryParse(s.Substring(i + 1, 4), NumberStyles.HexNumber,
+                                    CultureInfo.InvariantCulture, out code))
+                            {
+                                error = "\\u 转义非法";
+                                return false;
+                            }
+                            sb.Append((char)code);
+                            i += 4;
+                            break;
+                        default:
+                            error = "未知转义 \\" + e;
+                            return false;
+                    }
+                    i++;
+                    continue;
+                }
+                sb.Append(c);
+                i++;
+            }
+        }
+
+        /// <summary>
+        /// 读一个值，返回其「原文」：
+        ///   - 字符串 → 去引号并还原转义后的内容；
+        ///   - 数字 / true / false → 字面量；
+        ///   - null → 空串。
+        /// 嵌套对象/数组会被整体跳过（本协议用不到，但不因此判定为非法）。
+        /// </summary>
+        private static bool ReadValueRaw(string s, ref int i, out string raw, out string error)
+        {
+            raw = null;
+            error = null;
+            char c = s[i];
+
+            if (c == '"')
+            {
+                string str;
+                if (!ReadString(s, ref i, out str, out error))
+                {
+                    return false;
+                }
+                raw = str;
+                return true;
+            }
+
+            if (c == '{' || c == '[')
+            {
+                if (!SkipComposite(s, ref i, out error))
+                {
+                    return false;
+                }
+                raw = "";
+                return true;
+            }
+
+            int start = i;
+            while (i < s.Length && s[i] != ',' && s[i] != '}' && s[i] != ']'
+                   && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n')
+            {
+                i++;
+            }
+            if (i == start)
+            {
+                error = "值为空";
+                return false;
+            }
+            raw = s.Substring(start, i - start);
+            if (string.Equals(raw, "null", StringComparison.Ordinal))
+            {
+                raw = "";
+            }
+            return true;
+        }
+
+        private static bool SkipComposite(string s, ref int i, out string error)
+        {
+            error = null;
+            int depth = 0;
+            bool inString = false;
+            while (i < s.Length)
+            {
+                char c = s[i];
+                if (inString)
+                {
+                    if (c == '\\')
+                    {
+                        i += 2;
+                        continue;
+                    }
+                    if (c == '"')
+                    {
+                        inString = false;
+                    }
+                }
+                else if (c == '"')
+                {
+                    inString = true;
+                }
+                else if (c == '{' || c == '[')
+                {
+                    depth++;
+                }
+                else if (c == '}' || c == ']')
+                {
+                    depth--;
+                    if (depth <= 0)
+                    {
+                        i++;
+                        return true;
+                    }
+                }
+                i++;
+            }
+            error = "嵌套结构未闭合";
+            return false;
+        }
+
+        /// <summary>把字符串编码成 JSON 字面量（含首尾引号）。</summary>
+        public static string Quote(string s)
+        {
+            if (s == null)
+            {
+                return "\"\"";
+            }
+            var sb = new StringBuilder(s.Length + 2);
+            sb.Append('"');
+            foreach (char c in s)
+            {
+                switch (c)
+                {
+                    case '"': sb.Append("\\\""); break;
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\b': sb.Append("\\b"); break;
+                    case '\f': sb.Append("\\f"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (c < 0x20)
+                        {
+                            sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+                        }
+                        else
+                        {
+                            sb.Append(c);
+                        }
+                        break;
+                }
+            }
+            sb.Append('"');
+            return sb.ToString();
+        }
+    }
+}

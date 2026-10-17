@@ -1,0 +1,9 @@
+<Application x:Class="CtsStudio.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             StartupUri="MainWindow.xaml">
+    <Application.Resources>
+        <!-- 窗口底色与前端 Claude 风格浅色主题一致，避免 WebView2 初始化前的白闪/黑闪 -->
+        <SolidColorBrush x:Key="ShellBackground" Color="#F5F4EF" />
+    </Application.Resources>
+</Application>

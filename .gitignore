@@ -1,0 +1,29 @@
+# 构建产物
+bin/
+obj/
+build/staging/
+build/agent-out/
+build/obj/
+build/refs/
+build/*.zip
+build/*.sha256
+
+# BepInEx 参考程序集（由构建脚本从 zip 解压，不入库）
+deploy/third_party/BepInEx/
+
+# 调试产物
+CtsStudio/_check/
+CtsStudio/www/_v_*.html
+
+# IDE / 系统
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# 本地测试残留
+*.bak
+*.log

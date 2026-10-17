@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CTS Studio</title>
+  <!--
+    CTS Studio —— 《从细胞到奇点》存档浏览 / 代理控制工具
+    纯静态 UI 外壳：不引用任何外部 CDN 资源，图标全部为内联 SVG。
+    由 WPF + WebView2 宿主承载；若宿主不可用（例如直接用浏览器打开），
+    app.js 会自动回退到 mock.js 的假数据进入「预览模式」。
+  -->
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+
+  <!-- ======================= 左侧导航栏 ======================= -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3.2"></circle>
+          <path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.2 5.2l2.1 2.1M16.7 16.7l2.1 2.1M18.8 5.2l-2.1 2.1M7.3 16.7l-2.1 2.1"></path>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <div class="brand-name">CTS Studio</div>
+        <div class="brand-sub">Cell to Singularity Toolbox</div>
+      </div>
+    </div>
+
+    <nav class="nav" id="nav">
+      <button class="nav-item is-active" data-view="overview">
+        <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+          <rect x="2" y="2" width="6" height="6" rx="1.6"></rect><rect x="10" y="2" width="6" height="6" rx="1.6"></rect>
+          <rect x="2" y="10" width="6" height="6" rx="1.6"></rect><rect x="10" y="10" width="6" height="6" rx="1.6"></rect>
+        </svg>
+        <span>概览</span>
+      </button>
+      <button class="nav-item" data-view="items">
+        <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+          <path d="M9 2.2l6.3 3.3v7L9 15.8l-6.3-3.3v-7z"></path><path d="M2.7 5.5L9 8.8l6.3-3.3M9 8.8v7"></path>
+        </svg>
+        <span>道具</span>
+      </button>
+      <button class="nav-item" data-view="timers">
+        <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+          <circle cx="9" cy="9.2" r="6.6"></circle><path d="M9 5.4v4l2.6 1.6"></path>
+        </svg>
+        <span>计时器</span>
+      </button>
+      <button class="nav-item" data-view="functions">
+        <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6.6 15.2c1.5 0 2.1-.8 2.5-2.5l1.9-8.9c.4-1.7 1-2.5 2.5-2.5"></path>
+          <path d="M5.2 6.6h5.6"></path>
+        </svg>
+        <span>函数</span>
+      </button>
+      <!-- 「函数」的次级标签（常显，位于左侧栏内） -->
+      <div class="nav-sub" id="navSub">
+        <div class="nav-sub-item" id="subAgent" data-view="agent" role="button" tabindex="0" aria-label="自动点击设置">
+          <span class="nav-sub-dot"></span>
+          <span class="nav-sub-label">自动点击</span>
+          <button class="sub-toggle" id="quickToggle" data-state="stopped" disabled
+                  title="快速开启自动点击" aria-label="快速开启或关闭自动点击">
+            <svg class="ic-play" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.1 2.7l5.1 3.3-5.1 3.3z" fill="currentColor"></path></svg>
+            <svg class="ic-stop" viewBox="0 0 12 12" aria-hidden="true"><rect x="3.6" y="3.6" width="4.8" height="4.8" rx="1.1" fill="currentColor"></rect></svg>
+          </button>
+        </div>
+      </div>
+      <button class="nav-item" data-view="logs">
+        <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+          <path d="M3.2 4.5h11.6M3.2 9h11.6M3.2 13.5h7"></path>
+        </svg>
+        <span>日志</span>
+      </button>
+      <button class="nav-item" data-view="settings">
+        <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+          <path d="M2.5 5.5h13M2.5 12.5h13"></path><circle cx="7" cy="5.5" r="2"></circle><circle cx="12" cy="12.5" r="2"></circle>
+        </svg>
+        <span>设置</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-foot">
+      <div class="preview-badge" id="previewBadge" hidden>
+        <span class="preview-dot"></span>预览模式 · Mock 数据
+      </div>
+      <div class="sidebar-version" id="sidebarVersion">v0.1.0</div>
+    </div>
+  </aside>
+
+  <!-- ======================= 主区域 ======================= -->
+  <div class="main">
+
+    <!-- 顶部标题栏 + 连接状态 -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <h1 class="topbar-title" id="viewTitle">概览</h1>
+        <p class="topbar-sub" id="viewSub">存档概览与游戏连接状态</p>
+      </div>
+      <div class="topbar-right">
+        <div class="conn" id="connBadge" title="游戏连接状态">
+          <span class="conn-dot"></span>
+          <span class="conn-text" id="connText">未连接</span>
+        </div>
+      </div>
+    </header>
+
+    <div class="content" id="content">
+
+      <!-- ---------------------- 概览 ---------------------- -->
+      <section class="view is-active" data-view="overview">
+        <div class="stat-grid">
+          <div class="stat-card">
+            <div class="stat-label">存档条目总数</div>
+            <div class="stat-value" id="statEntries">—</div>
+            <div class="stat-sub" id="statEntriesSub">尚未载入存档</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">已解锁道具数</div>
+            <div class="stat-value" id="statOwned">—</div>
+            <div class="stat-sub" id="statOwnedSub">owned &gt; 0 的道具</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">当前 EVO</div>
+            <div class="stat-value accent" id="statEvo">—</div>
+            <div class="stat-sub" id="statEvoSub">熵 / 进化点</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">游戏连接状态</div>
+            <div class="stat-value" id="statConn">未连接</div>
+            <div class="stat-sub" id="statConnSub">未检测到游戏进程</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">当前存档文件</h2>
+            <div class="card-actions">
+              <button class="btn btn-ghost btn-sm" id="ovOpenBtn">打开存档…</button>
+              <button class="btn btn-ghost btn-sm" id="ovReloadBtn">重新载入</button>
+            </div>
+          </div>
+          <dl class="kv" id="saveMeta">
+            <div class="kv-row"><dt>文件路径</dt><dd id="metaPath" class="mono">—</dd></div>
+            <div class="kv-row"><dt>文件大小</dt><dd id="metaSize">—</dd></div>
+            <div class="kv-row"><dt>修改时间</dt><dd id="metaMtime">—</dd></div>
+            <div class="kv-row"><dt>SHA1</dt><dd id="metaSha1" class="mono">—</dd></div>
+          </dl>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2 class="card-title">存档分类计数</h2></div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead><tr><th>分类</th><th class="num">数量</th></tr></thead>
+              <tbody id="overviewCounts">
+                <tr class="empty-row"><td colspan="2">尚未载入存档</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------------------- 道具 ---------------------- -->
+      <section class="view" data-view="items">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <div class="search-field">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                <circle cx="7" cy="7" r="4.6"></circle><path d="M10.6 10.6L14 14"></path>
+              </svg>
+              <input class="input" id="itemSearch" type="search" placeholder="搜索道具 ID…" autocomplete="off">
+            </div>
+            <select class="input select" id="itemGroup">
+              <option value="all">全部分类</option>
+              <option value="metaVars">metaVars</option>
+              <option value="mainItems">mainItems</option>
+              <option value="dinoItems">dinoItems</option>
+              <option value="beyondItems">beyondItems</option>
+              <option value="eventItems">eventItems</option>
+              <option value="stateVars">stateVars</option>
+            </select>
+            <label class="check-inline">
+              <input type="checkbox" id="itemOnlyOwned"> 仅显示已解锁
+            </label>
+          </div>
+          <div class="toolbar-right">
+            <span class="meta-text" id="itemCount">共 0 条</span>
+          </div>
+        </div>
+
+        <div class="card card-flush">
+          <div class="table-wrap table-scroll tall">
+            <table class="table table-sticky" id="itemTable">
+              <thead>
+                <tr>
+                  <th class="sortable" data-sort="id">ID<span class="sort-mark"></span></th>
+                  <th class="sortable" data-sort="group">分类<span class="sort-mark"></span></th>
+                  <th class="sortable num" data-sort="owned">owned<span class="sort-mark"></span></th>
+                  <th class="sortable num" data-sort="ownedExponent">ownedExponent<span class="sort-mark"></span></th>
+                  <th class="sortable num" data-sort="progress">progress<span class="sort-mark"></span></th>
+                  <th class="sortable num" data-sort="automationLevel">automationLevel<span class="sort-mark"></span></th>
+                </tr>
+              </thead>
+              <tbody id="itemBody">
+                <tr class="empty-row"><td colspan="6">尚未载入存档</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="pager">
+            <button class="btn btn-ghost btn-sm" id="pagePrev">上一页</button>
+            <span class="pager-info" id="pageInfo">第 1 / 1 页</span>
+            <button class="btn btn-ghost btn-sm" id="pageNext">下一页</button>
+            <select class="input select select-sm" id="pageSize">
+              <option value="50">每页 50</option>
+              <option value="100">每页 100</option>
+              <option value="200">每页 200</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------------------- 计时器 ---------------------- -->
+      <section class="view" data-view="timers">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <span class="meta-text" id="timerCount">共 0 个计时器</span>
+          </div>
+          <div class="toolbar-right">
+            <span class="meta-text" id="timerTick">每秒刷新</span>
+          </div>
+        </div>
+        <div class="card card-flush">
+          <div class="table-wrap table-scroll">
+            <table class="table" id="timerTable">
+              <thead>
+                <tr>
+                  <th>名称</th>
+                  <th class="num">startTime</th>
+                  <th class="num">duration</th>
+                  <th>剩余时间</th>
+                  <th class="w-progress">进度</th>
+                </tr>
+              </thead>
+              <tbody id="timerBody">
+                <tr class="empty-row"><td colspan="5">尚未载入存档</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------------------- 自动点击 ---------------------- -->
+      <section class="view" data-view="agent">
+        <div class="card agent-card">
+          <div class="card-head">
+            <h2 class="card-title">游戏内代理插件</h2>
+            <div class="card-actions"><span class="meta-text" id="agentHint">等待宿主连接…</span></div>
+          </div>
+
+          <!-- 未连接提示条 -->
+          <div class="notice" id="agentNotice" hidden>
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+              <circle cx="8" cy="8" r="6.4"></circle><path d="M8 5v3.6M8 10.8v.1"></path>
+            </svg>
+            <span>未连接游戏，控件已禁用。请先启动《从细胞到奇点》并在设置中开启进程检测。</span>
+          </div>
+
+          <div class="agent-body" id="agentControls">
+            <!-- 主开关 -->
+            <div class="agent-main">
+              <button class="agent-toggle" id="agentToggle" data-state="stopped" disabled>
+                <span class="agent-toggle-dot"></span>
+                <span class="agent-toggle-label" id="agentToggleLabel">已停止</span>
+              </button>
+              <div class="agent-main-side">
+                <div class="agent-sub" id="agentSub">点击启动自动点击代理</div>
+                <div class="agent-error" id="agentError" hidden></div>
+              </div>
+            </div>
+
+            <div class="agent-grid">
+              <!-- 速率 -->
+              <div class="agent-block">
+                <div class="agent-block-head">
+                  <span class="agent-block-title">点击速率</span>
+                  <span class="rate-value"><span id="rateValue">10</span> <em>次/秒</em></span>
+                </div>
+                <input class="slider" id="rateSlider" type="range" min="1" max="50" step="1" value="10" disabled>
+                <div class="preset-row" id="presetRow">
+                  <button class="chip" data-rate="2" disabled>2</button>
+                  <button class="chip" data-rate="5" disabled>5</button>
+                  <button class="chip" data-rate="10" disabled>10</button>
+                  <button class="chip" data-rate="20" disabled>20</button>
+                  <button class="chip" data-rate="35" disabled>35</button>
+                  <button class="chip" data-rate="50" disabled>50</button>
+                </div>
+              </div>
+
+              <!-- 选项 + 单次 -->
+              <div class="agent-block">
+                <div class="agent-block-head"><span class="agent-block-title">选项</span></div>
+                <label class="check-line">
+                  <input type="checkbox" id="respectLimit" checked disabled>
+                  <span>遵守游戏限流</span>
+                </label>
+                <p class="hint hint-sm">开启后，达到游戏侧速率上限时自动让步，避免触发风控。</p>
+                <button class="btn btn-outline" id="singleTap" disabled>单次点击</button>
+              </div>
+
+              <!-- 点击目标货币（多选，整行） -->
+              <div class="agent-block agent-block-wide">
+                <div class="agent-block-head">
+                  <span class="agent-block-title">点击目标<em class="agent-block-note">可多选</em></span>
+                  <span class="target-meta">
+                    <span class="sim-badge" id="simBadge" data-sim="">仿真 —</span>
+                    <span class="meta-text" id="targetBank">—</span>
+                  </span>
+                </div>
+                <div class="preset-row preset-row-multi" id="targetRow">
+                  <button class="chip" data-target="evo" aria-pressed="false" disabled>
+                    <span class="chip-name">熵 EVO</span>
+                    <span class="chip-tag" id="tagEvo">当前仿真</span>
+                  </button>
+                  <button class="chip" data-target="idea" aria-pressed="false" disabled>
+                    <span class="chip-name">理念 IDEA</span>
+                    <span class="chip-tag" id="tagIdea">当前仿真</span>
+                  </button>
+                  <button class="chip" data-target="sci" aria-pressed="false" disabled>
+                    <span class="chip-name">突变 SCI</span>
+                    <span class="chip-tag" id="tagSci">当前仿真</span>
+                  </button>
+                  <button class="chip" data-target="dino" aria-pressed="false" disabled>
+                    <span class="chip-name">化石 DINO</span>
+                    <span class="chip-tag" id="tagDino">当前仿真</span>
+                  </button>
+                </div>
+                <p class="hint hint-sm" id="targetHint">可同时选中多个货币，自动点击会按顺序轮流点击它们。不属于当前仿真的货币会变灰并自动跳过。</p>
+              </div>
+            </div>
+
+            <!-- 统计 -->
+            <div class="agent-stats">
+              <div class="mini-stat"><div class="mini-label">已点击次数</div><div class="mini-value" id="mTapCount" data-probe>0</div></div>
+              <div class="mini-stat"><div class="mini-label">实测速率</div><div class="mini-value" id="mRate" data-probe>0<em>/s</em></div></div>
+              <div class="mini-stat"><div class="mini-label">入账确认</div><div class="mini-value ok" id="mVerified" data-probe>0</div></div>
+              <div class="mini-stat"><div class="mini-label">未就绪跳过</div><div class="mini-value" id="mNotReady" data-probe>0</div></div>
+              <div class="mini-stat"><div class="mini-label">限流跳过</div><div class="mini-value" id="mLimitSkips" data-probe>0</div></div>
+              <div class="mini-stat"><div class="mini-label">失败次数</div><div class="mini-value bad" id="mFail" data-probe>0</div></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------------------- 日志 ---------------------- -->
+      <section class="view" data-view="logs">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <span class="meta-text" id="logCount">0 条</span>
+          </div>
+          <div class="toolbar-right">
+            <label class="check-inline"><input type="checkbox" id="logAutoScroll" checked> 自动滚动</label>
+            <button class="btn btn-ghost btn-sm" id="logOpenFolder">打开日志目录</button>
+            <button class="btn btn-ghost btn-sm" id="logClear">清空</button>
+          </div>
+        </div>
+        <div class="log-view" id="logView"></div>
+      </section>
+
+      <!-- ---------------------- 设置 ---------------------- -->
+      <section class="view" data-view="settings">
+        <div class="card">
+          <div class="card-head"><h2 class="card-title">存档位置</h2></div>
+          <div class="field-row">
+            <input class="input mono grow" id="saveDirInput" type="text" placeholder="C:\Users\…\AppData\LocalLow\…\CellToSingularity">
+            <button class="btn" id="pickSaveDirBtn">浏览…</button>
+            <button class="btn btn-ghost" id="applySaveDirBtn">保存</button>
+          </div>
+          <p class="hint">游戏存档目录，用于自动发现与载入存档文件。</p>
+          <p class="hint mono" id="saveDirHint"></p>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2 class="card-title">外观</h2></div>
+          <div class="segmented" id="themeSeg" role="radiogroup" aria-label="主题">
+            <button class="segment is-active" data-theme-value="system" role="radio" aria-checked="true">跟随系统</button>
+            <button class="segment" data-theme-value="light" role="radio" aria-checked="false">浅色</button>
+            <button class="segment" data-theme-value="dark" role="radio" aria-checked="false">深色</button>
+          </div>
+          <p class="hint">「跟随系统」会随 Windows 的浅色 / 深色设置自动切换。</p>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2 class="card-title">游戏集成</h2></div>
+          <label class="switch-row">
+            <span class="switch-text">
+              <span class="switch-title">游戏进程检测</span>
+              <span class="switch-desc">自动检测《从细胞到奇点》是否运行，并启用代理控制。</span>
+            </span>
+            <span class="switch"><input type="checkbox" id="detectGame" checked><span class="switch-track"></span></span>
+          </label>
+          <label class="switch-row">
+            <span class="switch-text">
+              <span class="switch-title">启动时自动载入最新存档</span>
+              <span class="switch-desc">启动 CTS Studio 后自动解析存档目录中修改时间最新的文件。</span>
+            </span>
+            <span class="switch"><input type="checkbox" id="autoLoad" checked><span class="switch-track"></span></span>
+          </label>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2 class="card-title">关于</h2></div>
+          <dl class="kv">
+            <div class="kv-row"><dt>版本</dt><dd id="aboutVersion">v0.1.0</dd></div>
+            <div class="kv-row"><dt>宿主连接</dt><dd id="aboutHost">未检测到 WebView2 宿主</dd></div>
+            <div class="kv-row"><dt>数据来源</dt><dd id="aboutSource">—</dd></div>
+          </dl>
+        </div>
+      </section>
+
+    </div><!-- /.content -->
+  </div><!-- /.main -->
+</div><!-- /.app -->
+
+<!-- 轻量吐司提示（宿主 error 消息 / 本地提示） -->
+<div class="toast-host" id="toastHost"></div>
+
+<script src="mock.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,40 @@
+CTS Studio — 第三方组件声明
+================================
+
+本项目捆绑或依赖以下第三方软件，其版权归各自作者所有。
+
+
+1) BepInEx 5.4.23.5 (x64)
+-----------------------
+用途：Unity 游戏的插件加载框架，CtsAgent 通过它注入游戏进程。
+许可：LGPL-2.1
+项目主页：https://github.com/BepInEx/BepInEx
+分发方式：以官方发布包 BepInEx_win_x64_5.4.23.5.zip 原样捆绑，未做修改。
+
+LGPL-2.1 要求：
+  - 本包内附该组件的原始许可文本；
+  - 用户有权以修改后的版本替换该库；
+  - 若你重新分发本项目，须一并保留本声明与 BepInEx 的许可。
+BepInEx 的完整许可文本由安装脚本释放到游戏目录的 BepInEx 文件夹内；
+亦可从上述项目主页获取。
+
+
+2) Microsoft.Web.WebView2
+-------------------------
+用途：CTS Studio 桌面界面以 WebView2 承载前端页面。
+许可：Microsoft 软件许可条款（随 NuGet 包 Microsoft.Web.WebView2 分发）。
+分发方式：作为编译产物的一部分随程序发布。
+
+
+3) .NET 8 Runtime
+------------------
+用途：CTS Studio 运行时。发布包为 self-contained，已内嵌运行时。
+许可：MIT
+项目主页：https://github.com/dotnet/runtime
+
+
+附：关于游戏
+------------
+本项目不是《从细胞到奇点》(Cell to Singularity) 的官方产品，
+与 Computer Lunch 无任何关联，也不包含游戏本体的任何代码或资源。
+本项目不修改存档文件，不修改游戏数值。

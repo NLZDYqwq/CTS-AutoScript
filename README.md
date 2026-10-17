@@ -1,0 +1,158 @@
+<div align="center">
+
+# CTS Studio
+
+《从细胞到奇点》(Cell to Singularity) 的自动点击桌面工具
+
+存档解析 · 进度浏览 · 计时器倒计时 · 多货币自动点击
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![.NET](https://img.shields.io/badge/.NET-8.0-512BD4)](https://dotnet.microsoft.com/)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-lightgrey)]()
+
+</div>
+
+---
+
+## 这是什么
+
+CTS Studio 把原 BepInEx 插件 `CtsAuto` 的功能重做成一个**独立桌面程序**：
+
+- **`CtsStudio`** —— WPF + WebView2 桌面端（界面是纯 HTML/CSS/JS，无框架无构建）
+- **`CtsAgent`** —— 一个很薄的游戏内 BepInEx 插件，只负责执行点击和回报状态
+
+### 为什么要拆成两半
+
+自动点击必须调用游戏进程内的 `TapEmptySpace.ExecuteTriggerBackgroundTap()`，
+才能和真人点击走**完全同一条代码路径**（包括 PlayFab 活跃度上报）。
+外部模拟鼠标既保真度不足，又会误触界面元素。
+
+所以游戏内只留一个薄代理，所有界面、存档解析、交互逻辑都在独立程序里，
+两者通过命名管道 `CtsStudio.Agent` 通信（一行一条 JSON）。
+
+
+## 快速开始
+
+### 方式一：下载发行版（推荐）
+
+1. 到 [Releases](../../releases) 下载 `CTS-Studio-v*-win-x64.zip`
+2. 解压，双击 **`一键安装.bat`**
+3. 启动游戏 → 启动 `CtsStudio\CtsStudio.exe`
+
+发行包是 **self-contained** 的，不需要事先安装 .NET 运行时。
+脚本会自动定位游戏目录、按需安装 BepInEx、部署插件。
+
+### 方式二：从源码构建
+
+**环境要求**：Windows 10/11、.NET 8 SDK（或更高）、游戏本体
+
+```powershell
+# 打包（会自动编译两个工程，产出 build\CTS-Studio-v<版本>-win-x64.zip）
+powershell -NoProfile -ExecutionPolicy Bypass -File build\build-release.ps1
+```
+
+只编译不打包：
+
+```powershell
+# 桌面端（先结束 CtsStudio 进程，否则 exe 被锁）
+Get-Process CtsStudio -ErrorAction SilentlyContinue | Stop-Process -Force
+dotnet build CtsStudio -c Release
+
+# 游戏内插件（需要游戏目录提供托管程序集）
+dotnet build CtsAgent -c Release -p:GameDir="D:\Steam\steamapps\common\Cell to Singularity"
+```
+
+
+## 功能
+
+| 模块 | 说明 |
+|---|---|
+| 存档解析 | 纯自研 NRBF 反序列化器，不依赖游戏进程，真实存档（520 KB / 19,600 对象）约 48 ms |
+| 存档浏览 | 按分类分组、检索、排序、分页；数值按 `BigDouble` 的 `owned × 10^exp` 正确展开 |
+| 计时器 | .NET ticks 转本地倒计时；时间基准不匹配时降级为「只显示总时长」 |
+| 自动点击 | 速率 1–50/s，可选遵守游戏自身 50 次/秒限流，多货币目标，按仿真自动灰化 |
+| 日志 / 设置 | 宿主日志实时推送；设置持久化到 `%AppData%\CtsStudio` |
+| 分辨率自适应 | 侧栏/留白/字号全部 `clamp()`，680×520 到超宽屏都可用 |
+
+
+## 设计红线
+
+这些不是「还没做」，是**明确不做**：
+
+> **只模拟玩家点击。** 绝不加入购买、解锁、修改数值的功能。
+>
+> 原插件 v0.5 曾遍历 `ItemInfo._items` 全表调用 `Calculator.BuyItem()`，
+> 导致成就 / 奖杯 / 目标 / 剧情 / 研究被批量解锁——那是一次事故，功能已彻底删除。
+>
+> 任何「遍历游戏对象表 + 批量调用游戏事务方法」的操作，必须先按类别白名单严格过滤。
+
+
+## 技术要点
+
+### NRBF 存档解析
+
+存档是 .NET `BinaryFormatter` 的 NRBF 线格式。用 `BinaryFormatter.Deserialize`
+读真实存档会失败（`Invalid BinaryFormatter stream`），所以 `Core/Nrbf.cs` 是手写的解析器。
+
+实现中发现三处与 MS-NRBF 文档不一致，照文档写会全盘错位：
+
+1. `ClassInfo.memberCount` 是 **INT32**，不是 7-bit 编码整数
+2. 线格式用 CLR 内部的 `InternalPrimitiveTypeE`，不是文档的 `PrimitiveTypeEnumeration`
+   ——差一个 `Currency(=4)`，之后整体偏移一位
+3. `AdditionalInfo` 的 `SystemClass(3)` 只有 TypeName，`Class(4)` 才带 LibraryId
+
+### 分辨率自适应 + 测试基础设施
+
+Windows UI Automation 读不到 WebView2 的 DOM，硬编码坐标在窗口拖动/缩放/换 DPI 后必然失效。
+
+方案是**前端自检探针 + 宿主坐标换算**：前端上报每个可交互元素的 CSS 矩形，
+宿主用 `PointToScreen` + DPI 换算成屏幕物理像素写进 `ui-probe.json`，
+测试脚本只按元素 key 取坐标。窗口怎么变都不会点错。
+
+详见 [`CtsStudio/_test/README.md`](CtsStudio/_test/README.md)。
+
+
+## 项目结构
+
+```
+CTS-Studio/
+├── CtsStudio/                  桌面主程序（.NET 8 / WPF + WebView2）
+│   ├── Core/
+│   │   ├── Nrbf.cs             自研 NRBF 反序列化器
+│   │   ├── SaveModel.cs        存档语义层（存档 → JSON）
+│   │   ├── AgentClient.cs      命名管道客户端
+│   │   ├── AppSettings.cs      设置持久化
+│   │   └── HostLog.cs          日志
+│   ├── www/                    前端（纯 HTML/CSS/原生 JS）
+│   └── _test/                  UI 自动化测试基础设施
+├── CtsAgent/                   游戏内 BepInEx 插件（.NET Framework 4.7.2）
+│   ├── Plugin.cs               自动点击、状态上报、仿真判定
+│   └── AgentServer.cs          命名管道服务端
+├── deploy/                     部署脚本与第三方组件
+│   ├── install.ps1             一键部署（自动找游戏 / 装 BepInEx / 放 dll）
+│   ├── 一键安装.bat
+│   ├── 卸载.bat
+│   └── third_party/            BepInEx 官方包
+└── build/
+    └── build-release.ps1       发布打包
+```
+
+
+## 兼容性
+
+| 项 | 要求 |
+|---|---|
+| 操作系统 | Windows 10 / 11 (x64) |
+| 游戏 | 《从细胞到奇点》，Steam appid `977400` |
+| WebView2 | Evergreen Runtime（Win11 通常自带） |
+| 注入层 | BepInEx 5.4.23.5 x64（安装脚本会自动装） |
+
+
+## 许可
+
+本项目采用 [MIT 许可](LICENSE)。
+
+第三方组件声明见 [NOTICE.txt](deploy/NOTICE.txt)，其中 BepInEx 为 LGPL-2.1。
+
+本项目不是《从细胞到奇点》的官方产品，与 Computer Lunch 无任何关联，
+也不包含游戏本体的任何代码或资源。
