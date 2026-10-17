@@ -332,7 +332,9 @@ namespace CtsStudio
                 string wwwDir = FindWwwDir();
                 if (wwwDir == null)
                 {
-                    ShowFallback("程序目录下找不到 www 界面资源（index.html）。\n请确认发布包完整。");
+                    ShowFallback(
+                        "程序目录下找不到 www 界面资源（index.html）。",
+                        "请确认发布包解压完整（www 目录应与 CtsStudio.exe 在同一层）。");
                     HostLog.Error("找不到 www 目录，界面无法加载");
                     return;
                 }
@@ -347,7 +349,27 @@ namespace CtsStudio
             catch (Exception ex)
             {
                 HostLog.Error("初始化 WebView2 失败", ex);
-                ShowFallback(ex.Message);
+
+                string hint;
+                if (ex is UnauthorizedAccessException ||
+                    (ex.Message != null && ex.Message.IndexOf("denied", StringComparison.OrdinalIgnoreCase) >= 0))
+                {
+                    // 典型场景：安全软件按「程序所在目录」给进程加了写限制，
+                    // 导致任何用户数据目录都建不出来。
+                    hint = "程序没有写入权限。如果你装了安全软件（如火绒、360 等），" +
+                           "请把本程序所在目录加入信任区，或把整个程序移动到其他目录后再试。";
+                }
+                else if (ex.Message != null && ex.Message.IndexOf("WebView2", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    hint = "请安装 Microsoft Edge WebView2 Runtime 后重新打开本程序：\n" +
+                           "https://developer.microsoft.com/microsoft-edge/webview2/";
+                }
+                else
+                {
+                    hint = "若持续出现，请把日志 %AppData%\\CtsStudio\\logs\\ctsstudio.log 附到 issue 里。";
+                }
+
+                ShowFallback(ex.Message, hint);
             }
         }
 
@@ -382,8 +404,16 @@ namespace CtsStudio
             return list;
         }
 
-        private void ShowFallback(string detail)
+        /// <summary>
+        /// 兜底提示：如实显示失败原因，并按原因给对应的下一步建议。
+        /// 以前这里无论什么原因都写「请安装 WebView2」，把「目录不可写」
+        /// 之类的真实问题掩盖掉了。
+        /// </summary>
+        private void ShowFallback(string detail, string hint = null)
         {
+            FallbackHint.Text = string.IsNullOrWhiteSpace(hint)
+                ? @"若持续出现，请把日志 %AppData%\CtsStudio\logs\ctsstudio.log 附到 issue 里。"
+                : hint;
             FallbackText.Text = detail ?? "";
             FallbackPanel.Visibility = Visibility.Visible;
             Web.Visibility = Visibility.Collapsed;

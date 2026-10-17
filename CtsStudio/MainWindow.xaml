@@ -18,9 +18,10 @@
                 <TextBlock x:Name="FallbackText" Margin="0,16,0,0" TextWrapping="Wrap"
                            Foreground="#6B6B68" FontSize="13" HorizontalAlignment="Center"
                            TextAlignment="Center" />
-                <TextBlock Margin="0,16,0,0" TextWrapping="Wrap" Foreground="#6B6B68" FontSize="13"
-                           HorizontalAlignment="Center" TextAlignment="Center"
-                           Text="请安装 Microsoft Edge WebView2 Runtime 后重新打开本程序。" />
+                <!-- 具体原因由 FallbackText 给出；这里只给通用指引，不预设原因 -->
+                <TextBlock x:Name="FallbackHint" Margin="0,16,0,0" TextWrapping="Wrap"
+                           Foreground="#6B6B68" FontSize="13"
+                           HorizontalAlignment="Center" TextAlignment="Center" />
             </StackPanel>
         </Border>
     </Grid>
