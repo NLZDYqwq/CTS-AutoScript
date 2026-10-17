@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -41,12 +42,91 @@ namespace CtsStudio.Core
         /// <summary>上次关闭时是否最大化。</summary>
         public bool WindowMaximized { get; set; }
 
+        private static string _configDir;
+
+        /// <summary>
+        /// 数据目录（设置/日志/WebView2 用户数据都在这下面）。
+        ///
+        /// 默认 %AppData%\CtsStudio，但**必须容错**：某些安全软件会按「程序所在目录」
+        /// 给进程加写限制，导致从特定路径启动的程序写不了 %AppData%（表现为
+        /// UnauthorizedAccessException: Access to the path ... is denied）。
+        /// 一旦默认位置不可写，就依次回落到 %LocalAppData% 与程序自身目录——
+        /// 宁可数据换个地方存，也不能让整个程序起不来。
+        /// </summary>
         public static string ConfigDir
         {
             get
             {
-                string baseDir = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-                return Path.Combine(baseDir, "CtsStudio");
+                if (_configDir == null)
+                {
+                    _configDir = ResolveConfigDir();
+                }
+                return _configDir;
+            }
+        }
+
+        /// <summary>是否用上了回落目录（用于启动时提示用户）。</summary>
+        public static bool UsingFallbackConfigDir
+        {
+            get
+            {
+                string def = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CtsStudio");
+                return !string.Equals(ConfigDir, def, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        private static string ResolveConfigDir()
+        {
+            var candidates = new List<string>();
+
+            string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            if (!string.IsNullOrEmpty(roaming))
+            {
+                candidates.Add(Path.Combine(roaming, "CtsStudio"));
+            }
+
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrEmpty(local))
+            {
+                candidates.Add(Path.Combine(local, "CtsStudio"));
+            }
+
+            try
+            {
+                candidates.Add(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ".CtsStudioData"));
+            }
+            catch
+            {
+                // BaseDirectory 拿不到就跳过
+            }
+
+            foreach (string c in candidates)
+            {
+                if (IsWritableDir(c))
+                {
+                    return c;
+                }
+            }
+
+            // 全都不可写：返回默认值，让各调用方自己兜异常
+            return candidates.Count > 0 ? candidates[0] : Path.Combine(Path.GetTempPath(), "CtsStudio");
+        }
+
+        /// <summary>建得出来、写得进去，才算可用。</summary>
+        private static bool IsWritableDir(string dir)
+        {
+            try
+            {
+                Directory.CreateDirectory(dir);
+                string probe = Path.Combine(dir, ".write-probe");
+                File.WriteAllText(probe, "ok");
+                File.Delete(probe);
+                return true;
+            }
+            catch
+            {
+                return false;
             }
         }
 

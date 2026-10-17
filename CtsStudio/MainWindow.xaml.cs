@@ -290,10 +290,32 @@ namespace CtsStudio
         {
             try
             {
-                // 用户数据放到 AppData，别往程序目录里塞缓存
-                string udf = Path.Combine(AppSettings.ConfigDir, "WebView2");
-                Directory.CreateDirectory(udf);
-                var env = await CoreWebView2Environment.CreateAsync(null, udf);
+                // 用户数据放到 AppData，别往程序目录里塞缓存。
+                // WebView2 内核启动失败最常见的原因是「用户数据目录不可写」，
+                // 所以这里必须能换地方重试，否则整个界面就没了。
+                CoreWebView2Environment env = null;
+                Exception firstError = null;
+
+                foreach (string udf in UdfCandidates())
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(udf);
+                        env = await CoreWebView2Environment.CreateAsync(null, udf);
+                        break;
+                    }
+                    catch (Exception ex)
+                    {
+                        if (firstError == null) { firstError = ex; }
+                        HostLog.Warn("WebView2 用户数据目录不可用，换下一个：" + udf + " — " + ex.Message);
+                    }
+                }
+
+                if (env == null)
+                {
+                    throw firstError ?? new InvalidOperationException("没有可用的 WebView2 用户数据目录");
+                }
+
                 await Web.EnsureCoreWebView2Async(env);
 
                 var core = Web.CoreWebView2;
@@ -327,6 +349,37 @@ namespace CtsStudio
                 HostLog.Error("初始化 WebView2 失败", ex);
                 ShowFallback(ex.Message);
             }
+        }
+
+        /// <summary>
+        /// WebView2 用户数据目录的候选列表：先常规位置，再退到临时目录。
+        /// 某些安全软件会按「程序所在目录」给进程加写限制，常规位置可能整片不可写。
+        /// </summary>
+        private static IEnumerable<string> UdfCandidates()
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var list = new List<string>();
+
+            void Add(string p)
+            {
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(p) && seen.Add(Path.GetFullPath(p)))
+                    {
+                        list.Add(Path.GetFullPath(p));
+                    }
+                }
+                catch
+                {
+                    // 路径非法就跳过
+                }
+            }
+
+            Add(Path.Combine(AppSettings.ConfigDir, "WebView2"));
+            Add(Path.Combine(Path.GetTempPath(), "CtsStudio", "WebView2"));
+            Add(Path.Combine(Path.GetTempPath(), "CtsStudioWebView2-" + Guid.NewGuid().ToString("N").Substring(0, 8)));
+
+            return list;
         }
 
         private void ShowFallback(string detail)

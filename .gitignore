@@ -27,3 +27,6 @@ Desktop.ini
 # 本地测试残留
 *.bak
 *.log
+
+# 数据目录回落位置（当 %APPDATA% 不可写时程序会写到这里）
+.CtsStudioData/
