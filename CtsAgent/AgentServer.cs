@@ -145,6 +145,7 @@ namespace CtsAgent
         /// <summary>加速状态：active / expired / unknown。</summary>
         public string BoostState = "";
         public double BoostMinutesLeft;
+        public double BoostMaxMinutes;
         /// <summary>当前世界的一次性免费加速是否还没用掉。</summary>
         public bool FreeBoostAvailable;
         /// <summary>加速续满：连续购买直到加速计时器到上限。</summary>
@@ -191,6 +192,7 @@ namespace CtsAgent
             c.LastAutoAction = LastAutoAction;
             c.BoostState = BoostState;
             c.BoostMinutesLeft = BoostMinutesLeft;
+            c.BoostMaxMinutes = BoostMaxMinutes;
             c.FreeBoostAvailable = FreeBoostAvailable;
             c.BoostFillUp = BoostFillUp;
             c.NanobotCharges = NanobotCharges;
@@ -601,6 +603,7 @@ namespace CtsAgent
             sb.Append(",\"lastAutoAction\":").Append(MiniJson.Quote(s.LastAutoAction ?? ""));
             sb.Append(",\"boostState\":").Append(MiniJson.Quote(s.BoostState ?? ""));
             sb.Append(",\"boostMinutesLeft\":").Append(NumD(s.BoostMinutesLeft));
+            sb.Append(",\"boostMaxMinutes\":").Append(NumD(s.BoostMaxMinutes));
             sb.Append(",\"freeBoostAvailable\":").Append(s.FreeBoostAvailable ? "true" : "false");
             sb.Append(",\"boostFillUp\":").Append(s.BoostFillUp ? "true" : "false");
             sb.Append(",\"nanobotCharges\":").Append(s.NanobotCharges.ToString(CultureInfo.InvariantCulture));

@@ -654,8 +654,13 @@
 
     var bs = $("#boostStateText");
     if (bs) {
-      if (s.boostState === "active") {
-        bs.textContent = "加速中 · 剩余 " + Math.round(s.boostMinutesLeft) + " 分钟";
+      var boostLeft = Number(s.boostMinutesLeft) || 0;
+      var boostMax = Number(s.boostMaxMinutes) || 0;
+      var boostCapped = boostMax > 0 && boostLeft >= boostMax - 1;
+      if (s.boostState === "active" && boostCapped) {
+        bs.textContent = "已到上限 · " + Math.round(boostLeft) + " / " + Math.round(boostMax) + " 分钟";
+      } else if (s.boostState === "active") {
+        bs.textContent = "加速中 · 剩余 " + Math.round(boostLeft) + " 分钟";
       } else if (s.boostState === "expired") {
         bs.textContent = s.freeBoostAvailable ? "已过期 · 免费可用" : "已过期 · 免费已用";
       } else {
@@ -695,6 +700,8 @@
     // 开关：input 才是真实状态源；label 上的 aria-checked 供探针断言
     setSwitch("#dryRunToggle", !!s.dryRun);
     setSwitch("#boostFillToggle", !!s.boostFillUp);
+    var bf = $("#boostFillText");
+    if (bf) bf.textContent = s.boostFillUp ? "连续续到计时器上限，并自动关弹窗" : "开启后连续续到计时器上限";
     setBuySwitches(!!s.autoUpgrade, !!s.autoGarden);
 
     syncModes(s.autoBoost, s.autoNanobot, s.autoOffline);

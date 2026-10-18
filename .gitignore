@@ -1,38 +1,35 @@
+
+# BepInEx 参考程序集（由构建脚本从 zip 解压，不入库）
+# IDE / 系统
+# 一次性调试脚本与备份（不入库）
+# 数据目录回落位置（当 %APPDATA% 不可写时程序会写到这里）
+# 本地测试残留
 # 构建产物
+# 调试产物
+*.bak
+*.log
+*.suo
+*.user
+.CtsStudioData/
+.DS_Store
+.vs/
+.vscode/
+/_*.js
+/_*.png
+/_*.ps1
+/_*.py
+/_backup/
+/_probe_boost/
+CtsStudio/_check/
+CtsStudio/www/_v_*.html
+Desktop.ini
+Thumbs.db
 bin/
-obj/
-build/staging/
+build/*.sha256
+build/*.zip
 build/agent-out/
 build/obj/
 build/refs/
-build/*.zip
-build/*.sha256
-
-# BepInEx 参考程序集（由构建脚本从 zip 解压，不入库）
+build/staging/
 deploy/third_party/BepInEx/
-
-# 调试产物
-CtsStudio/_check/
-CtsStudio/www/_v_*.html
-
-# IDE / 系统
-.vs/
-.vscode/
-*.user
-*.suo
-Thumbs.db
-Desktop.ini
-.DS_Store
-
-# 本地测试残留
-*.bak
-*.log
-
-# 数据目录回落位置（当 %APPDATA% 不可写时程序会写到这里）
-.CtsStudioData/
-
-# 一次性调试脚本与备份（不入库）
-/_*.ps1
-/_probe_boost/
-/_backup/
-/_*.png
+obj/

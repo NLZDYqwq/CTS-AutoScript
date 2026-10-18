@@ -1018,6 +1018,7 @@ namespace CtsAgent
                 status.LastAutoAction = _autoReward.LastAction ?? "";
                 status.BoostState = _autoReward.BoostState ?? "";
                 status.BoostMinutesLeft = _autoReward.BoostMinutesLeft;
+                status.BoostMaxMinutes = _autoReward.MaxBoostMinutes;
                 status.FreeBoostAvailable = _autoReward.FreeBoostAvailable;
                 status.BoostFillUp = _autoReward.BoostFillUp;
                 status.NanobotCharges = _autoReward.NanobotCharges;

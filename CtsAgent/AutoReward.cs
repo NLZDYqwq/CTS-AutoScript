@@ -78,6 +78,9 @@ namespace CtsAgent
         public bool FreeBoostAvailable;
         /// <summary>加速续满：开启后连续购买，直到加速计时器到上限（并自动关闭游戏内弹窗）。</summary>
         public bool BoostFillUp;
+
+        /// <summary>加速计时器上限（分钟），游戏侧由 UpgradeStatsDDOL.maxBoostHours 决定。</summary>
+        public double MaxBoostMinutes { get { return ReadMaxMinutes(); } }
         public int NanobotCharges;
         public bool NanobotNeedsRecharge;
         public bool HasPass;
