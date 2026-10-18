@@ -541,9 +541,10 @@ namespace CtsAgent
                         string type = it.GetField("type", All)?.GetValue(item) as string ?? "";
                         if (string.IsNullOrEmpty(type)) continue;
 
-                        // 未解锁（owned <= 0）的不列：玩家目前买不到，配置它没有意义
+                        // owned == 0 也要列：游戏「文明」页里「新石器时代」这类还没买过（显示 X0）但在售的条目
+                        // 属于同一批面板条目，滤掉就会漏项。真的买不到的条目由 AutoBuy 的 IsUnlocked / 买得起判定拦。
                         double owned = ReadOwnedValue(item);
-                        if (owned <= 0) continue;
+                        if (owned < 0) continue;
 
                         // 显示名必须读 ItemInfo.DisplayName 属性：它内部走 LocalizationManager.GetTranslation，
                         // 返回游戏当前语言的名字；title 字段只是英文原文（Fish / Flatworm），只能兜底。

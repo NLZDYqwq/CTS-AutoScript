@@ -170,6 +170,7 @@ namespace CtsAgent
         // ---- 自动购买 ----
         public bool AutoUpgrade;
         public bool AutoGarden;
+        public bool GardenAutoOrder;
         public long UpgradeBought;
         public long GardenBought;
         public string LastBuyAction = "";
@@ -232,6 +233,7 @@ namespace CtsAgent
             c.Darwinium = Darwinium;
             c.AutoUpgrade = AutoUpgrade;
             c.AutoGarden = AutoGarden;
+            c.GardenAutoOrder = GardenAutoOrder;
             c.UpgradeBought = UpgradeBought;
             c.GardenBought = GardenBought;
             c.LastBuyAction = LastBuyAction;
@@ -672,6 +674,7 @@ namespace CtsAgent
             sb.Append(",\"darwinium\":").Append(NumD(s.Darwinium));
             sb.Append(",\"autoUpgrade\":").Append(s.AutoUpgrade ? "true" : "false");
             sb.Append(",\"autoGarden\":").Append(s.AutoGarden ? "true" : "false");
+            sb.Append(",\"gardenAutoOrder\":").Append(s.GardenAutoOrder ? "true" : "false");
             sb.Append(",\"upgradeBought\":").Append(s.UpgradeBought.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"gardenBought\":").Append(s.GardenBought.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"lastBuyAction\":").Append(MiniJson.Quote(s.LastBuyAction ?? ""));

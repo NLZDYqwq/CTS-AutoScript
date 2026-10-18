@@ -142,6 +142,7 @@ namespace CtsAgent
         private ConfigEntry<bool> _cfgBuyGarden;
         private ConfigEntry<int> _cfgGardenAmount;
         private ConfigEntry<float> _cfgGardenInterval;
+        private ConfigEntry<bool> _cfgGardenAutoOrder;
         private ConfigEntry<string> _cfgGardenJson;
         private ConfigEntry<float> _cfgUpgradeInterval;
 
@@ -209,6 +210,8 @@ namespace CtsAgent
                 "生命/文明的默认每次购买数量：1 / 10 / 100，0 表示 max。");
             _cfgGardenInterval = Config.Bind("AutoBuy", "GardenIntervalSeconds", 1f,
                 "生命/文明的自动购买间隔（秒）。");
+            _cfgGardenAutoOrder = Config.Bind("AutoBuy", "GardenAutoOrder", false,
+                "开启后按成本从低到高自动排序购买（忽略逐项配置里的「次序」，并把没配置过的条目也纳入购买）。");
             _cfgGardenJson = Config.Bind("AutoBuy", "GardenConfigJson", "",
                 "逐项配置（JSON）：{\"type\":{\"a\":数量,\"c\":上限,\"s\":是否选中,\"o\":次序}}。" +
                 "由桌面程序写入，a=0 表示 max，c=0 表示无上限。");
@@ -703,6 +706,18 @@ namespace CtsAgent
                     }
                     break;
 
+                case "setGardenAutoOrder":
+                    {
+                        bool on = cmd.Value != null &&
+                            (cmd.Value == "1" || string.Equals(cmd.Value, "true", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(cmd.Value, "on", StringComparison.OrdinalIgnoreCase));
+                        _cfgGardenAutoOrder.Value = on;
+                        ApplyAutoBuyConfig();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：生命/文明自动排序 = {on}");
+                    }
+                    break;
+
                 case "setUpgradeInterval":
                     {
                         double v;
@@ -982,6 +997,7 @@ namespace CtsAgent
             _autoBuy.GardenEnabled = _cfgBuyGarden != null && _cfgBuyGarden.Value;
             _autoBuy.GardenDefaultAmount = _cfgGardenAmount == null ? 0 : _cfgGardenAmount.Value;
             _autoBuy.GardenInterval = _cfgGardenInterval == null ? 1f : _cfgGardenInterval.Value;
+            _autoBuy.GardenAutoOrder = _cfgGardenAutoOrder != null && _cfgGardenAutoOrder.Value;
             _autoBuy.UpgradeInterval = _cfgUpgradeInterval == null ? 1f : _cfgUpgradeInterval.Value;
 
             _autoBuy.GardenConfig.Clear();
@@ -1403,6 +1419,7 @@ namespace CtsAgent
                 status.AutoGarden = _autoBuy.GardenEnabled;
                 status.UpgradeBought = _autoBuy.UpgradeBought;
                 status.GardenBought = _autoBuy.GardenBought;
+                status.GardenAutoOrder = _autoBuy.GardenAutoOrder;
                 status.LastBuyAction = _autoBuy.LastBuyAction ?? "";
             }
 

@@ -866,6 +866,7 @@
     if (ub) ub.textContent = formatInt(s.upgradeBought || 0) + " 项";
     var gb = $("#gardenBoughtText");
     if (gb) gb.textContent = formatInt(s.gardenBought || 0) + " 个";
+    setSwitch("#gardenAutoOrderToggle", !!s.gardenAutoOrder);
     var la = $("#lastAutoAction");
     if (la) la.textContent = s.lastAutoAction || "—";
     var laR = $("#lastAutoActionReward");
@@ -962,6 +963,10 @@
         setSegmentAmount(amt);
         send({ type: "agent", command: "setGardenAmount", value: String(amt) });
       });
+    });
+
+    bindSwitch("#gardenAutoOrderToggle", function (on) {
+      send({ type: "agent", command: "setGardenAutoOrder", value: on ? "true" : "false" });
     });
 
     var iv = $("#gardenInterval");

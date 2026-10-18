@@ -174,6 +174,7 @@
     autoGarden: false,
     upgradeBought: 42,
     gardenBought: 18,
+    gardenAutoOrder: false,
     upgradeInterval: 1,
     gardenAmount: 0,
     gardenInterval: 1,

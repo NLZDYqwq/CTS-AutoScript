@@ -457,6 +457,7 @@ namespace CtsStudio.Core
                 // 自动购买
                 Copy(src, obj, "autoUpgrade");
                 Copy(src, obj, "autoGarden");
+                Copy(src, obj, "gardenAutoOrder");
                 Copy(src, obj, "upgradeBought");
                 Copy(src, obj, "gardenBought");
                 Copy(src, obj, "lastBuyAction");
@@ -514,6 +515,7 @@ namespace CtsStudio.Core
                 // 自动购买
                 ["autoUpgrade"] = false,
                 ["autoGarden"] = false,
+                ["gardenAutoOrder"] = false,
                 ["upgradeBought"] = 0,
                 ["gardenBought"] = 0,
                 ["lastBuyAction"] = "",

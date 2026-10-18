@@ -72,9 +72,18 @@ namespace CtsAgent
         /// 升级侧没有「数量」语义：每次扫描每项只买 1 级，所以只需要一个间隔。
         /// </summary>
         public float UpgradeInterval = 1f;
+        /// <summary>
+        /// 自动排序：忽略用户填的「次序」，按成本从低到高买（成本口径取游戏自己的
+        /// AutomationManager.GetAutomationSort，便宜且马上买得起的排在最前）。
+        /// 打开时未逐项配置过的条目也按「已选、跟随全局数量、无上限」参与购买。
+        /// </summary>
+        public bool GardenAutoOrder;
         /// <summary>逐项配置：type -> 配置。</summary>
         public readonly Dictionary<string, GardenItemCfg> GardenConfig =
             new Dictionary<string, GardenItemCfg>(StringComparer.Ordinal);
+        /// <summary>自动排序模式下，没有逐项配置的条目用这份默认值。</summary>
+        private static readonly GardenItemCfg DefaultGardenCfg =
+            new GardenItemCfg { Selected = true, Amount = 0, Cap = 0, Order = 0 };
 
         // ---- 运行时统计 ----
         public long UpgradeBought;
@@ -87,6 +96,8 @@ namespace CtsAgent
         private string _upgradeDiag = "";
         /// <summary>最近一轮买到的条目 type 摘要，用来在日志里证明买的是哪一类东西。</summary>
         private string _upgradeSample = "";
+        /// <summary>自动排序模式下的候选顺序摘要，同内容不重复写日志。</summary>
+        private string _gardenOrderDiag = "";
         /// <summary>日志节流：按真实时间每 5 秒才写一次「本轮买了多少」。</summary>
         private float _upgradeLogAt;
         private int _upgradeReport;
@@ -384,8 +395,8 @@ namespace CtsAgent
                 var affordM = calcType.GetMethod("CanPlayerAffordItem", All);
                 if (buyM == null || affordM == null) return 0;
 
-                // 收集候选并按 order 排序
-                var candidates = new List<KeyValuePair<int, object>>();
+                // 收集候选：手动模式按用户填的「次序」，自动排序模式按成本从低到高
+                var candidates = new List<KeyValuePair<double, object>>();
                 foreach (var item in EnumerateItems())
                 {
                     if (item == null) continue;
@@ -404,8 +415,13 @@ namespace CtsAgent
                     //  - 按 type 前缀排除 tech_/t_/k_ → 文明整类变 0 项（tech_culture 等**正是**文明 Garden 条目）
                     // 结论：Garden 分类只能靠 MetaTag 判断，具体买哪些交给用户在设置页勾选。
 
-                    GardenItemCfg cfg;
-                    if (!GardenConfig.TryGetValue(type, out cfg) || cfg == null || !cfg.Selected) continue;
+                    // 分类闸门必须与「生命 / 文明」列表口径一致：生命 = UPGRADE，文明 = UPGRADE_TECH。
+                    // 带同一批 MetaTag 的进化 / 技术树节点（Wings、Mayfly、Pocket Watch）不在这里买。
+                    string category = ReadEnumName(it, item, "category");
+                    if (!((isLife && category == "UPGRADE") || (isCiv && category == "UPGRADE_TECH"))) continue;
+
+                    GardenItemCfg cfg = ResolveGardenCfg(type);
+                    if (cfg == null || !cfg.Selected) continue;
 
                     if (!IsUnlocked(item)) continue;
 
@@ -413,17 +429,37 @@ namespace CtsAgent
                     double owned = ReadOwned(item);
                     if (cfg.Cap > 0 && owned >= cfg.Cap) continue;
 
-                    candidates.Add(new KeyValuePair<int, object>(cfg.Order, item));
+                    candidates.Add(new KeyValuePair<double, object>(
+                        GardenAutoOrder ? GardenSortKey(item) : cfg.Order, item));
                 }
 
                 candidates.Sort((a, b) => a.Key.CompareTo(b.Key));
+
+                if (GardenAutoOrder && candidates.Count > 0)
+                {
+                    // 自动排序要能被验证：把排在最前的几项连同成本键写出来（同内容只写一次）。
+                    var sb = new StringBuilder();
+                    for (int i = 0; i < candidates.Count && i < 6; i++)
+                    {
+                        var ci = candidates[i].Value;
+                        sb.Append(ReadStringField(ci.GetType(), ci, "type"))
+                          .Append('(').Append(candidates[i].Key.ToString("0.0", CultureInfo.InvariantCulture)).Append(") ");
+                    }
+                    string line = "自动排序前 " + Math.Min(6, candidates.Count) + " 项：" + sb.ToString().TrimEnd();
+                    if (line != _gardenOrderDiag)
+                    {
+                        _gardenOrderDiag = line;
+                        _log?.LogInfo("[CTS Agent] " + line);
+                    }
+                }
 
                 foreach (var kv in candidates)
                 {
                     object item = kv.Value;
                     var it = item.GetType();
                     string type = it.GetField("type", All)?.GetValue(item) as string;
-                    GardenItemCfg cfg = GardenConfig[type];
+                    GardenItemCfg cfg = ResolveGardenCfg(type);
+                    if (cfg == null) continue;
 
                     // 数量语义：-1=买最大，0=跟随全局 GardenDefaultAmount（全局为 0 时同样按最大），>0=固定数量
                     int want;
@@ -467,6 +503,104 @@ namespace CtsAgent
                 Warn("自动购买异常: " + e.Message);
             }
             return bought;
+        }
+
+        // ---- 自动排序：成本口径 ----
+
+        /// <summary>取逐项配置；自动排序模式下没配置过的条目回落到默认（已选、跟随全局数量、无上限）。</summary>
+        private GardenItemCfg ResolveGardenCfg(string type)
+        {
+            GardenItemCfg cfg;
+            if (GardenConfig.TryGetValue(type, out cfg) && cfg != null) return cfg;
+            return GardenAutoOrder ? DefaultGardenCfg : null;
+        }
+
+        private static MethodInfo _automationSort;
+        private static bool _automationSortTried;
+
+        /// <summary>
+        /// 排序键 = 价格的数量级（指数*100 + 尾数），价格低的排前面。
+        /// 不直接用游戏的 AutomationManager.GetAutomationSort：它给熵与想法两个币种加了固定偏移
+        /// （想法键恒小于熵键），同一个列表里混着生命（熵）与文明（想法）时会把文明全部排在生命之前，
+        /// 与「按成本从低到高」相悖。这里只比价格本身，两个币种按数量级自然交错。
+        /// </summary>
+        private static double GardenSortKey(object item)
+        {
+            double own = CostSortKey(item);
+            if (own > 0) return own;
+            var m = AutomationSortMethod();
+            if (m != null)
+            {
+                try { return Convert.ToDouble(m.Invoke(null, new object[] { item }), CultureInfo.InvariantCulture); }
+                catch { }
+            }
+            return 0;
+        }
+
+        private static MethodInfo AutomationSortMethod()
+        {
+            if (_automationSortTried) return _automationSort;
+            _automationSortTried = true;
+            try
+            {
+                var mgr = TypeOf("AutomationManager");
+                var itemT = TypeOf("ItemInfo");
+                if (mgr != null && itemT != null)
+                    _automationSort = mgr.GetMethod("GetAutomationSort", All, null, new[] { itemT }, null);
+            }
+            catch { }
+            return _automationSort;
+        }
+
+        /// <summary>兜底：直接读 item.cost 的两个币种（a = 熵，b = 想法），按指数与尾数合成价格键。</summary>
+        private static double CostSortKey(object item)
+        {
+            try
+            {
+                var it = item.GetType();
+                object cry = ReadMember(it, item, "cost");
+                if (cry == null) return 0;
+                var ct = cry.GetType();
+                double idea = CrySortPart(ct, cry, "b");
+                double entropy = CrySortPart(ct, cry, "a");
+                if (idea > 0) return idea;
+                if (entropy > 0) return entropy;
+            }
+            catch { }
+            return 0;
+        }
+
+        private static double CrySortPart(Type ct, object cry, string name)
+        {
+            object bd = ReadMember(ct, cry, name);
+            if (bd == null) return 0;
+            var bt = bd.GetType();
+            return ReadNumber(bt, bd, "Exponent") * 100 + ReadNumber(bt, bd, "Mantissa");
+        }
+
+        private static object ReadMember(Type t, object owner, string name)
+        {
+            try
+            {
+                var f = t.GetField(name, All);
+                if (f != null) return f.GetValue(owner);
+                var p = t.GetProperty(name, All);
+                if (p != null) return p.GetValue(owner, null);
+            }
+            catch { }
+            return null;
+        }
+
+        /// <summary>读数值成员（字段或属性都试）。BigDouble 的 Exponent / Mantissa 是属性，ReadDouble 读不到。</summary>
+        private static double ReadNumber(Type t, object owner, string name)
+        {
+            try
+            {
+                object v = ReadMember(t, owner, name);
+                if (v == null) return 0;
+                return Convert.ToDouble(v, CultureInfo.InvariantCulture);
+            }
+            catch { return 0; }
         }
 
         // ================= 数据访问 =================
