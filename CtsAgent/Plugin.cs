@@ -1435,7 +1435,7 @@ namespace CtsAgent
             double upgradeInterval = _autoBuy == null ? 1.0 : _autoBuy.UpgradeInterval;
             list.Add(Function(FunctionAutoBuyUpgrade, "自动升级", upgradeOn,
                 upgradeOn ? string.Format("每 {0:0.0} 秒扫描", upgradeInterval) : "已关闭",
-                "已买 " + (_autoBuy == null ? "0" : _autoBuy.UpgradeBought.ToString()) + " 项"));
+                "已买 " + (_autoBuy == null ? "0" : _autoBuy.UpgradeBought.ToString()) + " 次（进化 / 技术）"));
 
             bool gardenOn = _autoBuy != null && _autoBuy.GardenEnabled;
             double gardenInterval = _autoBuy == null ? 1.0 : _autoBuy.GardenInterval;
@@ -1443,7 +1443,7 @@ namespace CtsAgent
             string amountText = gardenAmount > 0 ? gardenAmount.ToString() : "最大";
             list.Add(Function(FunctionAutoBuyGarden, "自动生命/文明", gardenOn,
                 gardenOn ? string.Format("每 {0:0.0} 秒 · 数量 {1}", gardenInterval, amountText) : "已关闭",
-                "已买 " + (_autoBuy == null ? "0" : _autoBuy.GardenBought.ToString()) + " 项"));
+                "已买 " + (_autoBuy == null ? "0" : _autoBuy.GardenBought.ToString()) + " 项（生命 / 文明）"));
         }
 
         private string DescribeRewardState(bool fillUp, bool offlineOn)

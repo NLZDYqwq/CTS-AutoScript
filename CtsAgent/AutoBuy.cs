@@ -67,6 +67,11 @@ namespace CtsAgent
 
         private float _upgradeTimer;
         private float _gardenTimer;
+        /// <summary>上一轮升级扫描的诊断摘要，同内容不重复写日志。</summary>
+        private string _upgradeDiag = "";
+        /// <summary>日志节流：按真实时间每 5 秒才写一次「本轮买了多少」。</summary>
+        private float _upgradeLogAt;
+        private int _upgradeReport;
 
         /// <summary>单 tick 最多购买次数，避免主线程长时间卡住。</summary>
         private const int MaxBuysPerTick = 50;
@@ -98,7 +103,8 @@ namespace CtsAgent
             if (UpgradeEnabled)
             {
                 _upgradeTimer += dt;
-                float interval = Mathf.Max(0.2f, UpgradeInterval);
+                // 下限 0.5 秒：每轮会把「所有买得起的」都买一遍，0.2 秒一轮会瞬间烧干银行并把日志刷爆。
+                float interval = Mathf.Max(0.5f, UpgradeInterval);
                 if (_upgradeTimer >= interval)
                 {
                     _upgradeTimer = 0f;
@@ -135,19 +141,31 @@ namespace CtsAgent
                 var affordM = calcType.GetMethod("CanPlayerAffordItem", All);
                 if (buyM == null || affordM == null) { Warn("Calculator.BuyItem / CanPlayerAffordItem 未找到"); return 0; }
 
+                int seen = 0, whitelisted = 0, inMain = 0, unlocked = 0, affordable = 0;
+
                 foreach (var item in EnumerateItems())
                 {
                     if (item == null) continue;
+                    seen++;
                     var it = item.GetType();
 
                     string cat = ReadEnumName(it, item, "category");
                     // ★★ 白名单二次断言：不匹配的分类一律不碰 ★★
                     if (!UpgradeWhitelist.Contains(cat)) continue;
+                    whitelisted++;
+
+                    // 进化 / 技术是主模拟（MainSimulation）的树；别碰其它模拟的同类条目。
+                    // 读不到 origin 时不拦（避免反射失败导致整条路径失效）。
+                    string origin = ReadOrigin(item);
+                    if (origin.Length > 0 && origin != "MainSimulation") continue;
+                    inMain++;
 
                     if (!IsUnlocked(item)) continue;
+                    unlocked++;
 
                     // 已经买满 / 买不起就跳过
                     if (!Afford(affordM, calc, item, 1)) continue;
+                    affordable++;
 
                     if (DoBuy(buyM, calc, item, 1))
                     {
@@ -164,7 +182,26 @@ namespace CtsAgent
                 if (bought > 0)
                 {
                     LastBuyAction = "升级：本次购买 " + bought + " 项";
-                    _log?.LogInfo("[CTS Agent] 自动升级 → " + LastBuyAction);
+                    _upgradeDiag = "";
+                    _upgradeReport += bought;
+                    float now = Time.realtimeSinceStartup;
+                    if (now - _upgradeLogAt >= 5f)
+                    {
+                        _upgradeLogAt = now;
+                        _log?.LogInfo("[CTS Agent] 自动升级 → 近 5 秒购买 " + _upgradeReport + " 次升级");
+                        _upgradeReport = 0;
+                    }
+                }
+                else
+                {
+                    // 一个都没买时把漏斗写一次，便于判断是「分类没命中 / 未解锁 / 买不起」哪一层卡住。
+                    string diag = string.Format("全表 {0} · 进化技术 {1} · 主模拟 {2} · 已解锁 {3} · 买得起 {4}",
+                        seen, whitelisted, inMain, unlocked, affordable);
+                    if (diag != _upgradeDiag)
+                    {
+                        _upgradeDiag = diag;
+                        _log?.LogInfo("[CTS Agent] 自动升级未出手：" + diag);
+                    }
                 }
             }
             catch (Exception e)
@@ -331,12 +368,32 @@ namespace CtsAgent
             return 0;
         }
 
-        /// <summary>是否已解锁（owned &gt; 0 或游戏自身判定为可购买）。</summary>
+        /// <summary>
+        /// 是否可以购买。
+        ///
+        /// ⚠ 走过的弯路（记录以免重蹈）：这里原来先找 IsUnlocked() 方法、找不到就退化成
+        /// 「owned &gt; 0 即已解锁」。游戏里根本没有 IsUnlocked()，解锁状态是
+        /// ItemInfo.locked 这个 **属性**。结果是：生命/文明条目（早就 owned&gt;0）照买不误，
+        /// 而进化/技术条目在没买过之前 owned 恒为 0 → 永远被当成「未解锁」跳过，
+        /// 自动升级一个都买不到。改成读 locked 属性取反。
+        /// </summary>
         private static bool IsUnlocked(object item)
         {
             try
             {
                 var t = item.GetType();
+                var p = t.GetProperty("locked", All);
+                if (p != null && p.PropertyType == typeof(bool))
+                {
+                    object v = p.GetValue(item, null);
+                    if (v is bool) return !(bool)v || ReadOwned(item) > 0;
+                }
+                var f = t.GetField("locked", All);
+                if (f != null && f.FieldType == typeof(bool))
+                {
+                    object v = f.GetValue(item);
+                    if (v is bool) return !(bool)v || ReadOwned(item) > 0;
+                }
                 var m = t.GetMethod("IsUnlocked", All);
                 if (m != null && m.GetParameters().Length == 0)
                 {
@@ -345,8 +402,19 @@ namespace CtsAgent
                 }
             }
             catch { }
-            // 退化为 owned > 0（已拥有即已解锁）
+            // 最后退化：owned > 0（已拥有即已解锁）
             return ReadOwned(item) > 0;
+        }
+
+        /// <summary>读 item.origin（SimulationOrigin 枚举），读不到返回空串。</summary>
+        private static string ReadOrigin(object item)
+        {
+            try
+            {
+                var f = item.GetType().GetField("origin", All);
+                return f == null ? "" : (f.GetValue(item)?.ToString() ?? "");
+            }
+            catch { return ""; }
         }
 
         private static bool HasAnyTag(object item, HashSet<string> wanted)
