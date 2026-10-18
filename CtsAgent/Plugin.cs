@@ -124,6 +124,7 @@ namespace CtsAgent
         private ConfigEntry<string> _cfgAutoOffline;
         private ConfigEntry<bool> _cfgAutoDryRun;
         private ConfigEntry<int> _cfgDarwinFloor;
+        private ConfigEntry<bool> _cfgBoostFillUp;
 
         /// <summary>自动购买（进化/技术 + 生命/文明）。</summary>
         private AutoBuy _autoBuy;
@@ -176,6 +177,9 @@ namespace CtsAgent
                 "免费加速机会不可再生（用掉即永久失去），首次启用请先观察日志确认判断正确再关闭此项。");
             _cfgDarwinFloor = Config.Bind("AutoReward", "DarwinFloor", 100,
                 "达尔文元素花费护栏：余额低于此值时不花费。");
+            _cfgBoostFillUp = Config.Bind("AutoReward", "BoostFillUp", false,
+                "加速续满：开启后不等加速过期，连续购买直到加速计时器到达上限（每次 +240 分钟），" +
+                "并在每次购买后自动关闭游戏弹出的加速面板。按当前模式的花费路径扣资源。");
 
             // ---- 自动购买配置 ----
             _cfgBuyUpgrade = Config.Bind("AutoBuy", "UpgradeEnabled", false,
@@ -565,6 +569,17 @@ namespace CtsAgent
                     }
                     break;
 
+                case "setBoostFillUp":
+                    {
+                        bool v;
+                        if (!cmd.TryGetBool(out v)) { cmd.Error = "setBoostFillUp 缺少布尔字段 value"; break; }
+                        _cfgBoostFillUp.Value = v;
+                        ApplyAutoRewardConfig();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：加速续满 = {v}");
+                    }
+                    break;
+
                 case "setAutoUpgrade":
                     {
                         bool v;
@@ -804,6 +819,7 @@ namespace CtsAgent
             _autoReward.OfflineMode = ParseAutoMode(_cfgAutoOffline?.Value);
             _autoReward.DryRun = _cfgAutoDryRun == null || _cfgAutoDryRun.Value;
             _autoReward.DarwinFloor = _cfgDarwinFloor == null ? 100 : _cfgDarwinFloor.Value;
+            _autoReward.BoostFillUp = _cfgBoostFillUp != null && _cfgBoostFillUp.Value;
         }
 
         private static string ModeToText(AutoMode m)
@@ -1003,6 +1019,7 @@ namespace CtsAgent
                 status.BoostState = _autoReward.BoostState ?? "";
                 status.BoostMinutesLeft = _autoReward.BoostMinutesLeft;
                 status.FreeBoostAvailable = _autoReward.FreeBoostAvailable;
+                status.BoostFillUp = _autoReward.BoostFillUp;
                 status.NanobotCharges = _autoReward.NanobotCharges;
                 status.NanobotNeedsRecharge = _autoReward.NanobotNeedsRecharge;
                 status.HasPass = _autoReward.HasPass;

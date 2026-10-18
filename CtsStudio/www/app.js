@@ -622,6 +622,18 @@
   /** 三种奖励的当前模式（0=关，1..4 与游戏侧一致） */
   var autoModes = { boost: 0, nanobot: 0, offline: 0 };
 
+  /** 总开关关闭前各奖励的记忆模式：总开关重新打开时原样恢复 */
+  var autoModesLast = { boost: 1, nanobot: 1, offline: 1 };
+
+  /** 自动购买两个子开关的界面态（总开关由它们推导） */
+  var autoBuyOn = { upgrade: false, garden: false };
+
+  var REWARD_MODES = [
+    { key: "boost", command: "setAutoBoost", seg: "#autoBoostSeg" },
+    { key: "nanobot", command: "setAutoNanobot", seg: "#autoNanobotSeg" },
+    { key: "offline", command: "setAutoOffline", seg: "#autoOfflineSeg" }
+  ];
+
   /** 最近一次 agentStatus 快照，切换视图时用来回填 */
   var lastAgentStatus = null;
 
@@ -682,10 +694,11 @@
     // 开关与模式回填（只在值变化时写，避免打断用户操作）
     // 开关：input 才是真实状态源；label 上的 aria-checked 供探针断言
     setSwitch("#dryRunToggle", !!s.dryRun);
-    setSwitch("#autoUpgradeToggle", !!s.autoUpgrade);
-    setSwitch("#autoGardenToggle", !!s.autoGarden);
+    setSwitch("#boostFillToggle", !!s.boostFillUp);
+    setBuySwitches(!!s.autoUpgrade, !!s.autoGarden);
 
     syncModes(s.autoBoost, s.autoNanobot, s.autoOffline);
+    syncRewardMaster();
   }
 
   function syncModes(b, n, o) {
@@ -710,10 +723,51 @@
       btn.addEventListener("click", function () {
         var mode = parseInt(btn.getAttribute("data-mode"), 10);
         autoModes[key] = mode;
+        if (mode > 0) autoModesLast[key] = mode;
         setSegment(groupId, mode, "mode");
         send({ type: "agent", command: command, value: String(mode) });
+        syncRewardMaster();
       });
     });
+  }
+
+  /** 总开关的勾选态由三个子模式推导：任一不为 0 即为开 */
+  function syncRewardMaster() {
+    var any = autoModes.boost > 0 || autoModes.nanobot > 0 || autoModes.offline > 0;
+    setSwitch("#autoRewardMasterToggle", any);
+  }
+
+  /** 总开关：开→恢复各自记忆的模式，关→三项全部置 0（原值先记住） */
+  function applyRewardMaster(on) {
+    REWARD_MODES.forEach(function (m) {
+      var mode = on ? (autoModesLast[m.key] || 1) : 0;
+      if (!on && autoModes[m.key] > 0) autoModesLast[m.key] = autoModes[m.key];
+      autoModes[m.key] = mode;
+      setSegment(m.seg, mode, "mode");
+      send({ type: "agent", command: m.command, value: String(mode) });
+    });
+    syncRewardMaster();
+    toast(on ? "自动领奖励已全部开启" : "自动领奖励已全部关闭");
+  }
+
+  function syncBuyMaster() {
+    setSwitch("#autoBuyMasterToggle", autoBuyOn.upgrade || autoBuyOn.garden);
+  }
+
+  /** 总开关：开→两项都开，关→两项都关 */
+  function applyBuyMaster(on) {
+    setBuySwitches(on, on);
+    send({ type: "agent", command: "setAutoUpgrade", value: on ? "true" : "false" });
+    send({ type: "agent", command: "setAutoGarden", value: on ? "true" : "false" });
+    toast(on ? "自动购买已开启" : "自动购买已关闭");
+  }
+
+  function setBuySwitches(upgrade, garden) {
+    autoBuyOn.upgrade = !!upgrade;
+    autoBuyOn.garden = !!garden;
+    setSwitch("#autoUpgradeToggle", autoBuyOn.upgrade);
+    setSwitch("#autoGardenToggle", autoBuyOn.garden);
+    syncBuyMaster();
   }
 
   function initAutoView() {
@@ -725,6 +779,12 @@
       send({ type: "agent", command: "setAutoDryRun", value: on ? "true" : "false" });
     });
 
+    bindSwitch("#boostFillToggle", function (on) {
+      var hint = $("#boostFillText");
+      if (hint) hint.textContent = on ? "连续续到计时器上限，并自动关弹窗" : "开启后连续续到计时器上限";
+      send({ type: "agent", command: "setBoostFillUp", value: on ? "true" : "false" });
+    });
+
     var floor = $("#darwinFloor");
     if (floor) {
       floor.addEventListener("change", function () {
@@ -732,11 +792,18 @@
       });
     }
 
+    bindSwitch("#autoRewardMasterToggle", applyRewardMaster);
+    bindSwitch("#autoBuyMasterToggle", applyBuyMaster);
+
     bindSwitch("#autoUpgradeToggle", function (on) {
+      autoBuyOn.upgrade = on;
+      syncBuyMaster();
       send({ type: "agent", command: "setAutoUpgrade", value: on ? "true" : "false" });
     });
 
     bindSwitch("#autoGardenToggle", function (on) {
+      autoBuyOn.garden = on;
+      syncBuyMaster();
       send({ type: "agent", command: "setAutoGarden", value: on ? "true" : "false" });
     });
 

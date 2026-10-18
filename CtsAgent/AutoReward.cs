@@ -76,6 +76,8 @@ namespace CtsAgent
         public string BoostState = "";
         public double BoostMinutesLeft;
         public bool FreeBoostAvailable;
+        /// <summary>加速续满：开启后连续购买，直到加速计时器到上限（并自动关闭游戏内弹窗）。</summary>
+        public bool BoostFillUp;
         public int NanobotCharges;
         public bool NanobotNeedsRecharge;
         public bool HasPass;
@@ -83,6 +85,10 @@ namespace CtsAgent
 
         private float _timer;
         private float _boostCooldown;
+
+        // 游戏刚载入时 UIWatchVideo.minutesLeft 还是 0，直接当「已过期」会白买一次。
+        // 见 0 之后先等一个 tick 再确认。
+        private bool _boostZeroPending;
         private float _nanoCooldown;
         private float _offlineCooldown;
 
@@ -262,8 +268,41 @@ namespace CtsAgent
                 var btn = GetStaticInstance("ADBoostButton", "instance");
                 if (btn == null) { SetAction(AutoAction.SkipNotReady, "加速按钮不存在"); _boostCooldown = IdleCheckInterval; return; }
 
-                // ★ 只在「加速已过期」时才续，不在还有余量时往上叠。
-                //   语义：这是「自动续 buff」，不是「尽量叠满」。
+                // 已到上限：不再购买，避免白白消耗达尔文 / 通行证次数。
+                double maxMinutes = ReadMaxMinutes();
+                if (maxMinutes > 0 && ReadMinutesLeft() >= maxMinutes - 1)
+                {
+                    if (!string.IsNullOrEmpty(LastAction)) LastAction = "";
+                    _boostCooldown = IdleCheckInterval;
+                    return;
+                }
+
+                // 刚进游戏时 minutesLeft 还没算出来（读到 0），先等一个 tick 再判定，
+                // 否则每次启动都会把「其实是满的」误判成过期，白买一次。
+                double leftNow = ReadMinutesLeft();
+                if (leftNow <= 0)
+                {
+                    if (!_boostZeroPending)
+                    {
+                        _boostZeroPending = true;
+                        _boostCooldown = Mathf.Max(MinActionInterval, 1f);
+                        return;
+                    }
+                }
+                else
+                {
+                    _boostZeroPending = false;
+                }
+
+                // 续满模式：不等过期，直接连续买到上限。
+                if (BoostFillUp)
+                {
+                    FillUpBoost(btn);
+                    _boostCooldown = Mathf.Max(MinActionInterval, 1f);
+                    return;
+                }
+
+                // ★ 普通模式只在「加速已过期」时才续，不在还有余量时往上叠。
                 //   否则每 2 秒白拿 240 分钟，会瞬间堆满上限（实测踩过：4 次调用把 0 堆到 960 分钟）。
                 bool expired = BoostState == "expired" || BoostMinutesLeft <= 0;
                 if (!expired)
@@ -289,6 +328,108 @@ namespace CtsAgent
             {
                 _log?.LogWarning("[CTS Agent] 自动加速异常: " + e.Message);
                 _boostCooldown = FailBackoff;
+            }
+        }
+
+        /// <summary>
+        /// 续满模式：每次都重新判定用哪种资源，一路买到加速计时器到上限。
+        /// 每次成功购买游戏都会重弹决策面板（RewardSucess 末尾的 ShowActiveBoost），
+        /// 所以买完必须显式关掉它，否则界面会一直挂在那里。
+        /// </summary>
+        private void FillUpBoost(object btn)
+        {
+            double maxMinutes = ReadMaxMinutes();
+            double startMinutes = ReadMinutesLeft();
+            _log?.LogInfo("[CTS Agent] 加速续满：当前 " + Math.Round(startMinutes) + " 分钟 / 上限 "
+                + Math.Round(maxMinutes) + " 分钟，模式 " + BoostMode + "，达尔文 " + Darwinium
+                + "，通行证 " + (HasPass ? "有" : "无") + "，免费 " + (FreeBoostAvailable ? "有" : "无"));
+            int presses = 0;
+            AutoAction last = AutoAction.None;
+            string skipDetail = "";
+
+            for (int i = 0; i < 32; i++)
+            {
+                double left = ReadMinutesLeft();
+                if (maxMinutes > 0 && left >= maxMinutes - 1) break;
+
+                var act = Decide(BoostMode, FreeBoostAvailable, HasPass, Darwinium, true);
+                if (act != AutoAction.ClaimFree && act != AutoAction.UsePass && act != AutoAction.UseDarwin)
+                {
+                    skipDetail = act == AutoAction.SkipNoPass ? "无通行证可用"
+                        : act == AutoAction.SkipNoDarwin ? "达尔文低于护栏 " + DarwinFloor
+                        : "没有可用的续费资源";
+                    break;
+                }
+                if (act == AutoAction.UseDarwin && !DarwinAllowed())
+                {
+                    skipDetail = "达尔文低于护栏 " + DarwinFloor;
+                    break;
+                }
+                if (DryRun)
+                {
+                    SetAction(act, "加速：干跑（未执行）");
+                    return;
+                }
+
+                Execute(btn, act, "加速");
+                last = act;
+                presses++;
+                Darwinium = ReadDarwinium();
+                FreeBoostAvailable = IsFreeBoostAvailable();
+            }
+
+            CloseBoostPanel(btn);
+
+            double now = ReadMinutesLeft();
+            string detail = "加速：续满 " + Math.Round(startMinutes) + "→" + Math.Round(now) + " 分钟（" + presses + " 次）";
+            if (presses == 0)
+            {
+                if (skipDetail.Length > 0) SetAction(AutoAction.SkipNoPass, detail + "，" + skipDetail);
+                else LastAction = "";
+                return;
+            }
+            if (skipDetail.Length > 0) detail += "，" + skipDetail;
+            SetAction(last, detail);
+        }
+
+        /// <summary>读取加速剩余分钟（直接问 UIWatchVideo，比状态快照更即时）。</summary>
+        private double ReadMinutesLeft()
+        {
+            try
+            {
+                object wv = GetStaticInstance("UIWatchVideo", "instance");
+                if (wv == null) return BoostMinutesLeft;
+                object v = wv.GetType().GetField("minutesLeft", All)?.GetValue(wv);
+                if (v == null) return BoostMinutesLeft;
+                double d = Convert.ToDouble(v);
+                if (double.IsNaN(d) || double.IsInfinity(d)) return BoostMinutesLeft;
+                BoostMinutesLeft = d;
+                return d;
+            }
+            catch { return BoostMinutesLeft; }
+        }
+
+        /// <summary>
+        /// 关掉 ADBoostButton 当前持有的决策面板。
+        /// 面板私有字段 view 会被游戏自己置 null；这里关完也置 null，
+        /// 否则下一次 ShowActiveBoost 会因为 view != null 而直接 return（旧面板残留）。
+        /// </summary>
+        private void CloseBoostPanel(object btn)
+        {
+            try
+            {
+                var t = btn.GetType();
+                var f = t.GetField("view", All);
+                if (f == null) { _log?.LogWarning("[CTS Agent] 加速面板字段 view 未找到，无法自动关闭"); return; }
+                object view = f.GetValue(btn);
+                if (view == null) { _log?.LogInfo("[CTS Agent] 加速面板已由游戏关闭"); return; }
+                Invoke(view.GetType(), view, "ClosePanel");
+                f.SetValue(btn, null);
+                _log?.LogInfo("[CTS Agent] 加速面板已关闭：" + view.GetType().Name);
+            }
+            catch (Exception e)
+            {
+                _log?.LogWarning("[CTS Agent] 关闭加速面板失败: " + e.Message);
             }
         }
 

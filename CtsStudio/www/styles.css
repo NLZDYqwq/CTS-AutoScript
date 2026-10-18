@@ -1176,7 +1176,15 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .5; }
 .switch-title { font-size: 13.5px; }
 .switch-desc { font-size: 11.5px; color: var(--text-3); }
 
-.switch { position: relative; flex: 0 0 38px; }
+.switch {
+  position: relative;
+  display: block;
+  flex: 0 0 38px;
+  width: 38px;
+  height: 22px;
+  line-height: 0;
+  font-size: 0;
+}
 
 .switch input {
   position: absolute;
@@ -1465,11 +1473,40 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .5; }
   word-break: break-all;
 }
 
+/* 卡片头部右侧：徽章 + 总开关放同一行，右边缘对齐 */
+.card-head-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+  min-height: 24px;
+}
+
+/* 右侧控件统一包裹层：所有行共用同一右边缘与垂直中线 */
+.auto-row { min-height: 46px; }
+
+.auto-control {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-left: auto;
+  flex: 0 0 auto;
+  min-height: 36px;
+}
+
+/* 模式下每段收窄一点，五段仍能靠在右边缘而不压到标签 */
+.auto-control .segment { padding: 6px 14px; }
+.auto-control .segmented { flex-wrap: nowrap; }
+.auto-control .switch { align-self: center; }
+
 /* ≤900px 紧凑态：模式按钮换行，不压住标签 */
 @media (max-width: 900px) {
-  .auto-row { gap: 10px; }
+  .auto-row { gap: 10px; min-height: 0; }
   .auto-label { min-width: 140px; flex: 1 1 100%; }
+  .auto-control { margin-left: 0; width: 100%; justify-content: flex-start; flex-wrap: wrap; }
   .segmented { flex-wrap: wrap; }
+  .auto-control .segmented { flex-wrap: wrap; }
   .segment { padding: 6px 12px; font-size: 12px; }
 }
 

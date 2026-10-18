@@ -147,6 +147,8 @@ namespace CtsAgent
         public double BoostMinutesLeft;
         /// <summary>当前世界的一次性免费加速是否还没用掉。</summary>
         public bool FreeBoostAvailable;
+        /// <summary>加速续满：连续购买直到加速计时器到上限。</summary>
+        public bool BoostFillUp;
         public int NanobotCharges;
         public bool NanobotNeedsRecharge;
         /// <summary>是否持有通行证（noAdsActive）。</summary>
@@ -190,6 +192,7 @@ namespace CtsAgent
             c.BoostState = BoostState;
             c.BoostMinutesLeft = BoostMinutesLeft;
             c.FreeBoostAvailable = FreeBoostAvailable;
+            c.BoostFillUp = BoostFillUp;
             c.NanobotCharges = NanobotCharges;
             c.NanobotNeedsRecharge = NanobotNeedsRecharge;
             c.HasPass = HasPass;
@@ -599,6 +602,7 @@ namespace CtsAgent
             sb.Append(",\"boostState\":").Append(MiniJson.Quote(s.BoostState ?? ""));
             sb.Append(",\"boostMinutesLeft\":").Append(NumD(s.BoostMinutesLeft));
             sb.Append(",\"freeBoostAvailable\":").Append(s.FreeBoostAvailable ? "true" : "false");
+            sb.Append(",\"boostFillUp\":").Append(s.BoostFillUp ? "true" : "false");
             sb.Append(",\"nanobotCharges\":").Append(s.NanobotCharges.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"nanobotNeedsRecharge\":").Append(s.NanobotNeedsRecharge ? "true" : "false");
             sb.Append(",\"hasPass\":").Append(s.HasPass ? "true" : "false");

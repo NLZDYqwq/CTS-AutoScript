@@ -441,6 +441,7 @@ namespace CtsStudio.Core
                 Copy(src, obj, "boostState");
                 Copy(src, obj, "boostMinutesLeft");
                 Copy(src, obj, "freeBoostAvailable");
+                Copy(src, obj, "boostFillUp");
                 Copy(src, obj, "nanobotCharges");
                 Copy(src, obj, "nanobotNeedsRecharge");
                 Copy(src, obj, "hasPass");
@@ -491,6 +492,7 @@ namespace CtsStudio.Core
                 ["boostState"] = "",
                 ["boostMinutesLeft"] = 0,
                 ["freeBoostAvailable"] = false,
+                ["boostFillUp"] = false,
                 ["nanobotCharges"] = 0,
                 ["nanobotNeedsRecharge"] = false,
                 ["hasPass"] = false,
