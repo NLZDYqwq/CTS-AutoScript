@@ -26,25 +26,27 @@ namespace CtsAgent
             BindingFlags.Instance | BindingFlags.Static;
 
         /// <summary>
-        /// 【白名单】升级允许自动购买的视图：TREE = 游戏里「进化 / 技术」那棵树。
-        /// 实机导出全表（3172 条）后的视图分布：EARTH 1517 · TREE 1001 · ASCENSION 537 ·
-        /// GARDEN_LAND 40 · GARDEN_MAN 31 · GARDEN_OCEAN 17 · GARDEN_ATOMIC 16 · GARDEN_MICRO 7 ·
-        /// GARDEN_MARS 5 · GARDEN_MOON 1。TREE 里只有 RESEARCH 476 + RESEARCH_TECH 525 两类，
-        /// 正好是玩家看到的「进化 / 技术」两栏（外骨骼、突发事件、空间站、Orbital Relay…）。
-        /// EARTH 那片是主模拟的 UPGRADE / STAT / 成就 / 商店，含 s_* 星球演化条目，
-        /// 那些属于生命 / 文明侧的花园内容，不归这里管。
+        /// 升级面板的成员规则 —— 与游戏 GameController.PreloadResearchStore() 完全一致。
+        /// 面板（进化 / 技术 两栏）收录的是：
+        ///   RESEARCH      且 origin == MainSimulation
+        ///   RESEARCH_TECH 且 origin == MainSimulation
+        ///   TROPHY        （按花费币种分栏；进化栏里的「第一个想法」就是 TROPHY）
+        ///   GLITCH        （origin == MainSimulation，排除 SingularityGlitchIDs / glitch_amino_acid / glitch_sci_rev）
+        /// 并且 owned > 0 的条目面板自己会隐藏，这里同样跳过；
+        /// GameController.FutureHumansIgnoreList 里的条目也不进面板。
+        ///
+        /// 之前按「视图 == TREE」判断是错的：k_future_space / item_brain_50 这些面板条目视图是 EARTH，
+        /// 于是它们永远买不到，面板上就一直是「没反应」。STORE / ACHIEVEMENT / GOAL / STORY_EVENT 仍然永不进入。
         /// </summary>
-        private static readonly HashSet<string> UpgradeViews = new HashSet<string>(StringComparer.Ordinal)
-        {
-            "TREE",
-        };
-
-        /// <summary>【白名单】任务3 允许自动购买的分类：进化(RESEARCH) 与 技术(RESEARCH_TECH)。</summary>
-        private static readonly HashSet<string> UpgradeWhitelist = new HashSet<string>(StringComparer.Ordinal)
+        private static readonly HashSet<string> PanelCategories = new HashSet<string>(StringComparer.Ordinal)
         {
             "RESEARCH",
             "RESEARCH_TECH",
+            "TROPHY",
+            "GLITCH",
         };
+
+        private static readonly HashSet<string> EmptySet = new HashSet<string>(StringComparer.Ordinal);
 
         /// <summary>生命 / 文明 的 MetaTag 白名单。</summary>
         private static readonly HashSet<string> LifeTags = new HashSet<string>(StringComparer.Ordinal)
@@ -157,9 +159,8 @@ namespace CtsAgent
                 var affordM = calcType.GetMethod("CanPlayerAffordItem", All);
                 if (buyM == null || affordM == null) { Warn("Calculator.BuyItem / CanPlayerAffordItem 未找到"); return 0; }
 
-                int seen = 0, whitelisted = 0, inTree = 0, unlockedCnt = 0, affordable = 0;
-                var viewStat = new Dictionary<string, int>(StringComparer.Ordinal);
-                var viewSample = new Dictionary<string, string>(StringComparer.Ordinal);
+                int seen = 0, whitelisted = 0, inPanel = 0, ownedSkipped = 0, unlockedCnt = 0, affordable = 0;
+                var panelSample = new StringBuilder();
                 var readyList = new List<object>();
                 var lockedList = new List<object>();
 
@@ -169,32 +170,26 @@ namespace CtsAgent
                     seen++;
                     var it = item.GetType();
 
+                    string type = ReadEnumName(it, item, "type");
+                    if (type == "item_error" || type == "item_raw_text") continue;
+
                     string cat = ReadEnumName(it, item, "category");
-                    // ★★ 白名单二次断言：不匹配的分类一律不碰 ★★
-                    if (!UpgradeWhitelist.Contains(cat)) continue;
+                    // ★★ 白名单二次断言：不在面板分类里的一律不碰 ★★
+                    // STORE / ACHIEVEMENT / GOAL / STORY_EVENT 永不进入（旧版事故红线）。
+                    if (!PanelCategories.Contains(cat)) continue;
                     whitelisted++;
 
-                    // ★★ 只买「进化 / 技术」那棵树里的条目（视图 = TREE）★★
-                    // 生命 / 文明住在各自的 GARDEN_* 视图里，归「自动购买生命 / 文明」管；
-                    // 分类与视图都对不上时不做任何猜测。
-                    // 读不到视图时直接跳过：宁可这次不买，也不能去动别的视图的条目。
-                    string view = ReadItemView(item);
-                    if (view.Length == 0) view = "?";
-                    viewStat[view] = (viewStat.ContainsKey(view) ? viewStat[view] : 0) + 1;
-                    if (viewSample.ContainsKey(view))
-                    {
-                        if (viewSample[view].Length < 90 && viewSample[view].Split('、').Length < 6)
-                            viewSample[view] = viewSample[view] + "、" + ReadEnumName(it, item, "type");
-                    }
-                    else viewSample[view] = ReadEnumName(it, item, "type");
-                    if (!UpgradeViews.Contains(view)) continue;
+                    // 面板成员判定：与游戏 PreloadResearchStore() 同一套规则
+                    if (!IsInResearchPanel(cat, type, item)) continue;
 
-                    inTree++;
+                    inPanel++;
+                    if (panelSample.Length < 200)
+                        panelSample.Append(panelSample.Length > 0 ? "、" : "").Append(type);
 
                     // 进化 / 技术的研究条目都是一次性的（游戏 Calculator.IsItemForSale：
                     // RESEARCH / RESEARCH_TECH 只在 owned < 1 时在售）。不挡这一层会反复买同一条，
                     // 既白花钱又让本 tick 的名额全被前几条吃掉 —— 面板上就会出现「能买却一直没买」。
-                    if (ReadOwned(item) >= 0.5) continue;
+                    if (ReadOwned(item) >= 0.5) { ownedSkipped++; continue; }
 
                     // 买不起就跳过
                     if (!Afford(affordM, calc, item, 1)) continue;
@@ -238,17 +233,9 @@ namespace CtsAgent
                 }
                 else
                 {
-                    // 一个都没买时把漏斗写一次，便于判断是「分类没命中 / 未解锁 / 买不起」哪一层卡住。
-                    var sbv = new StringBuilder();
-                    foreach (var kv in viewStat)
-                    {
-                        if (sbv.Length > 0) sbv.Append(" · ");
-                        sbv.Append(kv.Key).Append(' ').Append(kv.Value);
-                        string sm;
-                        if (viewSample.TryGetValue(kv.Key, out sm) && sm.Length > 0) sbv.Append("（").Append(sm).Append("）");
-                    }
-                    string diag = string.Format("全表 {0} · 研究类 {1} · 树内 {2} · 买得起 {3}（已解锁 {4} / 未解锁 {5}）· 视图 {6}",
-                        seen, whitelisted, inTree, affordable, unlockedCnt, affordable - unlockedCnt, sbv);
+                    // 一个都没买时把漏斗写一次，便于判断是「分类没命中 / 面板规则没命中 / 已拥有 / 买不起」哪一层卡住。
+                    string diag = string.Format("全表 {0} · 面板分类 {1} · 面板内 {2} · 已拥有 {3} · 买得起 {4}（已解锁 {5} / 未解锁 {6}）· 面板样例 {7}",
+                        seen, whitelisted, inPanel, ownedSkipped, affordable, unlockedCnt, affordable - unlockedCnt, panelSample);
                     if (diag != _upgradeDiag)
                     {
                         _upgradeDiag = diag;
@@ -261,6 +248,109 @@ namespace CtsAgent
                 Warn("自动升级异常: " + e.Message);
             }
             return bought;
+        }
+
+        /// <summary>
+        /// 【测试专用】逐条打印为什么买/不买：分类、origin、owned、locked、需求门槛、购买上限、
+        /// 价格两个币种与银行余额、CanPlayerAffordItem 结果、是否在面板规则内。
+        /// 用法（桌面程序命令）：debugItem，value = 逗号分隔的 type。
+        /// </summary>
+        public static string Diagnose(string csv)
+        {
+            var sb = new StringBuilder();
+            try
+            {
+                var calc = GetSingleton("Calculator");
+                var calcType = calc?.GetType();
+                var affordM = calcType?.GetMethod("CanPlayerAffordItem", All);
+                string bank = ReadCry(calc, calcType, "bank") + " / " + ReadCry(calc, calcType, "_bank");
+                var itemType = TypeOf("ItemInfo");
+                var findM = itemType?.GetMethod("FindItem", All);
+                foreach (var raw in (csv ?? "").Split(','))
+                {
+                    string type = raw.Trim();
+                    if (type.Length == 0) continue;
+                    object item = findM?.Invoke(null, new object[] { type });
+                    if (item == null) { sb.Append(type).Append(" = 未找到\n"); continue; }
+                    var t = item.GetType();
+                    string cat = ReadEnumName(t, item, "category");
+                    bool afford = affordM != null && calc != null && Afford(affordM, calc, item, 1);
+                    string cap = "?";
+                    try
+                    {
+                        var capM = t.GetMethod("GetPurchaseCap", All);
+                        if (capM != null) cap = capM.Invoke(item, null)?.ToString();
+                    }
+                    catch { }
+                    string scoreLocked = "?";
+                    try
+                    {
+                        var sl = t.GetMethod("IsSimScoreLocked", All);
+                        if (sl != null) scoreLocked = sl.Invoke(item, null)?.ToString();
+                    }
+                    catch { }
+                    sb.Append(type)
+                      .Append(" | 分类 ").Append(cat)
+                      .Append(" | origin ").Append(ReadOrigin(item))
+                      .Append(" | owned ").Append(ReadOwned(item).ToString("0.###"))
+                      .Append(" | locked ").Append(IsUnlocked(item) ? "no" : "yes")
+                      .Append(" | 面板 ").Append(IsInResearchPanel(cat, type, item) ? "是" : "否")
+                      .Append(" | FutureIgnore ").Append(FutureIgnore().Contains(type) ? "是" : "否")
+                      .Append(" | cap ").Append(cap)
+                      .Append(" | dVar3 ").Append(ReadDouble(t, item, "dVar3").ToString("0.###"))
+                      .Append(" dVar4 ").Append(ReadDouble(t, item, "dVar4").ToString("0.###"))
+                      .Append(" | simScoreLocked ").Append(scoreLocked)
+                      .Append(" | cost ").Append(ReadCry(item, t, "cost"))
+                      .Append(" | bank ").Append(bank)
+                      .Append(" | afford ").Append(afford ? "是" : "否")
+                      .Append("\n");
+                }
+            }
+            catch (Exception e) { sb.Append("诊断异常: ").Append(e.Message).Append("\n"); }
+            return sb.ToString();
+        }
+
+        private static double ReadDouble(Type t, object obj, string name)
+        {
+            try
+            {
+                var f = t.GetField(name, All);
+                if (f != null) { object v = f.GetValue(obj); if (v is double) return (double)v; if (v is float) return (float)v; }
+            }
+            catch { }
+            return 0;
+        }
+
+        /// <summary>把 Cry（双币种价格）读成 "熵/想法" 文本；读不到返回 "?"。</summary>
+        private static string ReadCry(object owner, Type ownerType, string member)
+        {
+            try
+            {
+                if (ownerType == null || owner == null) return "?";
+                object cry = null;
+                var f = ownerType.GetField(member, All);
+                if (f != null) cry = f.GetValue(owner);
+                else
+                {
+                    var p = ownerType.GetProperty(member, All);
+                    if (p != null) cry = p.GetValue(owner, null);
+                }
+                if (cry == null) return "?";
+                var ct = cry.GetType();
+                return ReadCryPart(ct, cry, "a") + "/" + ReadCryPart(ct, cry, "b");
+            }
+            catch { return "?"; }
+        }
+
+        private static string ReadCryPart(Type ct, object cry, string name)
+        {
+            try
+            {
+                var f = ct.GetField(name, All);
+                object v = f != null ? f.GetValue(cry) : null;
+                return v == null ? "?" : v.ToString();
+            }
+            catch { return "?"; }
         }
 
         /// <summary>买一个升级条目并记账；成功返回 true。</summary>
@@ -517,6 +607,84 @@ namespace CtsAgent
             catch { }
             // 最后退化：owned > 0（已拥有即已解锁）
             return ReadOwned(item) > 0;
+        }
+
+        /// <summary>
+        /// 是否是游戏「进化 / 技术」面板里的条目 —— 逐条对照 GameController.PreloadResearchStore()：
+        /// RESEARCH / RESEARCH_TECH / TROPHY / GLITCH，前两者与 GLITCH 还要求 origin == MainSimulation。
+        /// </summary>
+        private static bool IsInResearchPanel(string cat, string type, object item)
+        {
+            if (FutureIgnore().Contains(type)) return false;
+            switch (cat)
+            {
+                case "RESEARCH":
+                case "RESEARCH_TECH":
+                    return ReadOrigin(item) == "MainSimulation";
+                case "TROPHY":
+                    return true;
+                case "GLITCH":
+                    if (type == "glitch_amino_acid" || type == "glitch_sci_rev") return false;
+                    if (GlitchIds().Contains(type)) return false;
+                    return ReadOrigin(item) == "MainSimulation";
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>读条目 origin（模拟归属）；读不到返回空串 = 判定不了，调用方按「不是面板条目」处理。</summary>
+        private static string ReadOrigin(object item)
+        {
+            try { return ReadEnumName(item.GetType(), item, "origin"); }
+            catch { return ""; }
+        }
+
+        private static HashSet<string> _futureIgnore;
+        private static bool _futureIgnoreTried;
+
+        /// <summary>游戏 GameController.FutureHumansIgnoreList：这些条目不属于当前面板。</summary>
+        private static HashSet<string> FutureIgnore()
+        {
+            if (_futureIgnoreTried) return _futureIgnore ?? EmptySet;
+            _futureIgnoreTried = true;
+            _futureIgnore = ReadStaticStringSet("GameController", "FutureHumansIgnoreList");
+            return _futureIgnore ?? EmptySet;
+        }
+
+        private static HashSet<string> _glitchIds;
+        private static bool _glitchIdsTried;
+
+        /// <summary>游戏 ItemDefs.SingularityGlitchIDs：奇异点故障条目，不在面板里。</summary>
+        private static HashSet<string> GlitchIds()
+        {
+            if (_glitchIdsTried) return _glitchIds ?? EmptySet;
+            _glitchIdsTried = true;
+            _glitchIds = ReadStaticStringSet("ItemDefs", "SingularityGlitchIDs");
+            return _glitchIds ?? EmptySet;
+        }
+
+        /// <summary>读静态字符串集合（字段或属性都认）；读不到返回 null。</summary>
+        private static HashSet<string> ReadStaticStringSet(string typeName, string member)
+        {
+            try
+            {
+                var t = TypeOf(typeName);
+                if (t == null) return null;
+                object v = null;
+                var fld = t.GetField(member, All);
+                if (fld != null) v = fld.GetValue(null);
+                else
+                {
+                    var prop = t.GetProperty(member, All);
+                    if (prop != null) v = prop.GetValue(null, null);
+                }
+                var seq = v as IEnumerable;
+                if (seq == null) return null;
+                var set = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var x in seq) { if (x != null) set.Add(x.ToString()); }
+                return set;
+            }
+            catch { return null; }
         }
 
         /// <summary>

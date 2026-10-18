@@ -738,6 +738,13 @@ namespace CtsAgent
                         catch (Exception e) { cmd.Error = "导出失败: " + e.Message; }
                     }
                     break;
+                case "debugItem":
+                    {
+                        // 【测试专用】逐条说明某个条目为什么买 / 不买。
+                        if (cmd.Value == null) { cmd.Error = "debugItem 缺少字段 value（逗号分隔的 type）"; break; }
+                        Log.LogInfo("[CTS Agent] 条目诊断：\n" + AutoBuy.Diagnose(cmd.Value));
+                    }
+                    break;
                 case "debugClearBoost":
                     {
                         // ⚠ 仅用于自动化测试：把当前加速余量清零并置为已过期，
