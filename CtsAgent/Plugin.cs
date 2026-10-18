@@ -42,7 +42,7 @@ namespace CtsAgent
     {
         public const string PluginGuid = "local.cts.agent";
         public const string PluginName = "CTS Agent";
-        public const string PluginVersion = "1.0.0";
+        public const string PluginVersion = "1.1.0";
 
         internal static ManualLogSource Log;
 
