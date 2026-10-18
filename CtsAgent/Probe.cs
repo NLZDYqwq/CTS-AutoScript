@@ -530,6 +530,14 @@ namespace CtsAgent
                         }
                         if (!match) continue;
 
+                        // 只要游戏「生命 / 文明」页里真正摆出来的那类条目：
+                        //   生命 = category UPGRADE（雁形目、鱼类、四足动物…）
+                        //   文明 = category UPGRADE_TECH（石器时代、青铜时代…）
+                        // 带同一批 MetaTag 的进化/技术树节点（RESEARCH / RESEARCH_TECH，例如 Wings、Mayfly、
+                        // Pocket Watch）和奖杯（TROPHY）在游戏那两页里根本不出现，混进来只会是一堆「已拥有 1」。
+                        string category = it.GetField("category", All)?.GetValue(item)?.ToString() ?? "";
+                        if (life ? category != "UPGRADE" : category != "UPGRADE_TECH") continue;
+
                         string type = it.GetField("type", All)?.GetValue(item) as string ?? "";
                         if (string.IsNullOrEmpty(type)) continue;
 
