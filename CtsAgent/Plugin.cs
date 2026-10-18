@@ -264,6 +264,9 @@ namespace CtsAgent
             Log.LogInfo("==================================================");
         }
 
+        /// <summary>【测试专用】debugOfflineForce 置位，下一帧在主线程里真的弹一次离线面板。</summary>
+        private int _forceIdlePopupMinutes;
+
         /// <summary>
         /// 每帧主循环。
         /// 与原 Plugin.cs:143-233 的差异：
@@ -283,6 +286,13 @@ namespace CtsAgent
             // ★ 桌面程序的命令必须先于一切时间判断被取出执行：
             //   即使 dt 为 0（暂停 / timeScale=0 / 首帧），也要能 start/stop/单次点击。
             DrainAgentCommands();
+
+            if (_forceIdlePopupMinutes > 0)
+            {
+                int forceMinutes = _forceIdlePopupMinutes;
+                _forceIdlePopupMinutes = 0;
+                Log.LogInfo("[CTS Agent] 【测试】" + AutoReward.ForceIdlePopup(forceMinutes));
+            }
 
             if (dt <= 0f)
             {
@@ -782,6 +792,44 @@ namespace CtsAgent
                         {
                             cmd.Error = "清空加速失败: " + (e.InnerException?.Message ?? e.Message);
                         }
+                    }
+                    break;
+
+                case "debugOffline":
+                    {
+                        // 【测试专用】打印离线奖励运行时状态：面板是否开着是「要不要领」的唯一依据。
+                        try
+                        {
+                            var tm = AutoReward.GetSingletonPublic("TimeManager");
+                            if (tm == null) { cmd.Error = "TimeManager 未找到"; break; }
+                            var t = tm.GetType();
+                            const BindingFlags F = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+                            object view = t.GetField("view", F)?.GetValue(tm);
+                            object away = t.GetField("secondAwayFromGame", F)?.GetValue(tm);
+                            object tried = t.GetField("timesTried", F)?.GetValue(tm);
+                            double sense = 0;
+                            var m = t.GetMethod("timeSenceLastDate", F);
+                            if (m != null) { try { sense = Convert.ToDouble(m.Invoke(tm, null)); } catch { } }
+                            Log.LogInfo("[CTS Agent] 离线诊断：面板=" + (view == null ? "无" : view.GetType().Name) +
+                                " · secondAway=" + away + " · timesTried=" + tried +
+                                " · 距上次计时=" + sense.ToString("0", CultureInfo.InvariantCulture) + " 秒");
+                        }
+                        catch (Exception e)
+                        {
+                            cmd.Error = "离线诊断失败: " + (e.InnerException?.Message ?? e.Message);
+                        }
+                    }
+                    break;
+                case "debugOfflineForce":
+                    {
+                        // 【测试专用】把 idleAway 回拨 N 分钟（默认 5，上限 10）并弹一次真实离线面板。
+                        // 只置标志，真正调用放到主线程 Update 里做。
+                        int minutes = 5;
+                        if (cmd.Value != null) int.TryParse(cmd.Value.Trim(), out minutes);
+                        if (minutes < 1) minutes = 1;
+                        if (minutes > 10) minutes = 10;
+                        _forceIdlePopupMinutes = minutes;
+                        Log.LogInfo("[CTS Agent] 【测试】已请求回拨 " + minutes + " 分钟后弹离线面板");
                     }
                     break;
 

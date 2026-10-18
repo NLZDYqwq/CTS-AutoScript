@@ -674,9 +674,10 @@ namespace CtsAgent
                 var tm = GetSingleton("TimeManager");
                 if (tm == null) { _offlineCooldown = IdleCheckInterval; return; }
 
-                // 离线奖励：面板是否弹出决定要不要领。未弹出时 TryShowIdlePopup 也不会做什么，
-                // 因此先看「是否有待领的离线收益」。
-                if (!HasPendingOffline())
+                // 只在「离线奖励弹窗真的开着」时领一次。
+                // 不能用 secondAwayFromGame 判断：它在 ShowIdlePopup 里写入后从不归零，
+                // 领完仍然 >= 阈值，于是每轮都点一次收集，把 amount 反复加进银行。
+                if (!IsOfflinePanelOpen())
                 {
                     _offlineCooldown = IdleCheckInterval;
                     return;
@@ -695,21 +696,53 @@ namespace CtsAgent
             }
         }
 
-        /// <summary>是否有待领取的离线/待机收益（secondAwayFromGame 超过阈值即算）。</summary>
-        private bool HasPendingOffline()
+        /// <summary>
+        /// 离线奖励弹窗是否正开着（TimeManager.view 非空）。
+        /// 游戏只有 ShowIdlePopup 会写这个字段，OnPressedCollect / RewardSucess 里 CloseDecisionPanel 会置空，
+        /// 所以它就是「玩家眼前真的有那张待领面板」的唯一可靠信号。
+        /// </summary>
+        private bool IsOfflinePanelOpen()
         {
             try
             {
                 var tm = GetSingleton("TimeManager");
                 if (tm == null) return false;
-                var t = tm.GetType();
-                object away = t.GetField("secondAwayFromGame", All)?.GetValue(tm);
-                object need = t.GetField("TIME_NEEDED_FOR_IDLE", All)?.GetValue(null);
-                double sec = away == null ? 0 : Convert.ToDouble(away);
-                double threshold = need == null ? 140 : Convert.ToDouble(need);
-                return sec >= threshold;
+                object view = tm.GetType().GetField("view", All)?.GetValue(tm);
+                return view != null;
             }
             catch { return false; }
+        }
+
+        /// <summary>
+        /// 【测试专用】把 idleAway 回拨若干分钟后调用游戏自己的 ShowIdlePopup，
+        /// 在有限时间内拿到一张真实的离线奖励面板（不伪造 amount）。
+        /// 必须在主线程调用：Unity 弹面板不能跨线程。
+        /// </summary>
+        public static string ForceIdlePopup(int minutes)
+        {
+            try
+            {
+                var tm = GetSingleton("TimeManager");
+                if (tm == null) return "TimeManager 未找到";
+                var t = tm.GetType();
+                object keys = t.GetField("currentKeys", All)?.GetValue(tm);
+                if (keys == null) return "currentKeys 未找到";
+                var kf = keys.GetType().GetField("idleAway", All);
+                if (kf == null) return "idleAway 未找到";
+                kf.SetValue(keys, Convert.ToString(
+                    DateTime.UtcNow.AddMinutes(-minutes),
+                    System.Globalization.CultureInfo.InvariantCulture));
+                var show = t.GetMethod("ShowIdlePopup", All);
+                if (show == null) return "ShowIdlePopup 未找到";
+                show.Invoke(tm, null);
+                object view = t.GetField("view", All)?.GetValue(tm);
+                return "已回拨 " + minutes + " 分钟，面板=" +
+                       (view == null ? "无（收益为 0 或被跳过）" : view.GetType().Name);
+            }
+            catch (Exception e)
+            {
+                return "触发失败: " + (e.InnerException?.Message ?? e.Message);
+            }
         }
 
         // ================= 决策（纯函数，便于验证）=================
