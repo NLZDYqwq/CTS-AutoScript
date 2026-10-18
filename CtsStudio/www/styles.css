@@ -1195,6 +1195,10 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .5; }
 }
 
 .switch-track {
+  /* 绝对定位到 label 自己的盒子上：HTML 里 label 内的换行空白会撑出一个
+     匿名行盒，把轨道整体往下推 3px（就是用户看到的「开关偏低」）。 */
+  position: absolute;
+  left: 0; top: 0;
   display: block;
   width: 38px; height: 22px;
   border-radius: 999px;
