@@ -26,21 +26,24 @@ namespace CtsAgent
             BindingFlags.Instance | BindingFlags.Static;
 
         /// <summary>
-        /// 【白名单】升级允许自动购买的视图：EARTH = 主模拟那棵树（进化 / 技术）。
-        /// 生命 / 文明在 GARDEN_OCEAN / GARDEN_LAND / GARDEN_MAN 等视图里，归「自动购买生命 / 文明」管。
-        /// 实测视图分布（2025 实机日志）：EARTH 342 · GARDEN_LAND 16 · GARDEN_MAN 6 · GARDEN_MARS 5 ·
-        /// GARDEN_ATOMIC 5 · GARDEN_MICRO 4 · GARDEN_OCEAN 4 · GARDEN_MOON 1。
+        /// 【白名单】升级允许自动购买的视图：TREE = 游戏里「进化 / 技术」那棵树。
+        /// 实机导出全表（3172 条）后的视图分布：EARTH 1517 · TREE 1001 · ASCENSION 537 ·
+        /// GARDEN_LAND 40 · GARDEN_MAN 31 · GARDEN_OCEAN 17 · GARDEN_ATOMIC 16 · GARDEN_MICRO 7 ·
+        /// GARDEN_MARS 5 · GARDEN_MOON 1。TREE 里只有 RESEARCH 476 + RESEARCH_TECH 525 两类，
+        /// 正好是玩家看到的「进化 / 技术」两栏（外骨骼、突发事件、空间站、Orbital Relay…）。
+        /// EARTH 那片是主模拟的 UPGRADE / STAT / 成就 / 商店，含 s_* 星球演化条目，
+        /// 那些属于生命 / 文明侧的花园内容，不归这里管。
         /// </summary>
         private static readonly HashSet<string> UpgradeViews = new HashSet<string>(StringComparer.Ordinal)
         {
-            "EARTH",
+            "TREE",
         };
 
-        /// <summary>【白名单】任务3 允许自动购买的分类：进化(UPGRADE) 与 技术(UPGRADE_TECH)。</summary>
+        /// <summary>【白名单】任务3 允许自动购买的分类：进化(RESEARCH) 与 技术(RESEARCH_TECH)。</summary>
         private static readonly HashSet<string> UpgradeWhitelist = new HashSet<string>(StringComparer.Ordinal)
         {
-            "UPGRADE",
-            "UPGRADE_TECH",
+            "RESEARCH",
+            "RESEARCH_TECH",
         };
 
         /// <summary>生命 / 文明 的 MetaTag 白名单。</summary>
@@ -154,7 +157,7 @@ namespace CtsAgent
                 var affordM = calcType.GetMethod("CanPlayerAffordItem", All);
                 if (buyM == null || affordM == null) { Warn("Calculator.BuyItem / CanPlayerAffordItem 未找到"); return 0; }
 
-                int seen = 0, whitelisted = 0, inTree = 0, gardenTagged = 0, unlocked = 0, affordable = 0;
+                int seen = 0, whitelisted = 0, inTree = 0, unlocked = 0, affordable = 0;
                 var viewStat = new Dictionary<string, int>(StringComparer.Ordinal);
                 var viewSample = new Dictionary<string, string>(StringComparer.Ordinal);
 
@@ -169,10 +172,9 @@ namespace CtsAgent
                     if (!UpgradeWhitelist.Contains(cat)) continue;
                     whitelisted++;
 
-                    // ★★ 只买「进化 / 技术」那棵树里的条目（视图 = EARTH）★★
+                    // ★★ 只买「进化 / 技术」那棵树里的条目（视图 = TREE）★★
                     // 生命 / 文明住在各自的 GARDEN_* 视图里，归「自动购买生命 / 文明」管；
-                    // origin 与 category 都分不开这两批（两边都是 UPGRADE + MainSimulation），
-                    // 唯一可靠的分界线是条目所属的视图。
+                    // 分类与视图都对不上时不做任何猜测。
                     // 读不到视图时直接跳过：宁可这次不买，也不能去动别的视图的条目。
                     string view = ReadItemView(item);
                     if (view.Length == 0) view = "?";
@@ -185,10 +187,6 @@ namespace CtsAgent
                     else viewSample[view] = ReadEnumName(it, item, "type");
                     if (!UpgradeViews.Contains(view)) continue;
 
-                    // ★★ 带花园标签的条目属于「生命 / 文明」，交给另一个函数 ★★
-                    // 实测：item_fish / item_glires 这类条目同时出现在主模拟树里，
-                    // 只靠视图分不开，标签（…_GARDEN）才是它们自己的身份证。
-                    if (HasGardenTag(item)) { gardenTagged++; continue; }
                     inTree++;
 
                     if (!IsUnlocked(item)) continue;
@@ -239,8 +237,8 @@ namespace CtsAgent
                         string sm;
                         if (viewSample.TryGetValue(kv.Key, out sm) && sm.Length > 0) sbv.Append("（").Append(sm).Append("）");
                     }
-                    string diag = string.Format("全表 {0} · 进化技术 {1} · 花园标签 {2} · 树内 {3} · 已解锁 {4} · 买得起 {5} · 视图 {6}",
-                        seen, whitelisted, gardenTagged, inTree, unlocked, affordable, sbv);
+                    string diag = string.Format("全表 {0} · 研究类 {1} · 树内 {2} · 已解锁 {3} · 买得起 {4} · 视图 {5}",
+                        seen, whitelisted, inTree, unlocked, affordable, sbv);
                     if (diag != _upgradeDiag)
                     {
                         _upgradeDiag = diag;
@@ -355,6 +353,40 @@ namespace CtsAgent
         }
 
         // ================= 数据访问 =================
+
+        /// <summary>诊断：导出全表条目（type / title / 分类 / 视图 / 标签 / owned / locked），供人工核对面板归属。</summary>
+        public static string DumpAllItems()
+        {
+            var sb = new StringBuilder();
+            var t = TypeOf("ItemInfo");
+            if (t == null) return "ItemInfo 未找到";
+            var all = new List<object>(EnumerateItems());
+            sb.Append("共 ").Append(all.Count).Append(" 条\n");
+            foreach (var item in all)
+            {
+                string tags = "";
+                try
+                {
+                    var f = t.GetField("tags", All);
+                    var list = f?.GetValue(item) as IEnumerable;
+                    if (list != null)
+                    {
+                        var parts = new List<string>();
+                        foreach (var tag in list) parts.Add(tag?.ToString() ?? "");
+                        tags = string.Join(",", parts.ToArray());
+                    }
+                }
+                catch { }
+                sb.Append(ReadEnumName(t, item, "type")).Append(" | ")
+                  .Append(ReadStringField(t, item, "title")).Append(" | ")
+                  .Append(ReadEnumName(t, item, "category")).Append(" | ")
+                  .Append(ReadItemView(item)).Append(" | ")
+                  .Append(tags).Append(" | ")
+                  .Append(ReadOwned(item).ToString("0")).Append(" | ")
+                  .Append(IsUnlocked(item) ? "unlocked" : "locked").Append('\n');
+            }
+            return sb.ToString();
+        }
 
         private static IEnumerable<object> EnumerateItems()
         {
@@ -476,24 +508,6 @@ namespace CtsAgent
                 return r?.ToString() ?? "";
             }
             catch { return ""; }
-        }
-
-        /// <summary>条目是否带任何 …_GARDEN 元标签（生命 / 文明的身份证）。</summary>
-        private static bool HasGardenTag(object item)
-        {
-            try
-            {
-                var f = item.GetType().GetField("tags", All);
-                var tags = f?.GetValue(item) as IEnumerable;
-                if (tags == null) return false;
-                foreach (var tg in tags)
-                {
-                    string s = tg?.ToString() ?? "";
-                    if (s.IndexOf("GARDEN", StringComparison.Ordinal) >= 0) return true;
-                }
-            }
-            catch { }
-            return false;
         }
 
         private static bool HasAnyTag(object item, HashSet<string> wanted)

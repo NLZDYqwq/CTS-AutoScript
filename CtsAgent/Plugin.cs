@@ -724,6 +724,20 @@ namespace CtsAgent
                     }
                     break;
 
+                case "debugDumpItems":
+                    {
+                        // 【测试专用】把全表条目导出成文本，供人工核对「进化 / 技术」与「生命 / 文明」的归属。
+                        try
+                        {
+                            string path = System.IO.Path.Combine(
+                                System.IO.Directory.GetCurrentDirectory(), "CtsAgent-items.txt");
+                            System.IO.File.WriteAllText(path, AutoBuy.DumpAllItems(),
+                                new System.Text.UTF8Encoding(false));
+                            Log.LogInfo("[CTS Agent] 条目表已导出：" + path);
+                        }
+                        catch (Exception e) { cmd.Error = "导出失败: " + e.Message; }
+                    }
+                    break;
                 case "debugClearBoost":
                     {
                         // ⚠ 仅用于自动化测试：把当前加速余量清零并置为已过期，
