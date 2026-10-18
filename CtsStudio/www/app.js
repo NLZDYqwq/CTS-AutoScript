@@ -795,282 +795,6 @@
      ====================================================================== */
 
   /**
-   * 逐项配置的状态。
-   * - rows：当前分页拿到的条目（type / name / owned）
-   * - cfg：type -> { a:数量, c:上限, s:是否选中, o:次序 }，与游戏侧 GardenItemCfg 对应
-   * - saved：已下发到代理的配置副本，用于脏检查
-   */
-  var gardenState = {
-    group: 'life',
-    page: 0,
-    pageSize: 100,
-    total: 0,
-    pages: 0,
-    rows: [],
-    query: '',
-    cfg: {},
-    saved: {},
-    loading: false
-  };
-
-  /** 默认数量跟随全局：a=0 表示沿用「自动购买」页的设置 */
-  function gardenDefaults() {
-    return { a: 0, c: 0, s: true, o: 0 };
-  }
-
-  function gardenCfgFor(type) {
-    var c = gardenState.cfg[type];
-    if (!c) {
-      c = gardenDefaults();
-      gardenState.cfg[type] = c;
-    }
-    return c;
-  }
-
-  /** 序列化为代理认识的紧凑 JSON：{"type":{"a":N,"c":N,"s":bool,"o":N}} */
-  function gardenSerialize() {
-    var out = [];
-    var keys = Object.keys(gardenState.cfg);
-    for (var i = 0; i < keys.length; i++) {
-      var c = gardenState.cfg[keys[i]];
-      out.push('"' + keys[i] + '":{"a":' + (c.a | 0) +
-               ',"c":' + (c.c | 0) +
-               ',"s":' + (c.s ? 'true' : 'false') +
-               ',"o":' + (c.o | 0) + '}');
-    }
-    return '{' + out.join(',') + '}';
-  }
-
-  function gardenIsDirty() {
-    return gardenSerialize() !== gardenSerializeOf(gardenState.saved);
-  }
-
-  function gardenSerializeOf(src) {
-    var keys = Object.keys(src);
-    var out = [];
-    for (var i = 0; i < keys.length; i++) {
-      var c = src[keys[i]];
-      out.push('"' + keys[i] + '":{"a":' + (c.a | 0) +
-               ',"c":' + (c.c | 0) +
-               ',"s":' + (c.s ? 'true' : 'false') +
-               ',"o":' + (c.o | 0) + '}');
-    }
-    return '{' + out.join(',') + '}';
-  }
-
-  function gardenUpdateDirty() {
-    var hint = $('#gardenDirtyHint');
-    if (hint) hint.hidden = !gardenIsDirty();
-  }
-
-  /**
-   * 拉取一页列表。通过 agent 命令 gardenList 取回，
-   * 响应里的 payload 形如 "META\ttotal\tpages\tpage\tgroup\n类型\t名称\t已拥有..."。
-   */
-  function loadGardenList() {
-    if (gardenState.loading) return;
-    gardenState.loading = true;
-    var body = $('#gardenBody');
-    if (body) body.innerHTML = '<tr class="empty-row"><td colspan="6">载入中…</td></tr>';
-
-    send({ type: 'agent', command: 'gardenList',
-           value: gardenState.group + ',' + gardenState.page + ',' + gardenState.pageSize });
-  }
-
-  /** 宿主把 gardenList 的 payload 以 agentData 消息推回来 */
-  function applyGardenData(payload) {
-    gardenState.loading = false;
-
-    var lines = String(payload || '').split('\n');
-    var meta = lines.shift() || '';
-    var m = meta.split('\t');
-    // META / total / pages / page / group
-    gardenState.total = m.length > 1 ? (parseInt(m[1], 10) || 0) : 0;
-    gardenState.pages = m.length > 2 ? (parseInt(m[2], 10) || 0) : 0;
-    var page = m.length > 3 ? (parseInt(m[3], 10) || 0) : 0;
-    if (page !== gardenState.page) gardenState.page = page;
-
-    var rows = [];
-    for (var i = 0; i < lines.length; i++) {
-      var ln = lines[i];
-      if (!ln) continue;
-      var f = ln.split('\t');
-      if (f.length < 2) continue;
-      rows.push({ type: f[0], name: f[1], owned: f[2] || '0' });
-    }
-    gardenState.rows = rows;
-
-    // 首次拿到某条目时，若已保存配置里有它，沿用；否则给默认值
-    for (var j = 0; j < rows.length; j++) {
-      var t = rows[j].type;
-      if (!gardenState.cfg[t]) {
-        gardenState.cfg[t] = gardenState.saved[t] ? JSON.parse(JSON.stringify(gardenState.saved[t])) : gardenDefaults();
-      }
-    }
-
-    renderGarden();
-  }
-
-  function gardenFiltered() {
-    var q = gardenState.query.trim().toLowerCase();
-    if (!q) return gardenState.rows;
-    return gardenState.rows.filter(function (r) {
-      return String(r.type).toLowerCase().indexOf(q) >= 0 ||
-             String(r.name).toLowerCase().indexOf(q) >= 0;
-    });
-  }
-
-  function renderGarden() {
-    var rows = gardenFiltered();
-    var body = $('#gardenBody');
-    var cnt = $('#gardenCount');
-
-    if (cnt) {
-      var n = Object.keys(gardenState.cfg).filter(function (k) { return gardenState.cfg[k].s; }).length;
-      cnt.textContent = '共 ' + gardenState.total + ' 项 · 已选 ' + n + ' 项' +
-                        (gardenState.query ? '（筛选中）' : '');
-    }
-
-    if (!rows.length) {
-      if (body) {
-        body.innerHTML = '<tr class="empty-row"><td colspan="6">' +
-          (gardenState.total ? '没有匹配的条目' : '尚未载入或没有已解锁的条目') + '</td>';
-      }
-    } else if (body) {
-      body.innerHTML = rows.map(function (r) {
-        var c = gardenCfgFor(r.type);
-        return '<tr data-garden="' + esc(r.type) + '">' +
-          '<td class="g-col-check"><input type="checkbox" class="g-check" data-probe' +
-              (c.s ? ' checked' : '') + ' aria-label="选择 ' + esc(r.name) + '"></td>' +
-          '<td><span class="g-name" title="' + esc(r.type) + '">' + esc(r.name) + '</span>' +
-              '<span class="g-type">' + esc(r.type) + '</span></td>' +
-          '<td class="num">' + esc(formatNumber(r.owned)) + '</td>' +
-          '<td class="num"><input type="number" class="g-input g-amount" min="0" step="1" value="' + c.a + '" data-probe></td>' +
-          '<td class="num"><input type="number" class="g-input g-cap" min="0" step="1" value="' + c.c + '" data-probe></td>' +
-          '<td class="num"><input type="number" class="g-input g-order" min="0" step="1" value="' + c.o + '" data-probe></td>' +
-        '</tr>';
-      }).join('');
-    }
-
-    var pageCount = Math.max(1, gardenState.pages || 1);
-    $('#gardenPageInfo').textContent = '第 ' + (gardenState.page + 1) + ' / ' + pageCount + ' 页';
-    $('#gardenPrev').disabled = gardenState.page <= 0;
-    $('#gardenNext').disabled = gardenState.page >= pageCount - 1;
-
-    var all = $('#gardenCheckAll');
-    if (all) all.checked = rows.length > 0 && rows.every(function (r) { return gardenCfgFor(r.type).s; });
-
-    var scope = $('#gardenScopeHint');
-    if (scope) scope.textContent = gardenState.group === 'life' ? '生命' : '文明';
-
-    gardenUpdateDirty();
-  }
-
-  function initGardenView() {
-    $$('#gardenGroupSeg [data-garden-group]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        var g = btn.getAttribute('data-garden-group');
-        if (g === gardenState.group) return;
-        gardenState.group = g;
-        gardenState.page = 0;
-        $$('#gardenGroupSeg [data-garden-group]').forEach(function (b) {
-          var on = b === btn;
-          b.classList.toggle('is-active', on);
-          b.setAttribute('aria-pressed', on ? 'true' : 'false');
-        });
-        loadGardenList();
-      });
-    });
-
-    var search = $('#gardenSearch');
-    if (search) {
-      search.addEventListener('input', function () {
-        gardenState.query = search.value || '';
-        renderGarden();
-      });
-    }
-
-    var size = $('#gardenPageSize');
-    if (size) {
-      size.addEventListener('change', function () {
-        gardenState.pageSize = parseInt(size.value, 10) || 100;
-        gardenState.page = 0;
-        loadGardenList();
-      });
-    }
-
-    $('#gardenPrev').addEventListener('click', function () {
-      if (gardenState.page > 0) { gardenState.page--; loadGardenList(); }
-    });
-    $('#gardenNext').addEventListener('click', function () {
-      if (gardenState.page < (gardenState.pages || 1) - 1) { gardenState.page++; loadGardenList(); }
-    });
-
-    // 表内输入：改完即写进内存并刷新脏标记，不立刻下发
-    var body = $('#gardenBody');
-    if (body) {
-      body.addEventListener('change', function (e) {
-        var tr = e.target.closest ? e.target.closest('tr[data-garden]') : null;
-        if (!tr) return;
-        var type = tr.getAttribute('data-garden');
-        var c = gardenCfgFor(type);
-        if (e.target.classList.contains('g-check')) {
-          c.s = e.target.checked;
-        } else if (e.target.classList.contains('g-amount')) {
-          c.a = Math.max(0, parseInt(e.target.value, 10) || 0);
-        } else if (e.target.classList.contains('g-cap')) {
-          c.c = Math.max(0, parseInt(e.target.value, 10) || 0);
-        } else if (e.target.classList.contains('g-order')) {
-          c.o = Math.max(0, parseInt(e.target.value, 10) || 0);
-        } else {
-          return;
-        }
-        renderGarden();
-      });
-    }
-
-    // 表头全选：作用于当前列表
-    var all = $('#gardenCheckAll');
-    if (all) {
-      all.addEventListener('change', function () {
-        var rows = gardenFiltered();
-        rows.forEach(function (r) { gardenCfgFor(r.type).s = all.checked; });
-        renderGarden();
-      });
-    }
-
-    var selAll = $('#gardenSelectAll');
-    if (selAll) {
-      selAll.addEventListener('click', function () {
-        gardenState.rows.forEach(function (r) { gardenCfgFor(r.type).s = true; });
-        renderGarden();
-      });
-    }
-    var selNone = $('#gardenSelectNone');
-    if (selNone) {
-      selNone.addEventListener('click', function () {
-        gardenState.rows.forEach(function (r) { gardenCfgFor(r.type).s = false; });
-        renderGarden();
-      });
-    }
-
-    var apply = $('#gardenApply');
-    if (apply) {
-      apply.addEventListener('click', function () {
-        var json = gardenSerialize();
-        gardenState.saved = JSON.parse(json);
-        send({ type: 'agent', command: 'setGardenConfig', value: json });
-        gardenUpdateDirty();
-        toast('已应用生命 / 文明配置');
-      });
-    }
-  }
-
-  /* ========================================================================
-     生命 / 文明逐项购买配置
-     ====================================================================== */
-
-  /**
    * 逐项配置状态。
    * - rows：当前分页拿到的条目（type / name / owned）
    * - cfg：type -> { a:数量, c:上限, s:是否选中, o:次序 }，与游戏侧 GardenItemCfg 对应
@@ -1086,6 +810,7 @@
     query: '',
     cfg: {},
     saved: {},
+    groupTypes: { life: {}, civ: {} },
     loading: false
   };
 
@@ -1160,6 +885,12 @@
     }
     gardenState.rows = rows;
 
+    // 记住本页属于哪个分组，按组统计「已选」时用
+    var group = m.length > 4 && m[4] ? m[4] : gardenState.group;
+    var seen = gardenState.groupTypes[group];
+    if (!seen) { seen = {}; gardenState.groupTypes[group] = seen; }
+    for (var s = 0; s < rows.length; s++) seen[rows[s].type] = 1;
+
     // 已保存配置里有的条目沿用，其余给默认值
     for (var j = 0; j < rows.length; j++) {
       var t = rows[j].type;
@@ -1187,9 +918,15 @@
     var cnt = $('#gardenCount');
 
     if (cnt) {
+      // 只统计当前分组已载入过的条目，避免把另一分组的选择算进来
       var selected = 0;
-      var keys = Object.keys(gardenState.cfg);
-      for (var i = 0; i < keys.length; i++) if (gardenState.cfg[keys[i]].s) selected++;
+      var seen = gardenState.groupTypes[gardenState.group] || {};
+      var keys = Object.keys(seen);
+      for (var i = 0; i < keys.length; i++) {
+        var cc = gardenState.cfg[keys[i]];
+        if (!cc) { cc = gardenState.saved[keys[i]]; }
+        if (cc && cc.s) selected++;
+      }
       cnt.textContent = '共 ' + gardenState.total + ' 项 · 已选 ' + selected + ' 项' +
                         (gardenState.query ? '（筛选中）' : '');
     }
@@ -1208,7 +945,7 @@
           '<td><span class="g-name" title="' + esc(r.type) + '">' + esc(r.name) + '</span>' +
               '<span class="g-type">' + esc(r.type) + '</span></td>' +
           '<td class="num">' + esc(formatNumber(r.owned)) + '</td>' +
-          '<td class="num"><input type="number" class="g-input g-amount" min="0" step="1" value="' + c.a + '" data-probe aria-label="数量"></td>' +
+          '<td class="num"><input type="number" class="g-input g-amount" min="-1" step="1" value="' + c.a + '" data-probe aria-label="数量"></td>' +
           '<td class="num"><input type="number" class="g-input g-cap" min="0" step="1" value="' + c.c + '" data-probe aria-label="上限"></td>' +
           '<td class="num"><input type="number" class="g-input g-order" min="0" step="1" value="' + c.o + '" data-probe aria-label="次序"></td>' +
         '</tr>';

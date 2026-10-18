@@ -47,7 +47,7 @@ namespace CtsAgent
         // ---- 配置 ----
         public bool UpgradeEnabled;
         public bool GardenEnabled;
-        /// <summary>默认购买数量：1 / 10 / 100 / 0(=max)。</summary>
+        /// <summary>全局购买数量：1 / 10 / 100，0 表示买最大。逐项配置里 0 表示跟随此值。</summary>
         public int GardenDefaultAmount = 0;
         /// <summary>自动购买间隔（秒）。</summary>
         public float GardenInterval = 1f;
@@ -223,7 +223,11 @@ namespace CtsAgent
                     string type = it.GetField("type", All)?.GetValue(item) as string;
                     GardenItemCfg cfg = GardenConfig[type];
 
-                    int want = cfg.Amount > 0 ? cfg.Amount : MaxBuyAmount(item);
+                    // 数量语义：-1=买最大，0=跟随全局 GardenDefaultAmount（全局为 0 时同样按最大），>0=固定数量
+                    int want;
+                    if (cfg.Amount > 0) want = cfg.Amount;
+                    else if (cfg.Amount == -1) want = MaxBuyAmount(item);
+                    else want = GardenDefaultAmount > 0 ? GardenDefaultAmount : MaxBuyAmount(item);
                     if (want <= 0) continue;
 
                     // 受上限约束
