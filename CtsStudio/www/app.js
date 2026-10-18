@@ -764,6 +764,36 @@
     return "";
   }
 
+  /** 大按钮上的文字：只放短状态；代理下发的详细状态交给旁边的 #fnState */
+  function fnToggleText(on) {
+    return on ? "运行中" : "已停止";
+  }
+
+  /**
+   * 把某个函数的总开关态同步到界面：
+   * 橙色大按钮（文字 / data-state / 禁用）、#fnState 文案、参数区置灰、侧栏一键启动按钮。
+   * connected 决定大按钮能否点；s 为最近一次 agentStatus；item 为 functions[] 里的那一项。
+   */
+  function syncFnToggle(id, on, connected, s, item) {
+    var cur = s || lastAgentStatus || {};
+    var btnText = fnToggleText(on);
+    var stateText = (item && item.state) ? item.state : fnStateText(id, cur, on);
+
+    var btn = $("#fnBigToggle-" + id);
+    if (btn) {
+      btn.disabled = !connected;
+      btn.setAttribute("data-state", on ? "running" : "stopped");
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+    var label = $("#fnBigToggleLabel-" + id);
+    if (label) label.textContent = btnText;
+    var st = $("#fnState-" + id);
+    if (st) st.textContent = stateText;
+
+    setFnBodyEnabled(id, on);
+    setQuickToggle(id, on, connected);
+  }
+
   /** 把 agentStatus 里与函数页相关的字段刷到界面 */
   function applyAutoStatus(s) {
     lastAgentStatus = s;
@@ -773,16 +803,13 @@
     var byId = {};
     list.forEach(function (f) { if (f && f.id) byId[f.id] = f; });
 
+    var connected = !!state.agent.connected;
     FN_IDS.forEach(function (id) {
       var item = byId[id] || null;
       var on = item ? !!item.on : fnOnFromStatus(id, s);
       fnOn[id] = on;
-      setSwitch("#fnToggle-" + id, on);
-      setFnBodyEnabled(id, on);
-      setQuickToggle(id, on, !!state.agent.connected);
-
-      var st = $("#fnState-" + id);
-      if (st) st.textContent = (item && item.state) ? item.state : fnStateText(id, s, on);
+      // 大按钮 + #fnState 文案 + 参数区置灰 + 侧栏一键启动，全由这一条路径同步
+      syncFnToggle(id, on, connected, s, item);
 
       var dt = $("#fnDetail-" + id);
       if (dt) {
@@ -882,16 +909,17 @@
   }
 
   function initAutoView() {
-    // 总开关：只发 setFunction，子参数的联动由代理侧按契约执行
+    // 总开关：橙色大按钮点一次 = 切换该函数，只发一条 setFunction，子参数的联动由代理侧按契约执行。
+    // 宿主 MainWindow 的 agent 通道只透传 command 与 value，id/on 会被丢掉，
+    // 所以把 id/on 编进 value（代理侧兼容 {"id":...,"on":...} 这种内联 JSON 写法）。
     FN_IDS.forEach(function (id) {
-      bindSwitch("#fnToggle-" + id, function (on) {
+      var btn = $("#fnBigToggle-" + id);
+      if (!btn) return;
+      btn.addEventListener("click", function () {
+        if (btn.disabled) return;
+        var on = !fnOn[id];
         fnOn[id] = on;
-        setFnBodyEnabled(id, on);
-        setQuickToggle(id, on, true);
-        var st = $("#fnState-" + id);
-        if (st) st.textContent = fnStateText(id, lastAgentStatus || {}, on);
-        // 宿主 MainWindow 的 agent 通道只透传 command 与 value，id/on 会被丢掉，
-        // 所以把 id/on 编进 value（代理侧兼容 {"id":...,"on":...} 这种内联 JSON 写法）。
+        syncFnToggle(id, on, true);
         send({ type: "agent", command: "setFunction", value: JSON.stringify({ id: id, on: on }) });
         if (id === "autoTap" && IS_PREVIEW) previewAgentToggle(on);
         toast((on ? "已开启：" : "已关闭：") + FN_NAME[id]);
@@ -958,11 +986,7 @@
         if (btn.disabled) return;          // 未连接游戏时不可用
         var on = !fnOn[id];
         fnOn[id] = on;
-        setSwitch("#fnToggle-" + id, on);
-        setFnBodyEnabled(id, on);
-        setQuickToggle(id, on, true);
-        var st = $("#fnState-" + id);
-        if (st) st.textContent = fnStateText(id, lastAgentStatus || {}, on);
+        syncFnToggle(id, on, true);
         send({ type: "agent", command: "setFunction", value: JSON.stringify({ id: id, on: on }) });
         if (id === "autoTap" && IS_PREVIEW) previewAgentToggle(on);
         toast((on ? "已开启：" : "已关闭：") + FN_NAME[id]);
@@ -1713,17 +1737,9 @@
       ? (a.running ? '代理运行中' : '代理已停止')
       : '等待宿主连接…';
 
-    // 主开关
-    var toggle = $('#agentToggle');
-    toggle.disabled = !connected;
-    toggle.setAttribute('data-state', a.running ? 'running' : 'stopped');
-    $('#agentToggleLabel').textContent = a.running ? '运行中' : '已停止';
-
-    // 左侧栏「自动点击」标签旁的一键启动按钮（其余 4 个由 applyAutoStatus 统一刷新）
-    setQuickToggle('autoTap', !!a.running, connected);
-    $('#agentSub').textContent = connected
-      ? (a.running ? '正在以 ' + a.rate + ' 次/秒 点击' : '点击启动自动点击代理')
-      : '未连接游戏，控件不可用';
+    // 主开关：与其余四个函数页共用同一颗橙色大按钮；
+    // 侧栏「自动点击」标签旁的一键启动按钮也由它刷新（其余 4 个由 applyAutoStatus 统一刷新）
+    syncFnToggle('autoTap', !!a.running, connected);
 
     // 速率控件
     var slider = $('#rateSlider');
@@ -1736,11 +1752,10 @@
       c.classList.toggle('is-active', Number(c.getAttribute('data-rate')) === Number(a.rate));
     });
 
-    // 选项与单次点击
+    // 选项
     var rl = $('#respectLimit');
     rl.disabled = !connected;
     rl.checked = a.respectLimit;
-    $('#singleTap').disabled = !connected;
 
     // 点击目标货币（多选）：选中态 = 在 tapTargets 里；非当前仿真的货币变灰但**仍可点选**
     var selected = parseTargets(a.tapTargets);
@@ -2010,14 +2025,6 @@
     });
 
     /* —— 自动点击 —— */
-    $('#agentToggle').addEventListener('click', function () {
-      var a = state.agent;
-      var cmd = a.running ? 'stop' : 'start';
-      log('INFO', '代理指令：' + cmd);
-      send({ type: 'agent', command: cmd });
-      if (IS_PREVIEW) previewAgentToggle(cmd === 'start');
-    });
-
     var rateSlider = $('#rateSlider');
     rateSlider.addEventListener('input', function (e) {
       // 拖动时只更新数字显示，松手才发指令，避免刷屏
@@ -2037,12 +2044,6 @@
       state.agent.respectLimit = e.target.checked;
       send({ type: 'agent', command: 'setRespectLimit', value: e.target.checked });
       log('INFO', '遵守游戏限流：' + (e.target.checked ? '开启' : '关闭'));
-    });
-
-    $('#singleTap').addEventListener('click', function () {
-      send({ type: 'agent', command: 'singleTap' });
-      log('INFO', '发送单次点击指令');
-      if (IS_PREVIEW) previewSingleTap();
     });
 
     // 点击目标货币（多选）：点一下切换该货币的选中状态。
@@ -2202,14 +2203,6 @@
     } else {
       log('INFO', '[预览] 代理已停止');
     }
-  }
-
-  function previewSingleTap() {
-    state.agent.tapCount++;
-    state.agent.verifiedTaps++;
-    state.agent.lastRate = state.agent.rate;
-    renderAgent();
-    log('INFO', '[预览] 单次点击已确认');
   }
 
   function enterPreviewMode() {
