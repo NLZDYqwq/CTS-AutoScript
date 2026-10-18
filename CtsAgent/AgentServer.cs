@@ -171,6 +171,7 @@ namespace CtsAgent
         public bool AutoUpgrade;
         public bool AutoGarden;
         public bool GardenAutoOrder;
+        public string GardenOrderMode = "manual";
         public long UpgradeBought;
         public long GardenBought;
         public string LastBuyAction = "";
@@ -234,6 +235,7 @@ namespace CtsAgent
             c.AutoUpgrade = AutoUpgrade;
             c.AutoGarden = AutoGarden;
             c.GardenAutoOrder = GardenAutoOrder;
+            c.GardenOrderMode = GardenOrderMode;
             c.UpgradeBought = UpgradeBought;
             c.GardenBought = GardenBought;
             c.LastBuyAction = LastBuyAction;
@@ -675,6 +677,7 @@ namespace CtsAgent
             sb.Append(",\"autoUpgrade\":").Append(s.AutoUpgrade ? "true" : "false");
             sb.Append(",\"autoGarden\":").Append(s.AutoGarden ? "true" : "false");
             sb.Append(",\"gardenAutoOrder\":").Append(s.GardenAutoOrder ? "true" : "false");
+            sb.Append(",\"gardenOrderMode\":").Append(MiniJson.Quote(s.GardenOrderMode ?? "manual"));
             sb.Append(",\"upgradeBought\":").Append(s.UpgradeBought.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"gardenBought\":").Append(s.GardenBought.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"lastBuyAction\":").Append(MiniJson.Quote(s.LastBuyAction ?? ""));

@@ -866,7 +866,7 @@
     if (ub) ub.textContent = formatInt(s.upgradeBought || 0) + " 项";
     var gb = $("#gardenBoughtText");
     if (gb) gb.textContent = formatInt(s.gardenBought || 0) + " 个";
-    setSwitch("#gardenAutoOrderToggle", !!s.gardenAutoOrder);
+    setGardenOrderUI(s.gardenOrderMode || (s.gardenAutoOrder ? "cost" : "manual"));
     var la = $("#lastAutoAction");
     if (la) la.textContent = s.lastAutoAction || "—";
     var laR = $("#lastAutoActionReward");
@@ -965,8 +965,12 @@
       });
     });
 
-    bindSwitch("#gardenAutoOrderToggle", function (on) {
-      send({ type: "agent", command: "setGardenAutoOrder", value: on ? "true" : "false" });
+    $$("#gardenOrderSeg [data-order]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var mode = btn.getAttribute("data-order");
+        setGardenOrderUI(mode);
+        send({ type: "agent", command: "setGardenOrderMode", value: mode });
+      });
     });
 
     var iv = $("#gardenInterval");
@@ -1030,6 +1034,16 @@
     var input = label.querySelector('input[type="checkbox"]');
     if (input) input.checked = !!on;
     label.setAttribute('aria-checked', on ? 'true' : 'false');
+  }
+
+  /** 生命/文明购买顺序：manual / cost / efficiency（值不是数字，不能复用 setSegment）。 */
+  function setGardenOrderUI(mode) {
+    var m = (mode === "cost" || mode === "efficiency") ? mode : "manual";
+    $$("#gardenOrderSeg [data-order]").forEach(function (b) {
+      var on = b.getAttribute("data-order") === m;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
   }
 
   function setSegmentAmount(amt) {

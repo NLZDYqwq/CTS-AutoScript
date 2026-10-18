@@ -622,11 +622,15 @@
 
               <div class="auto-row">
                 <div class="auto-label">
-                  <strong>按成本自动排序</strong>
-                  <span class="auto-state">开启后按成本从低到高买，忽略「次序」列</span>
+                  <strong>购买顺序</strong>
+                  <span class="auto-state">按次序 = 用下方「次序」列；按成本 = 便宜的先买；按效率 = 每秒产量增量 ÷ 花费 最高的先买</span>
                 </div>
                 <div class="auto-control">
-                  <span class="switch" id="gardenAutoOrderToggle"><input type="checkbox" id="gardenAutoOrderToggleInput" data-probe><span class="switch-track"></span></span>
+                  <div class="segmented" id="gardenOrderSeg" role="group" aria-label="购买顺序">
+                    <button class="segment is-active" data-order="manual" aria-pressed="true">按次序</button>
+                    <button class="segment" data-order="cost" aria-pressed="false">按成本</button>
+                    <button class="segment" data-order="efficiency" aria-pressed="false">按效率</button>
+                  </div>
                 </div>
               </div>
 

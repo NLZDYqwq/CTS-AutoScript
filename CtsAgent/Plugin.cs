@@ -143,6 +143,7 @@ namespace CtsAgent
         private ConfigEntry<int> _cfgGardenAmount;
         private ConfigEntry<float> _cfgGardenInterval;
         private ConfigEntry<bool> _cfgGardenAutoOrder;
+        private ConfigEntry<string> _cfgGardenOrderMode;
         private ConfigEntry<string> _cfgGardenJson;
         private ConfigEntry<float> _cfgUpgradeInterval;
 
@@ -211,7 +212,10 @@ namespace CtsAgent
             _cfgGardenInterval = Config.Bind("AutoBuy", "GardenIntervalSeconds", 1f,
                 "生命/文明的自动购买间隔（秒）。");
             _cfgGardenAutoOrder = Config.Bind("AutoBuy", "GardenAutoOrder", false,
-                "开启后按成本从低到高自动排序购买（忽略逐项配置里的「次序」，并把没配置过的条目也纳入购买）。");
+                "旧开关：true 等价于 GardenOrderMode = cost（保留兼容）。");
+            _cfgGardenOrderMode = Config.Bind("AutoBuy", "GardenOrderMode", "manual",
+                "生命/文明购买顺序：manual = 按逐项配置的「次序」；cost = 按成本从低到高；" +
+                "efficiency = 按性价比（每秒产量增量 ÷ 花费）从高到低。非 manual 时忽略「次序」，未配置的条目也参与购买。");
             _cfgGardenJson = Config.Bind("AutoBuy", "GardenConfigJson", "",
                 "逐项配置（JSON）：{\"type\":{\"a\":数量,\"c\":上限,\"s\":是否选中,\"o\":次序}}。" +
                 "由桌面程序写入，a=0 表示 max，c=0 表示无上限。");
@@ -721,10 +725,29 @@ namespace CtsAgent
                         bool on = cmd.Value != null &&
                             (cmd.Value == "1" || string.Equals(cmd.Value, "true", StringComparison.OrdinalIgnoreCase) ||
                              string.Equals(cmd.Value, "on", StringComparison.OrdinalIgnoreCase));
+                        _cfgGardenOrderMode.Value = on ? "cost" : "manual";
                         _cfgGardenAutoOrder.Value = on;
                         ApplyAutoBuyConfig();
                         _statusDirty = true;
-                        Log.LogInfo($"[CTS Agent] 桌面程序：生命/文明自动排序 = {on}");
+                        Log.LogInfo($"[CTS Agent] 桌面程序：生命/文明购买顺序 = {_autoBuy.OrderMode}");
+                    }
+                    break;
+
+                case "setGardenOrderMode":
+                    {
+                        string raw = (cmd.Value ?? "").Trim().ToLowerInvariant();
+                        string mode;
+                        if (raw == "cost") mode = "cost";
+                        else if (raw == "efficiency" || raw == "eff") mode = "efficiency";
+                        else if (raw == "manual" || raw == "order" || raw == "") mode = "manual";
+                        else if (raw == "1" || raw == "true" || raw == "on") mode = "cost";
+                        else if (raw == "0" || raw == "false" || raw == "off") mode = "manual";
+                        else { cmd.Error = "setGardenOrderMode 只接受 manual / cost / efficiency"; break; }
+                        _cfgGardenOrderMode.Value = mode;
+                        _cfgGardenAutoOrder.Value = mode != "manual";
+                        ApplyAutoBuyConfig();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：生命/文明购买顺序 = {mode}");
                     }
                     break;
 
@@ -1045,7 +1068,12 @@ namespace CtsAgent
             _autoBuy.GardenEnabled = _cfgBuyGarden != null && _cfgBuyGarden.Value;
             _autoBuy.GardenDefaultAmount = _cfgGardenAmount == null ? 0 : _cfgGardenAmount.Value;
             _autoBuy.GardenInterval = _cfgGardenInterval == null ? 1f : _cfgGardenInterval.Value;
-            _autoBuy.GardenAutoOrder = _cfgGardenAutoOrder != null && _cfgGardenAutoOrder.Value;
+            string orderMode = _cfgGardenOrderMode == null ? "manual" : (_cfgGardenOrderMode.Value ?? "manual").Trim().ToLowerInvariant();
+            if (orderMode != "cost" && orderMode != "efficiency") orderMode = "manual";
+            // 老配置迁移：只有旧开关为 true 且新模式没设置过时才按成本排序。
+            if (orderMode == "manual" && _cfgGardenAutoOrder != null && _cfgGardenAutoOrder.Value) orderMode = "cost";
+            _autoBuy.GardenOrderMode = orderMode;
+            _autoBuy.GardenAutoOrder = orderMode != "manual";
             _autoBuy.UpgradeInterval = _cfgUpgradeInterval == null ? 1f : _cfgUpgradeInterval.Value;
 
             _autoBuy.GardenConfig.Clear();
@@ -1468,6 +1496,7 @@ namespace CtsAgent
                 status.UpgradeBought = _autoBuy.UpgradeBought;
                 status.GardenBought = _autoBuy.GardenBought;
                 status.GardenAutoOrder = _autoBuy.GardenAutoOrder;
+                status.GardenOrderMode = _autoBuy.OrderMode;
                 status.LastBuyAction = _autoBuy.LastBuyAction ?? "";
             }
 

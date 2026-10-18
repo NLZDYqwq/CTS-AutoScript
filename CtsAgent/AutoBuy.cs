@@ -73,10 +73,12 @@ namespace CtsAgent
         /// </summary>
         public float UpgradeInterval = 1f;
         /// <summary>
-        /// 自动排序：忽略用户填的「次序」，按成本从低到高买（成本口径取游戏自己的
-        /// AutomationManager.GetAutomationSort，便宜且马上买得起的排在最前）。
-        /// 打开时未逐项配置过的条目也按「已选、跟随全局数量、无上限」参与购买。
+        /// 购买顺序：manual = 按用户填的「次序」；cost = 按成本从低到高；
+        /// efficiency = 按性价比（产量增量 ÷ 花费）从高到低。
+        /// 非 manual 时忽略逐项配置的「次序」，未配置过的条目也按「已选、跟随全局数量、无上限」参与购买。
         /// </summary>
+        public string GardenOrderMode = "manual";
+        /// <summary>旧开关：true 等价于 GardenOrderMode == "cost"，保留以兼容老配置与老前端。</summary>
         public bool GardenAutoOrder;
         /// <summary>逐项配置：type -> 配置。</summary>
         public readonly Dictionary<string, GardenItemCfg> GardenConfig =
@@ -111,6 +113,17 @@ namespace CtsAgent
         }
 
         public bool AnyEnabled { get { return UpgradeEnabled || GardenEnabled; } }
+
+        /// <summary>归一化后的购买顺序：GardenOrderMode 优先，老开关 true 时视为 "cost"。</summary>
+        public string OrderMode
+        {
+            get
+            {
+                string m = GardenOrderMode;
+                if (m == "cost" || m == "efficiency") return m;
+                return GardenAutoOrder ? "cost" : "manual";
+            }
+        }
 
         // ================= 配置对象 =================
 
@@ -395,7 +408,8 @@ namespace CtsAgent
                 var affordM = calcType.GetMethod("CanPlayerAffordItem", All);
                 if (buyM == null || affordM == null) return 0;
 
-                // 收集候选：手动模式按用户填的「次序」，自动排序模式按成本从低到高
+                // 收集候选：手动模式按用户填的「次序」，自动排序按成本或性价比
+                string orderMode = OrderMode;
                 var candidates = new List<KeyValuePair<double, object>>();
                 foreach (var item in EnumerateItems())
                 {
@@ -429,15 +443,17 @@ namespace CtsAgent
                     double owned = ReadOwned(item);
                     if (cfg.Cap > 0 && owned >= cfg.Cap) continue;
 
-                    candidates.Add(new KeyValuePair<double, object>(
-                        GardenAutoOrder ? GardenSortKey(item) : cfg.Order, item));
+                    double key = cfg.Order;
+                    if (orderMode == "cost") key = GardenSortKey(item);
+                    else if (orderMode == "efficiency") key = EfficiencySortKey(item);
+                    candidates.Add(new KeyValuePair<double, object>(key, item));
                 }
 
                 candidates.Sort((a, b) => a.Key.CompareTo(b.Key));
 
-                if (GardenAutoOrder && candidates.Count > 0)
+                if (orderMode != "manual" && candidates.Count > 0)
                 {
-                    // 自动排序要能被验证：把排在最前的几项连同成本键写出来（同内容只写一次）。
+                    // 自动排序要能被验证：把排在最前的几项连同排序键写出来（同内容只写一次）。
                     var sb = new StringBuilder();
                     for (int i = 0; i < candidates.Count && i < 6; i++)
                     {
@@ -445,7 +461,8 @@ namespace CtsAgent
                         sb.Append(ReadStringField(ci.GetType(), ci, "type"))
                           .Append('(').Append(candidates[i].Key.ToString("0.0", CultureInfo.InvariantCulture)).Append(") ");
                     }
-                    string line = "自动排序前 " + Math.Min(6, candidates.Count) + " 项：" + sb.ToString().TrimEnd();
+                    string line = (orderMode == "efficiency" ? "性价比排序" : "成本排序")
+                        + "前 " + Math.Min(6, candidates.Count) + " 项：" + sb.ToString().TrimEnd();
                     if (line != _gardenOrderDiag)
                     {
                         _gardenOrderDiag = line;
@@ -512,7 +529,7 @@ namespace CtsAgent
         {
             GardenItemCfg cfg;
             if (GardenConfig.TryGetValue(type, out cfg) && cfg != null) return cfg;
-            return GardenAutoOrder ? DefaultGardenCfg : null;
+            return OrderMode != "manual" ? DefaultGardenCfg : null;
         }
 
         private static MethodInfo _automationSort;
@@ -578,6 +595,58 @@ namespace CtsAgent
             return ReadNumber(bt, bd, "Exponent") * 100 + ReadNumber(bt, bd, "Mantissa");
         }
 
+        /// <summary>
+        /// 性价比排序键：花费 − 产量增量（换算到同一个「数量级」刻度），升序即性价比从高到低。
+        /// 产量增量 = 该条目当前每秒收入 ×（更高效倍数 − 1）：
+        ///  - 「更高效倍数」就是游戏面板上写的 x1.25（ItemInfo.multiplier）
+        ///  - 每秒收入取 ItemInfo._baseIncomeRate 里与价格同币种的那一侧
+        /// 收入与价格都是指数数值，用 exp*100+mant 取对数刻度；倍数增量用 100*log10(倍数−1) 并入同一刻度。
+        /// </summary>
+        private static double EfficiencySortKey(object item)
+        {
+            double cost = CostSortKey(item);
+            double gain = GainSortKey(item);
+            if (cost <= 0 || gain <= 0) return double.MaxValue;   // 读不到就排到最后，不干扰有数据的条目
+            return cost - gain;
+        }
+
+        private static double GainSortKey(object item)
+        {
+            var it = item.GetType();
+            double mult = ReadNumber(it, item, "multiplier");
+            if (mult <= 1.0000001) return 0;
+            double bonus = 100.0 * Math.Log10(mult - 1.0);
+            double income = IncomeSortKey(item);
+            // 收入读不到（未拥有 / 该条目本身不产出）时只按相对增益比较，相当于假设收入为 1。
+            return income > 0 ? income + bonus : bonus;
+        }
+
+        /// <summary>读 ItemInfo._baseIncomeRate 里与价格同币种的一侧（熵 = a / 想法 = b）。</summary>
+        private static double IncomeSortKey(object item)
+        {
+            try
+            {
+                object income = ReadMember(item.GetType(), item, "_baseIncomeRate");
+                if (income == null) return 0;
+                var ct = income.GetType();
+                return CrySortPart(ct, income, CostSide(item));
+            }
+            catch { return 0; }
+        }
+
+        /// <summary>价格用的是哪个币种：想法价格在 Cry.b，熵价格在 Cry.a。</summary>
+        private static string CostSide(object item)
+        {
+            try
+            {
+                object cry = ReadMember(item.GetType(), item, "cost");
+                if (cry == null) return "a";
+                var ct = cry.GetType();
+                return CrySortPart(ct, cry, "b") > 0 ? "b" : "a";
+            }
+            catch { return "a"; }
+        }
+
         private static object ReadMember(Type t, object owner, string name)
         {
             try
@@ -634,9 +703,65 @@ namespace CtsAgent
                   .Append(ReadItemView(item)).Append(" | ")
                   .Append(tags).Append(" | ")
                   .Append(ReadOwned(item).ToString("0")).Append(" | ")
-                  .Append(IsUnlocked(item) ? "unlocked" : "locked").Append('\n');
+                  .Append(IsUnlocked(item) ? "unlocked" : "locked").Append(" | ")
+                  .Append(ReadCostText(item)).Append(" | ")
+                  .Append(ReadEffectsText(item)).Append(" | x")
+                  .Append(ReadNumber(t, item, "multiplier").ToString("0.####", CultureInfo.InvariantCulture)).Append('\n');
             }
             return sb.ToString();
+        }
+
+        /// <summary>诊断用：Cry 成员的文本（熵 / 想法 两个币种的数量级），只用于人工核对。</summary>
+        private static string ReadCostText(object item)
+        {
+            try
+            {
+                object cry = ReadMember(item.GetType(), item, "_baseIncomeRate");
+                if (cry != null)
+                {
+                    var bt = cry.GetType();
+                    double ia = CrySortPart(bt, cry, "a");
+                    double ib = CrySortPart(bt, cry, "b");
+                    if (ia > 0 || ib > 0)
+                        return "收入 " + ia.ToString("0.0", CultureInfo.InvariantCulture) + "/" + ib.ToString("0.0", CultureInfo.InvariantCulture);
+                }
+            }
+            catch { }
+            try
+            {
+                object cry = ReadMember(item.GetType(), item, "cost");
+                if (cry == null) return "";
+                var ct = cry.GetType();
+                double a = CrySortPart(ct, cry, "a");
+                double b = CrySortPart(ct, cry, "b");
+                var sb = new StringBuilder();
+                if (a > 0) sb.Append("熵 ").Append(a.ToString("0.0", CultureInfo.InvariantCulture));
+                if (b > 0) sb.Append(sb.Length > 0 ? " " : "").Append("想法 ").Append(b.ToString("0.0", CultureInfo.InvariantCulture));
+                return sb.ToString();
+            }
+            catch { return ""; }
+        }
+
+        /// <summary>诊断用：effects 数组的 type:production 串（游戏面板「熵 生产 x1.25 更高效」即此处）。</summary>
+        private static string ReadEffectsText(object item)
+        {
+            try
+            {
+                var arr = ReadMember(item.GetType(), item, "effects") as Array;
+                if (arr == null || arr.Length == 0) return "";
+                var parts = new List<string>();
+                foreach (var eff in arr)
+                {
+                    if (eff == null) continue;
+                    var et = eff.GetType();
+                    string type = ReadEnumName(et, eff, "type");
+                    string id = ReadStringField(et, eff, "id");
+                    double prod = ReadNumber(et, eff, "production");
+                    parts.Add(type + (id.Length > 0 ? "/" + id : "") + ":" + prod.ToString("0.###", CultureInfo.InvariantCulture));
+                }
+                return string.Join(",", parts.ToArray());
+            }
+            catch { return ""; }
         }
 
         private static IEnumerable<object> EnumerateItems()
