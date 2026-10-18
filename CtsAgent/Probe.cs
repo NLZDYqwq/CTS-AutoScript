@@ -537,7 +537,16 @@ namespace CtsAgent
                         double owned = ReadOwnedValue(item);
                         if (owned <= 0) continue;
 
-                        string name = it.GetField("DisplayName", All)?.GetValue(item)?.ToString();
+                        // 显示名必须读 ItemInfo.DisplayName 属性：它内部走 LocalizationManager.GetTranslation，
+                        // 返回游戏当前语言的名字；title 字段只是英文原文（Fish / Flatworm），只能兜底。
+                        string name = null;
+                        try
+                        {
+                            var nameProp = it.GetProperty("DisplayName", All);
+                            if (nameProp != null) name = nameProp.GetValue(item, null) as string;
+                        }
+                        catch { }
+                        if (string.IsNullOrEmpty(name)) name = it.GetField("DisplayName", All)?.GetValue(item)?.ToString();
                         if (string.IsNullOrEmpty(name)) name = it.GetField("title", All)?.GetValue(item)?.ToString() ?? "";
                         if (string.IsNullOrEmpty(name)) name = type;
 
