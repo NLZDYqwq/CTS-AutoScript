@@ -30,6 +30,16 @@ namespace CtsAgent
         public string Value;
 
         /// <summary>
+        /// 命令自带的 id 字段（setFunction / runFunction 用）。无则 null。
+        /// 老的前端通道（MainWindow.SendAgent）只透传 cmd + value，
+        /// 所以这两个命令同时支持「把 id 编进 value」的写法（见 Plugin 的 SplitFunctionArg）。
+        /// </summary>
+        public string Id;
+
+        /// <summary>命令自带的 on 字段（setFunction 用）；null = 没带，视为切换。</summary>
+        public bool? On;
+
+        /// <summary>
         /// 数据型命令（如 gardenList）的执行结果。
         /// 放在这里而不是 Value，是因为 Value 是「入参」，两者语义不同，
         /// 且 BuildResponse 不会回传 Value。
@@ -164,6 +174,27 @@ namespace CtsAgent
         public long GardenBought;
         public string LastBuyAction = "";
 
+        // ---- 函数注册表（顺序固定，前端按 id 索引）----
+        /// <summary>
+        /// 函数注册表：固定 5 项，顺序 autoTap / autoReward / autoNanobot / autoBuyUpgrade / autoBuyGarden。
+        /// State / Detail 是给人读的中文短句，前端不必再做拼接。
+        /// </summary>
+        public List<AgentFunction> Functions = new List<AgentFunction>();
+        /// <summary>机器人充值策略：wait / pass / darwin / auto。</summary>
+        public string NanobotRecharge = "auto";
+        /// <summary>升级扫描间隔（秒）。</summary>
+        public double UpgradeInterval = 1.0;
+
+        /// <summary>函数注册表的一项。</summary>
+        internal sealed class AgentFunction
+        {
+            public string Id = "";
+            public string Name = "";
+            public bool On;
+            public string State = "";
+            public string Detail = "";
+        }
+
         public AgentStatus Clone()
         {
             // 逐字段复制而不是 MemberwiseClone：成员全是值类型 / 不可变 string，浅拷贝即可，
@@ -204,6 +235,21 @@ namespace CtsAgent
             c.UpgradeBought = UpgradeBought;
             c.GardenBought = GardenBought;
             c.LastBuyAction = LastBuyAction;
+            c.NanobotRecharge = NanobotRecharge;
+            c.UpgradeInterval = UpgradeInterval;
+            // 列表是引用类型，必须逐项复制，否则后台线程会和主线程共享同一个 List
+            var src = Functions;
+            var list = new List<AgentFunction>(src == null ? 0 : src.Count);
+            if (src != null)
+            {
+                for (int i = 0; i < src.Count; i++)
+                {
+                    var f = src[i];
+                    if (f == null) continue;
+                    list.Add(new AgentFunction { Id = f.Id, Name = f.Name, On = f.On, State = f.State, Detail = f.Detail });
+                }
+            }
+            c.Functions = list;
             return c;
         }
     }
@@ -509,7 +555,13 @@ namespace CtsAgent
             string cmd;
             string value;
             string parseError;
-            if (!MiniJson.TryGetStringField(line, "cmd", out cmd, out parseError) || string.IsNullOrEmpty(cmd))
+            bool hasCmd = MiniJson.TryGetStringField(line, "cmd", out cmd, out parseError) && !string.IsNullOrEmpty(cmd);
+            if (!hasCmd)
+            {
+                // 兼容契约里的 "command" 字段名（前端/脚本直接拼报文时用这个）
+                hasCmd = MiniJson.TryGetStringField(line, "command", out cmd, out parseError) && !string.IsNullOrEmpty(cmd);
+            }
+            if (!hasCmd)
             {
                 var msg = parseError != null ? parseError : "缺少 cmd 字段";
                 _log.LogWarning($"[CTS Agent] 收到无法解析的请求: {msg} | 原文: {Truncate(line)}");
@@ -519,9 +571,17 @@ namespace CtsAgent
             // value 字段可选；解析失败不致命，留给具体命令判定（会回一个明确的错误）
             MiniJson.TryGetStringField(line, "value", out value, out parseError);
 
+            // id / on 也是可选的：只有 setFunction / runFunction 会用
+            string id;
+            MiniJson.TryGetStringField(line, "id", out id, out parseError);
+            bool onValue, hasOn;
+            MiniJson.TryGetBoolField(line, "on", out onValue, out hasOn, out parseError);
+
             var command = new AgentCommand();
             command.Cmd = cmd;
             command.Value = value;
+            command.Id = string.IsNullOrEmpty(id) ? null : id;
+            command.On = hasOn ? (bool?)onValue : null;
 
             _commands.Enqueue(command);
 
@@ -615,6 +675,9 @@ namespace CtsAgent
             sb.Append(",\"upgradeBought\":").Append(s.UpgradeBought.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"gardenBought\":").Append(s.GardenBought.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"lastBuyAction\":").Append(MiniJson.Quote(s.LastBuyAction ?? ""));
+            sb.Append(",\"nanobotRecharge\":").Append(MiniJson.Quote(s.NanobotRecharge ?? "auto"));
+            sb.Append(",\"upgradeInterval\":").Append(NumD(s.UpgradeInterval));
+            AppendFunctions(sb, s.Functions);
             if (!ok)
             {
                 // 只在失败时附加 error 字段，成功响应保持与协议文档完全一致的字段集
@@ -622,6 +685,28 @@ namespace CtsAgent
             }
             sb.Append('}');
             return sb.ToString();
+        }
+
+        /// <summary>函数注册表序列化：固定输出一个数组（哪怕是空列表），前端不必判空。</summary>
+        private static void AppendFunctions(StringBuilder sb, List<AgentStatus.AgentFunction> functions)
+        {
+            sb.Append(",\"functions\":[");
+            int n = functions == null ? 0 : functions.Count;
+            int written = 0;
+            for (int i = 0; i < n; i++)
+            {
+                var f = functions[i];
+                if (f == null) continue;
+                if (written > 0) sb.Append(',');
+                written++;
+                sb.Append("{\"id\":").Append(MiniJson.Quote(f.Id ?? ""));
+                sb.Append(",\"name\":").Append(MiniJson.Quote(f.Name ?? ""));
+                sb.Append(",\"on\":").Append(f.On ? "true" : "false");
+                sb.Append(",\"state\":").Append(MiniJson.Quote(f.State ?? ""));
+                sb.Append(",\"detail\":").Append(MiniJson.Quote(f.Detail ?? ""));
+                sb.Append('}');
+            }
+            sb.Append(']');
         }
 
         /// <summary>double 按不变文化输出；NaN/Infinity 输出为 0，避免产生非法 JSON。</summary>
@@ -749,6 +834,38 @@ namespace CtsAgent
                 error = "字段 " + key + " 之后语法错误";
                 return false;
             }
+        }
+
+        /// <summary>
+        /// 读取布尔字段。hasValue=false 表示「字段不存在或不是布尔」——
+        /// 调用方据此区分「没带 on」与「on:false」。
+        /// </summary>
+        public static bool TryGetBoolField(string json, string field, out bool value, out bool hasValue, out string error)
+        {
+            value = false;
+            hasValue = false;
+            string raw;
+            if (!TryGetStringField(json, field, out raw, out error))
+            {
+                return false;
+            }
+            if (string.IsNullOrEmpty(raw))
+            {
+                return false;
+            }
+            if (string.Equals(raw, "true", StringComparison.OrdinalIgnoreCase) || raw == "1")
+            {
+                value = true;
+                hasValue = true;
+                return true;
+            }
+            if (string.Equals(raw, "false", StringComparison.OrdinalIgnoreCase) || raw == "0")
+            {
+                value = false;
+                hasValue = true;
+                return true;
+            }
+            return false;
         }
 
         private static int SkipWhitespace(string s, int i)

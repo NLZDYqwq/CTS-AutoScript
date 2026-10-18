@@ -1513,6 +1513,41 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .5; }
   .auto-control .segmented { flex-wrap: wrap; }
   .segment { padding: 6px 12px; font-size: 12px; }
 }
+/* ---------------------------------------------------- 函数页（五张函数卡） */
+
+/* 每张卡的第一行是「状态 + 总开关」，与下方参数行共用同一右边缘 */
+.fn-card .fn-master { min-height: 46px; }
+
+/* 总开关行里的控制列撑满行高，开关才能与行中心严格对齐（不依赖 min-height 36px） */
+.fn-master .auto-control { align-self: stretch; min-height: 0; }
+/* 总开关行自己不加底边：1px 底边会把行盒中心整体拉低 0.5px，开关就永远差半个像素；
+   分隔线改由 .fn-body 的上边框给出，观感不变 */
+.fn-master { border-bottom: none; }
+.fn-body { border-top: 1px solid var(--border); }
+
+/* 卡内说明文字紧贴总开关行下方，不额外撑高 */
+.fn-hint { margin: 8px 0 0; }
+
+/* 总开关关闭：子参数整块置灰降饱和，disabled 由 JS 同步到每个控件 */
+.fn-body.is-disabled { opacity: .45; filter: saturate(.6); }
+.fn-body.is-disabled input:disabled,
+.fn-body.is-disabled button:disabled { cursor: not-allowed; }
+.fn-body.is-disabled .segment:hover { color: var(--text-2); }
+
+/* 函数卡的右侧数值与「最近决策」代码块 */
+.fn-value { font-size: 13px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.fn-code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-2);
+  background: var(--surface-2);
+  padding: 4px 8px;
+  border-radius: var(--r-sm);
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* ------------------------------------- 生命 / 文明逐项购买配置 */
 

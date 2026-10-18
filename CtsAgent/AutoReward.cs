@@ -38,6 +38,21 @@ namespace CtsAgent
     ///    所以决策与执行分离，并支持 DryRun（只决策不执行）。
     /// 3) 全部在主线程（Update 内）调用。
     /// </summary>
+    /// <summary>
+    /// 机器人充值策略（契约里的 setNanobotRecharge）。
+    ///   wait   = 只等游戏自己的免费冷却，绝不花资源；
+    ///   pass   = 冷却中用通行证(noAds)立刻续满；
+    ///   darwin = 冷却中花达尔文续满（受 DarwinFloor 护栏）；
+    ///   auto   = 免费冷却快好了就干等（阈值 NanobotAutoWaitSeconds），否则通行证 → 达尔文。
+    /// </summary>
+    internal enum NanobotRechargeMode
+    {
+        Wait = 0,
+        Pass = 1,
+        Darwin = 2,
+        Auto = 3,
+    }
+
     internal sealed class AutoReward
     {
         private const BindingFlags All =
@@ -86,6 +101,23 @@ namespace CtsAgent
         public bool HasPass;
         public double Darwinium;
 
+        // ---- 机器人（契约 3/4）----
+        /// <summary>
+        /// 机器人总开关（autoNanobot.on 写这里）。
+        /// 与老的 NanobotMode 并存：任一开启即视为「机器人启用」，老命令的手感不变。
+        /// </summary>
+        public bool NanobotEnabled;
+        /// <summary>机器人充值策略（setNanobotRecharge）。</summary>
+        public NanobotRechargeMode NanobotRecharge = NanobotRechargeMode.Auto;
+        /// <summary>auto 策略的等待阈值（秒）：免费冷却剩余时间小于它就直接等，不花资源。</summary>
+        public int NanobotAutoWaitSeconds = 300;
+        /// <summary>机器人当前游戏状态文本：READY / ACTIVE / COOLDOWN（取不到时为空串）。</summary>
+        public string NanobotState = "";
+        /// <summary>机器人冷却剩余秒数（state=COOLDOWN 时有意义）。</summary>
+        public double NanobotCooldownSeconds;
+        /// <summary>「Trigger 在本次仿真里无效」只提示一次，避免每 30 秒刷一条日志。</summary>
+        private bool _nanobotTriggerNoopLogged;
+
         private float _timer;
         private float _boostCooldown;
 
@@ -100,9 +132,15 @@ namespace CtsAgent
             _log = log;
         }
 
+        /// <summary>机器人功能是否启用（新总开关或老 NanobotMode 任一开启）。</summary>
+        public bool NanobotActive
+        {
+            get { return NanobotEnabled || NanobotMode != AutoMode.Off; }
+        }
+
         public bool AnyEnabled
         {
-            get { return BoostMode != AutoMode.Off || NanobotMode != AutoMode.Off || OfflineMode != AutoMode.Off; }
+            get { return BoostMode != AutoMode.Off || NanobotActive || OfflineMode != AutoMode.Off; }
         }
 
         /// <summary>
@@ -142,13 +180,61 @@ namespace CtsAgent
             {
                 StepBoost();
             }
-            if (NanobotMode != AutoMode.Off && _nanoCooldown <= 0f)
+            if (NanobotActive && _nanoCooldown <= 0f)
             {
                 StepNanobot();
             }
             if (OfflineMode != AutoMode.Off && _offlineCooldown <= 0f)
             {
                 StepOffline();
+            }
+        }
+
+        // ================= 立即执行一次（runFunction 命令） =================
+
+        /// <summary>
+        /// 立即跑一次加速函数。先刷新状态再执行，语义与 Tick 里的自动执行完全一致
+        /// （包括 DryRun 短路、去抖 _boostZeroPending、加速面板关闭）。
+        /// 反射失败已在 StepBoost 内部 catch，这里再兜一层，绝不让异常穿出 Tick/Cmd。
+        /// </summary>
+        public void RunBoostOnce()
+        {
+            try
+            {
+                RefreshState();
+                StepBoost();
+            }
+            catch (Exception e)
+            {
+                _log?.LogWarning("[CTS Agent] 立即执行加速异常: " + e.Message);
+            }
+        }
+
+        /// <summary>立即跑一次机器人函数（READY 且有余量则启动，否则按充值策略处理冷却）。</summary>
+        public void RunNanobotOnce()
+        {
+            try
+            {
+                RefreshState();
+                StepNanobot();
+            }
+            catch (Exception e)
+            {
+                _log?.LogWarning("[CTS Agent] 立即执行机器人异常: " + e.Message);
+            }
+        }
+
+        /// <summary>立即跑一次离线奖励领取。</summary>
+        public void RunOfflineOnce()
+        {
+            try
+            {
+                RefreshState();
+                StepOffline();
+            }
+            catch (Exception e)
+            {
+                _log?.LogWarning("[CTS Agent] 立即执行离线奖励异常: " + e.Message);
             }
         }
 
@@ -187,6 +273,7 @@ namespace CtsAgent
                     object nr = null;
                     try { nr = need?.Invoke(btm, null); } catch { }
                     NanobotNeedsRecharge = nr is bool && (bool)nr;
+                    RefreshNanobotRuntime(t, btm);
                 }
 
                 HasPass = DebugForcePass.HasValue ? DebugForcePass.Value : ReadNoAdsActive();
@@ -455,17 +542,34 @@ namespace CtsAgent
             {
                 var btm = GetSingleton("BoostTimerManager");
                 if (btm == null) { _nanoCooldown = FailBackoff; return; }
+                var t = btm.GetType();
+
+                // 每 tick 直接读一次游戏状态，避免「1 秒一次的状态刷新」与动作决策错位
+                RefreshNanobotRuntime(t, btm);
+
+                // ① 就绪 + 还有次数：把机器人用起来。
+                //    游戏自身的入口是 BoostTimerManager.Trigger()：READY 分支只把 state 切成 ACTIVE，
+                //    不扣 remainingCharges、不花任何资源（recon/BoostTimerManager.cs:342-418 的 :384-415）。
+                if (NanobotState == "READY" && NanobotCharges > 0)
+                {
+                    _nanoCooldown = UseNanobotReady(btm, t) ? MinActionInterval : FailBackoff;
+                    return;
+                }
 
                 if (!NanobotNeedsRecharge)
                 {
-                    // 不在冷却中（state != COOLDOWN）就不需要补充，这是正常等待，不写 LastAction
+                    // 不在冷却中（state != COOLDOWN / 机器人正在跑）就不需要补充，这是正常等待，不写 LastAction
                     _nanoCooldown = IdleCheckInterval;
                     return;
                 }
 
-                // 机器人没有独立的「免费领取」按钮：免费体现在 remainingCharges 里，
-                // 因此「先用免费」= 有剩余次数时直接用通行证/达尔文路径都不会消耗额外资源。
-                var act = Decide(NanobotMode, false, HasPass, Darwinium, false);
+                // ② 冷却中：按策略充值。
+                //    机器人没有独立的「免费领取」按钮：免费体现在 remainingCharges 里，
+                //    因此「先用免费」= 有剩余次数时直接用通行证/达尔文路径都不会消耗额外资源。
+                //    新总开关打开时用新策略，否则完全走老 NanobotMode 的决策（老命令手感不变）。
+                var act = NanobotEnabled
+                    ? DecideNanobotRecharge()
+                    : Decide(NanobotMode, false, HasPass, Darwinium, false);
                 if (act == AutoAction.None) { _nanoCooldown = IdleCheckInterval; return; }
 
                 ExecuteNanobot(btm, act);
@@ -476,6 +580,89 @@ namespace CtsAgent
                 _log?.LogWarning("[CTS Agent] 自动机器人异常: " + e.Message);
                 _nanoCooldown = FailBackoff;
             }
+        }
+
+        /// <summary>
+        /// 用掉「已就绪」的机器人：调游戏自身的 BoostTimerManager.Trigger()。
+        /// recon 证据：BoostTimerManager.cs:342-418，READY 分支（:384-415）只切状态，不扣次数；
+        /// 冷却中的充值路径（OnPressedNoAds/OnPressedPremium → RewardSucess :730-740）才扣 remainingCharges。
+        /// 主仿真里游戏会直接 return（:350-353），此时不重试，避免每 30 秒白刷一次反射。
+        /// </summary>
+        private bool UseNanobotReady(object btm, Type t)
+        {
+            if (DryRun)
+            {
+                SetAction(AutoAction.ClaimFree, "机器人：已就绪，干跑（未启动）");
+                return true;
+            }
+
+            var before = NanobotState;
+            Invoke(t, btm, "Trigger");
+            NanobotState = ReadNanobotState(t, btm);
+
+            if (NanobotState == before)
+            {
+                if (!_nanobotTriggerNoopLogged)
+                {
+                    _nanobotTriggerNoopLogged = true;
+                    _log?.LogInfo("[CTS Agent] 机器人 Trigger 未改变状态（当前仿真可能不允许启动机器人），之后只做冷却充值");
+                }
+                SetAction(AutoAction.ClaimFree, "机器人：就绪但未启动（当前仿真不允许）");
+                return false;
+            }
+
+            SetAction(AutoAction.ClaimFree, "机器人：已启动");
+            return true;
+        }
+
+        /// <summary>按 NanobotRecharge 策略决定冷却中要做什么（None = 只等游戏自己的免费冷却）。</summary>
+        private AutoAction DecideNanobotRecharge()
+        {
+            switch (NanobotRecharge)
+            {
+                case NanobotRechargeMode.Wait:
+                    return AutoAction.None;
+
+                case NanobotRechargeMode.Pass:
+                    return HasPass ? AutoAction.UsePass : AutoAction.None;
+
+                case NanobotRechargeMode.Darwin:
+                    return DarwinAllowed() ? AutoAction.UseDarwin : AutoAction.None;
+
+                default:
+                    // auto：免费冷却优先——马上就要免费续满就干等，否则通行证优先、其次达尔文
+                    if (NanobotCooldownSeconds > 0 && NanobotCooldownSeconds <= NanobotAutoWaitSeconds)
+                    {
+                        return AutoAction.None;
+                    }
+                    if (HasPass) return AutoAction.UsePass;
+                    if (DarwinAllowed()) return AutoAction.UseDarwin;
+                    return AutoAction.None;
+            }
+        }
+
+        /// <summary>读 BoostTimerManager.state（枚举 ACTIVE / COOLDOWN / READY）与静态 timer（冷却剩余秒）。</summary>
+        private void RefreshNanobotRuntime(Type t, object btm)
+        {
+            NanobotState = ReadNanobotState(t, btm);
+            try
+            {
+                object v = t.GetField("timer", All)?.GetValue(null);
+                double sec = v == null ? 0 : Convert.ToDouble(v);
+                if (double.IsNaN(sec) || double.IsInfinity(sec) || sec < 0) sec = 0;
+                NanobotCooldownSeconds = sec;
+            }
+            catch { NanobotCooldownSeconds = 0; }
+        }
+
+        private static string ReadNanobotState(Type t, object btm)
+        {
+            try
+            {
+                object v = t.GetField("state", All)?.GetValue(btm);
+                return v == null ? "" : v.ToString();
+            }
+            catch { return ""; }
         }
 
         // ================= 离线奖励 =================

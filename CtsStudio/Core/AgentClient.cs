@@ -400,6 +400,12 @@ namespace CtsStudio.Core
             obj["type"] = "agentStatus";
             obj["connected"] = hostConnected;
 
+            // 函数注册表的默认值放在解析之前：即便响应行解析失败，前端也一定能拿到这三个键，
+            // 不必为「字段时有时无」写判空分支。
+            obj["functions"] = new JsonArray();
+            obj["nanobotRecharge"] = "auto";
+            obj["upgradeInterval"] = 1.0;
+
             JsonObject src = null;
             if (!string.IsNullOrWhiteSpace(responseLine))
             {
@@ -455,6 +461,11 @@ namespace CtsStudio.Core
                 Copy(src, obj, "gardenBought");
                 Copy(src, obj, "lastBuyAction");
 
+                // 函数注册表 + 新增标量：按插件回传原样覆盖（旧插件不回传时保留上面的默认值）
+                Copy(src, obj, "functions");
+                Copy(src, obj, "nanobotRecharge");
+                Copy(src, obj, "upgradeInterval");
+
                 // 数据型命令（gardenList 等）的结果：原样转交前端
                 if (src["payload"] != null)
                 {
@@ -505,7 +516,12 @@ namespace CtsStudio.Core
                 ["autoGarden"] = false,
                 ["upgradeBought"] = 0,
                 ["gardenBought"] = 0,
-                ["lastBuyAction"] = ""
+                ["lastBuyAction"] = "",
+
+                // 函数注册表（未连接时给空数组，前端按「未知」渲染）+ 新增标量默认值
+                ["functions"] = new JsonArray(),
+                ["nanobotRecharge"] = "auto",
+                ["upgradeInterval"] = 1.0
             };
             if (!string.IsNullOrEmpty(reason))
             {

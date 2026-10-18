@@ -125,6 +125,16 @@ namespace CtsAgent
         private ConfigEntry<bool> _cfgAutoDryRun;
         private ConfigEntry<int> _cfgDarwinFloor;
         private ConfigEntry<bool> _cfgBoostFillUp;
+        private ConfigEntry<bool> _cfgNanobotEnabled;
+        private ConfigEntry<string> _cfgNanobotRecharge;
+
+        /// <summary>
+        /// autoReward 关闭前记住的「三模式」（只在内存，不落盘）：
+        /// 契约要求 autoReward.on=false 时把 AutoBoost/AutoOffline 关掉并记住原模式，
+        /// 再次 on 时恢复，而不是永远回落到达尔文。
+        /// </summary>
+        private string _lastBoostModeText = "3";
+        private string _lastOfflineModeText = "3";
 
         /// <summary>自动购买（进化/技术 + 生命/文明）。</summary>
         private AutoBuy _autoBuy;
@@ -133,6 +143,7 @@ namespace CtsAgent
         private ConfigEntry<int> _cfgGardenAmount;
         private ConfigEntry<float> _cfgGardenInterval;
         private ConfigEntry<string> _cfgGardenJson;
+        private ConfigEntry<float> _cfgUpgradeInterval;
 
         // ================= 生命周期 =================
 
@@ -180,6 +191,13 @@ namespace CtsAgent
             _cfgBoostFillUp = Config.Bind("AutoReward", "BoostFillUp", false,
                 "加速续满：开启后不等加速过期，连续购买直到加速计时器到达上限（每次 +240 分钟），" +
                 "并在每次购买后自动关闭游戏弹出的加速面板。按当前模式的花费路径扣资源。");
+            _cfgNanobotEnabled = Config.Bind("AutoReward", "NanobotEnabled", false,
+                "机器人总开关：开启后只要机器人状态是 READY 且还有剩余次数，就调用游戏自己的 " +
+                "BoostTimerManager.Trigger() 把机器人用起来（READY 启动既不消耗次数也不消耗资源，" +
+                "次数只在冷却期用通行证 / 达尔文充值时才 -=1）。");
+            _cfgNanobotRecharge = Config.Bind("AutoReward", "NanobotRecharge", "auto",
+                "机器人冷却期的充值策略：wait 只等免费冷却 / pass 用通行证 / darwin 用达尔文（受护栏）/ " +
+                "auto 免费冷却优先，其次通行证，最后达尔文。");
 
             // ---- 自动购买配置 ----
             _cfgBuyUpgrade = Config.Bind("AutoBuy", "UpgradeEnabled", false,
@@ -194,6 +212,8 @@ namespace CtsAgent
             _cfgGardenJson = Config.Bind("AutoBuy", "GardenConfigJson", "",
                 "逐项配置（JSON）：{\"type\":{\"a\":数量,\"c\":上限,\"s\":是否选中,\"o\":次序}}。" +
                 "由桌面程序写入，a=0 表示 max，c=0 表示无上限。");
+            _cfgUpgradeInterval = Config.Bind("AutoBuy", "UpgradeIntervalSeconds", 1.0f,
+                "进化 / 技术的扫描间隔（秒）。升级侧没有数量语义：每轮每项只买 1 级。");
 
             // ---- 运行时真值初始化 ----
             _running = _cfgEnabled.Value;
@@ -580,6 +600,65 @@ namespace CtsAgent
                     }
                     break;
 
+                case "setFunction":
+                    {
+                        string id = ResolveFunctionId(cmd);
+                        if (id == null)
+                        {
+                            cmd.Error = "setFunction 缺少函数 id（可用 id/on 字段，或 value=\"<id>\"）";
+                            break;
+                        }
+                        bool? on = ResolveFunctionOn(cmd);
+                        if (on == null)
+                        {
+                            cmd.Error = "setFunction 缺少布尔字段 on";
+                            break;
+                        }
+                        string err = ApplyFunctionSwitch(id, on.Value);
+                        if (err != null)
+                        {
+                            cmd.Error = err;
+                            break;
+                        }
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：函数 {id} = {on.Value}");
+                    }
+                    break;
+
+                case "runFunction":
+                    {
+                        string id = ResolveFunctionId(cmd);
+                        if (id == null)
+                        {
+                            cmd.Error = "runFunction 缺少函数 id（可用 id 字段，或 value=\"<id>\"）";
+                            break;
+                        }
+                        string err = RunFunctionOnce(id);
+                        if (err != null)
+                        {
+                            cmd.Error = err;
+                            break;
+                        }
+                        _statusDirty = true;
+                    }
+                    break;
+
+                case "setNanobotRecharge":
+                    {
+                        if (cmd.Value == null) { cmd.Error = "setNanobotRecharge 缺少字段 value"; break; }
+                        string raw = cmd.Value.Trim().ToLowerInvariant();
+                        if (raw != "wait" && raw != "pass" && raw != "darwin" && raw != "auto")
+                        {
+                            cmd.Error = "setNanobotRecharge 的取值非法: " + cmd.Value + "（可用 wait/pass/darwin/auto）";
+                            break;
+                        }
+                        _cfgNanobotRecharge.Value = raw;
+                        ApplyAutoRewardConfig();
+                        _statusDirty = true;
+                        Log.LogInfo("[CTS Agent] 桌面程序：机器人充值策略 = " + raw);
+                    }
+                    break;
+
                 case "setAutoUpgrade":
                     {
                         bool v;
@@ -621,6 +700,17 @@ namespace CtsAgent
                         ApplyAutoBuyConfig();
                         _statusDirty = true;
                         Log.LogInfo($"[CTS Agent] 桌面程序：生命/文明购买间隔 = {_cfgGardenInterval.Value}s");
+                    }
+                    break;
+
+                case "setUpgradeInterval":
+                    {
+                        double v;
+                        if (!cmd.TryGetDouble(out v)) { cmd.Error = "setUpgradeInterval 缺少数值字段 value"; break; }
+                        _cfgUpgradeInterval.Value = Mathf.Clamp((float)v, 0.2f, 60f);
+                        ApplyAutoBuyConfig();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：升级扫描间隔 = {_cfgUpgradeInterval.Value}s");
                     }
                     break;
 
@@ -820,11 +910,47 @@ namespace CtsAgent
             _autoReward.DryRun = _cfgAutoDryRun == null || _cfgAutoDryRun.Value;
             _autoReward.DarwinFloor = _cfgDarwinFloor == null ? 100 : _cfgDarwinFloor.Value;
             _autoReward.BoostFillUp = _cfgBoostFillUp != null && _cfgBoostFillUp.Value;
+            _autoReward.NanobotEnabled = _cfgNanobotEnabled != null && _cfgNanobotEnabled.Value;
+            _autoReward.NanobotRecharge = ParseNanobotRecharge(_cfgNanobotRecharge?.Value);
         }
 
         private static string ModeToText(AutoMode m)
         {
             return m == AutoMode.Off ? "off" : ((int)m).ToString();
+        }
+
+        /// <summary>机器人充值策略解析。无法识别时一律回落 auto（不主动花钱，只等免费冷却）。</summary>
+        private static NanobotRechargeMode ParseNanobotRecharge(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return NanobotRechargeMode.Auto;
+            }
+            switch (text.Trim().ToLowerInvariant())
+            {
+                case "wait":
+                case "0":
+                    return NanobotRechargeMode.Wait;
+                case "pass":
+                case "1":
+                    return NanobotRechargeMode.Pass;
+                case "darwin":
+                case "2":
+                    return NanobotRechargeMode.Darwin;
+                default:
+                    return NanobotRechargeMode.Auto;
+            }
+        }
+
+        private static string RechargeModeToText(NanobotRechargeMode m)
+        {
+            switch (m)
+            {
+                case NanobotRechargeMode.Wait: return "wait";
+                case NanobotRechargeMode.Pass: return "pass";
+                case NanobotRechargeMode.Darwin: return "darwin";
+                default: return "auto";
+            }
         }
 
         /// <summary>把自动购买配置同步到 AutoBuy 运行时对象。</summary>
@@ -835,6 +961,7 @@ namespace CtsAgent
             _autoBuy.GardenEnabled = _cfgBuyGarden != null && _cfgBuyGarden.Value;
             _autoBuy.GardenDefaultAmount = _cfgGardenAmount == null ? 0 : _cfgGardenAmount.Value;
             _autoBuy.GardenInterval = _cfgGardenInterval == null ? 1f : _cfgGardenInterval.Value;
+            _autoBuy.UpgradeInterval = _cfgUpgradeInterval == null ? 1f : _cfgUpgradeInterval.Value;
 
             _autoBuy.GardenConfig.Clear();
             string json = _cfgGardenJson?.Value;
@@ -845,6 +972,228 @@ namespace CtsAgent
                     _autoBuy.GardenConfig[kv.Key] = kv.Value;
                 }
             }
+        }
+
+        // ================= 函数注册表（契约 3/4） =================
+        // 5 个函数 id 固定不变，status.functions 也按这个顺序输出。
+
+        private const string FunctionAutoTap = "autoTap";
+        private const string FunctionAutoReward = "autoReward";
+        private const string FunctionAutoNanobot = "autoNanobot";
+        private const string FunctionAutoBuyUpgrade = "autoBuyUpgrade";
+        private const string FunctionAutoBuyGarden = "autoBuyGarden";
+
+        private static bool IsKnownFunction(string id)
+        {
+            return id == FunctionAutoTap || id == FunctionAutoReward || id == FunctionAutoNanobot ||
+                   id == FunctionAutoBuyUpgrade || id == FunctionAutoBuyGarden;
+        }
+
+        /// <summary>
+        /// 解析 setFunction / runFunction 的函数 id。
+        /// 新通道用独立的 id 字段；老通道（MainWindow.SendAgent）只透传 cmd + value，id 会被编进 value，
+        /// 因此 value 既支持裸 id（"autoTap"），也支持内联 JSON（{"id":"autoTap","on":true}）。
+        /// </summary>
+        private static string ResolveFunctionId(AgentCommand cmd)
+        {
+            if (!string.IsNullOrWhiteSpace(cmd.Id))
+            {
+                return cmd.Id.Trim();
+            }
+            string value = cmd.Value;
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return null;
+            }
+            string text = value.Trim();
+            if (text.StartsWith("{", StringComparison.Ordinal))
+            {
+                string id;
+                string err;
+                if (MiniJson.TryGetStringField(text, "id", out id, out err) && !string.IsNullOrWhiteSpace(id))
+                {
+                    return id.Trim();
+                }
+                return null;
+            }
+            return text;
+        }
+
+        /// <summary>解析 setFunction 的开关值：优先独立 on 字段，其次 value（bool 文本或内联 JSON 的 on）。</summary>
+        private static bool? ResolveFunctionOn(AgentCommand cmd)
+        {
+            if (cmd.On != null)
+            {
+                return cmd.On;
+            }
+            string value = cmd.Value;
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return null;
+            }
+            string text = value.Trim();
+            if (text.StartsWith("{", StringComparison.Ordinal))
+            {
+                bool b;
+                bool has;
+                string err;
+                return MiniJson.TryGetBoolField(text, "on", out b, out has, out err) && has ? (bool?)b : null;
+            }
+            bool parsed;
+            return cmd.TryGetBool(out parsed) ? (bool?)parsed : null;
+        }
+
+        /// <summary>
+        /// setFunction 的落地：把函数开关映射到现有配置项 / 运行时字段（契约 4 的语义表）。
+        /// 返回 null 表示成功，否则是给前端的错误文案。
+        /// </summary>
+        private string ApplyFunctionSwitch(string id, bool on)
+        {
+            switch (id)
+            {
+                case FunctionAutoTap:
+                    // autoTap 复用 start/stop 的 Running，并同步落盘，避免重启后不一致。
+                    _running = on;
+                    if (_cfgEnabled != null)
+                    {
+                        _cfgEnabled.Value = on;
+                    }
+                    MarkConfigDirty();
+                    return null;
+
+                case FunctionAutoReward:
+                    if (on)
+                    {
+                        // 加速续满打开；AutoBoost / AutoOffline 若还是 off 则恢复上次记住的模式（默认 3 达尔文）。
+                        if (ParseAutoMode(_cfgAutoBoost?.Value) == AutoMode.Off)
+                        {
+                            _cfgAutoBoost.Value = _lastBoostModeText;
+                        }
+                        if (ParseAutoMode(_cfgAutoOffline?.Value) == AutoMode.Off)
+                        {
+                            _cfgAutoOffline.Value = _lastOfflineModeText;
+                        }
+                        _cfgBoostFillUp.Value = true;
+                    }
+                    else
+                    {
+                        // 关掉三件事，但把「上一次真正在用的模式」记在内存里，下次 on 时恢复。
+                        string boost = ModeToText(ParseAutoMode(_cfgAutoBoost?.Value));
+                        if (boost != "off")
+                        {
+                            _lastBoostModeText = boost;
+                        }
+                        string offline = ModeToText(ParseAutoMode(_cfgAutoOffline?.Value));
+                        if (offline != "off")
+                        {
+                            _lastOfflineModeText = offline;
+                        }
+                        _cfgAutoBoost.Value = "off";
+                        _cfgAutoOffline.Value = "off";
+                        _cfgBoostFillUp.Value = false;
+                    }
+                    ApplyAutoRewardConfig();
+                    return null;
+
+                case FunctionAutoNanobot:
+                    // 只动新总开关，不碰 NanobotRecharge（契约 4）。
+                    // 老的 NanobotMode 会影子顶开总开关（NanobotActive = 新开关 || 老模式 != off），
+                    // 所以两个分支都把老模式压回 off：关闭必须真的关得掉，打开也不需要恢复某个老模式。
+                    _cfgNanobotEnabled.Value = on;
+                    if (_cfgAutoNanobot != null)
+                    {
+                        _cfgAutoNanobot.Value = "off";
+                    }
+                    MarkConfigDirty();
+                    ApplyAutoRewardConfig();
+                    return null;
+
+                case FunctionAutoBuyUpgrade:
+                    _cfgBuyUpgrade.Value = on;
+                    ApplyAutoBuyConfig();
+                    return null;
+
+                case FunctionAutoBuyGarden:
+                    _cfgBuyGarden.Value = on;
+                    ApplyAutoBuyConfig();
+                    return null;
+
+                default:
+                    return "未知函数 id: " + id +
+                           "（可用 autoTap / autoReward / autoNanobot / autoBuyUpgrade / autoBuyGarden）";
+            }
+        }
+
+        /// <summary>
+        /// runFunction 的落地：立即把某个函数跑一遍。
+        /// DryRun 打开时一律不真正触发（验收标准明确要求）：AutoReward 内部本来就有干跑短路，
+        /// 点击 / 购买由这里显式挡掉。返回 null 表示成功，否则是给前端的错误文案。
+        /// </summary>
+        private string RunFunctionOnce(string id)
+        {
+            if (!IsKnownFunction(id))
+            {
+                return "未知函数 id: " + id +
+                       "（可用 autoTap / autoReward / autoNanobot / autoBuyUpgrade / autoBuyGarden）";
+            }
+
+            bool dryRun = _autoReward == null || _autoReward.DryRun;
+
+            switch (id)
+            {
+                case FunctionAutoTap:
+                    if (dryRun)
+                    {
+                        Log.LogInfo("[CTS Agent] 干跑：跳过这次手动点击");
+                        return null;
+                    }
+                    DoTap(true);
+                    return null;
+
+                case FunctionAutoReward:
+                    if (_autoReward == null)
+                    {
+                        return "自动领奖励未初始化";
+                    }
+                    _autoReward.RunBoostOnce();
+                    _autoReward.RunOfflineOnce();
+                    return null;
+
+                case FunctionAutoNanobot:
+                    if (_autoReward == null)
+                    {
+                        return "自动领奖励未初始化";
+                    }
+                    _autoReward.RunNanobotOnce();
+                    return null;
+
+                case FunctionAutoBuyUpgrade:
+                    if (_autoBuy == null)
+                    {
+                        return "自动购买未初始化";
+                    }
+                    if (dryRun)
+                    {
+                        Log.LogInfo("[CTS Agent] 干跑：跳过这次升级购买");
+                        return null;
+                    }
+                    Log.LogInfo("[CTS Agent] 立即购买升级：" + _autoBuy.BuyUpgradesOnce() + " 项");
+                    return null;
+
+                case FunctionAutoBuyGarden:
+                    if (_autoBuy == null)
+                    {
+                        return "自动购买未初始化";
+                    }
+                    if (dryRun)
+                    {
+                        Log.LogInfo("[CTS Agent] 干跑：跳过这次生命/文明购买");
+                        return null;
+                    }
+                    Log.LogInfo("[CTS Agent] 立即购买生命/文明：" + _autoBuy.BuyGardenOnce() + " 项");
+                    return null;
+            }
+            return null;
         }
 
         /// <summary>
@@ -1036,7 +1385,110 @@ namespace CtsAgent
                 status.LastBuyAction = _autoBuy.LastBuyAction ?? "";
             }
 
+            status.NanobotRecharge = _autoReward == null ? "auto" : RechargeModeToText(_autoReward.NanobotRecharge);
+            status.UpgradeInterval = _autoBuy == null ? 1.0 : _autoBuy.UpgradeInterval;
+            FillFunctions(status);
+
             server.Publish(status);
+        }
+
+        // ================= status.functions（顺序固定 5 项） =================
+
+        private static AgentStatus.AgentFunction Function(string id, string name, bool on, string state, string detail)
+        {
+            return new AgentStatus.AgentFunction
+            {
+                Id = id,
+                Name = name,
+                On = on,
+                State = state ?? "",
+                Detail = detail ?? "",
+            };
+        }
+
+        /// <summary>
+        /// 组装 status.functions：顺序固定 autoTap / autoReward / autoNanobot /
+        /// autoBuyUpgrade / autoBuyGarden，State / Detail 一律是给人读的中文短句。
+        /// 只读运行时字段，不触发任何游戏调用。
+        /// </summary>
+        private void FillFunctions(AgentStatus status)
+        {
+            var list = status.Functions;
+            list.Clear();
+
+            list.Add(Function(FunctionAutoTap, "自动点击", _running,
+                _running ? string.Format("运行中 · {0:0.##} 次/秒", _rate) : "已停止",
+                "已点击 " + _tapCount + " 次"));
+
+            bool fillUp = _autoReward != null && _autoReward.BoostFillUp;
+            bool offlineOn = _autoReward != null && _autoReward.OfflineMode != AutoMode.Off;
+            list.Add(Function(FunctionAutoReward, "自动领奖励", fillUp || offlineOn,
+                DescribeRewardState(fillUp, offlineOn),
+                DescribeRewardDetail(fillUp, offlineOn)));
+
+            list.Add(Function(FunctionAutoNanobot, "自动机器人",
+                _autoReward != null && _autoReward.NanobotActive,
+                DescribeNanobotState(),
+                DescribeNanobotDetail()));
+
+            bool upgradeOn = _autoBuy != null && _autoBuy.UpgradeEnabled;
+            double upgradeInterval = _autoBuy == null ? 1.0 : _autoBuy.UpgradeInterval;
+            list.Add(Function(FunctionAutoBuyUpgrade, "自动升级", upgradeOn,
+                upgradeOn ? string.Format("每 {0:0.0} 秒扫描", upgradeInterval) : "已关闭",
+                "已买 " + (_autoBuy == null ? "0" : _autoBuy.UpgradeBought.ToString()) + " 项"));
+
+            bool gardenOn = _autoBuy != null && _autoBuy.GardenEnabled;
+            double gardenInterval = _autoBuy == null ? 1.0 : _autoBuy.GardenInterval;
+            int gardenAmount = _autoBuy == null ? 0 : _autoBuy.GardenDefaultAmount;
+            string amountText = gardenAmount > 0 ? gardenAmount.ToString() : "最大";
+            list.Add(Function(FunctionAutoBuyGarden, "自动生命/文明", gardenOn,
+                gardenOn ? string.Format("每 {0:0.0} 秒 · 数量 {1}", gardenInterval, amountText) : "已关闭",
+                "已买 " + (_autoBuy == null ? "0" : _autoBuy.GardenBought.ToString()) + " 项"));
+        }
+
+        private string DescribeRewardState(bool fillUp, bool offlineOn)
+        {
+            if (fillUp && offlineOn) return "加速续满 + 离线领取";
+            if (fillUp) return "仅加速续满";
+            if (offlineOn) return "仅离线领取";
+            return "已关闭";
+        }
+
+        private string DescribeRewardDetail(bool fillUp, bool offlineOn)
+        {
+            if (!fillUp && !offlineOn) return "未启用";
+            string last = _autoReward == null ? null : _autoReward.LastAction;
+            return string.IsNullOrWhiteSpace(last) ? "尚无动作" : "最近：" + last;
+        }
+
+        private string DescribeNanobotState()
+        {
+            if (_autoReward == null) return "未初始化";
+            string charges = "余 " + _autoReward.NanobotCharges + " 次";
+            // 关闭时主行必须是「已关闭」，次数放副行，否则卡片头上会只剩「余 N 次 / 已关闭」，
+            // 和另外四个函数卡的主从关系相反。
+            if (!_autoReward.NanobotActive) return "已关闭";
+            string state = _autoReward.NanobotState ?? "";
+            if (state == "ACTIVE") return "运行中 · " + charges;
+            if (state == "COOLDOWN") return charges + " · 充值 " + RechargeModeToText(_autoReward.NanobotRecharge);
+            return charges;
+        }
+
+        private string DescribeNanobotDetail()
+        {
+            if (_autoReward == null) return "";
+            if (!_autoReward.NanobotActive) return "剩余次数 " + _autoReward.NanobotCharges;
+            string state = _autoReward.NanobotState ?? "";
+            if (state == "READY")
+            {
+                return _autoReward.NanobotCharges > 0 ? "已就绪，将立即启动" : "已就绪，等待免费冷却补次数";
+            }
+            if (state == "ACTIVE") return "机器人运行中";
+            if (state == "COOLDOWN")
+            {
+                return "冷却中，剩 " + Math.Round(_autoReward.NanobotCooldownSeconds) + " 秒";
+            }
+            return "状态未知";
         }
 
         // ================= 点击（移植自原 Plugin.cs，语义不变） =================

@@ -49,8 +49,13 @@ namespace CtsAgent
         public bool GardenEnabled;
         /// <summary>全局购买数量：1 / 10 / 100，0 表示买最大。逐项配置里 0 表示跟随此值。</summary>
         public int GardenDefaultAmount = 0;
-        /// <summary>自动购买间隔（秒）。</summary>
+        /// <summary>生命 / 文明花园的自动购买间隔（秒）。</summary>
         public float GardenInterval = 1f;
+        /// <summary>
+        /// 升级（进化 / 技术）的扫描间隔（秒）。
+        /// 升级侧没有「数量」语义：每次扫描每项只买 1 级，所以只需要一个间隔。
+        /// </summary>
+        public float UpgradeInterval = 1f;
         /// <summary>逐项配置：type -> 配置。</summary>
         public readonly Dictionary<string, GardenItemCfg> GardenConfig =
             new Dictionary<string, GardenItemCfg>(StringComparer.Ordinal);
@@ -93,7 +98,8 @@ namespace CtsAgent
             if (UpgradeEnabled)
             {
                 _upgradeTimer += dt;
-                if (_upgradeTimer >= 1f)
+                float interval = Mathf.Max(0.2f, UpgradeInterval);
+                if (_upgradeTimer >= interval)
                 {
                     _upgradeTimer = 0f;
                     BuyUpgradesOnce();

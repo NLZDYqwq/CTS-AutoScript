@@ -145,7 +145,40 @@
     tapTargets: 'evo,idea',
     simType: 'main',
     simSkips: 0,
-    bankALog10: '1.66e166'
+    bankALog10: '1.66e166',
+    /* ---- 函数页契约：functions[] 顺序固定 5 项，前端按 id 取用 ---- */
+    functions: [
+      { id: 'autoTap',        name: '自动点击',             on: true,  state: '运行中 · 10 次/秒', detail: '已点击 128734 次' },
+      { id: 'autoReward',     name: '自动领奖励',           on: true,  state: '已开启 · 加速 + 续满 + 离线', detail: '免费优先，其次广告' },
+      { id: 'autoNanobot',    name: '自动机器人',           on: false, state: '等待补充', detail: '剩余次数 3 · 冷却剩余 12 分' },
+      { id: 'autoBuyUpgrade', name: '自动购买 · 进化/技术', on: true,  state: '运行中', detail: '已买 42 项' },
+      { id: 'autoBuyGarden',  name: '自动购买 · 生命/文明', on: false, state: '已停止', detail: '已买 18 个' }
+    ],
+    /* ---- 子参数（旧字段，函数页的子行仍读这些） ---- */
+    autoBoost: 1,
+    autoOffline: 1,
+    autoNanobot: 0,
+    nanobotEnabled: false,
+    nanobotRecharge: 'auto',
+    nanobotCharges: 3,
+    nanobotNeedsRecharge: true,
+    nanobotCooldown: '12 分',
+    boostFillUp: true,
+    boostState: 'active',
+    boostMinutesLeft: 62,
+    boostMaxMinutes: 240,
+    freeBoostAvailable: true,
+    hasPass: true,
+    darwinium: 4200,
+    autoUpgrade: true,
+    autoGarden: false,
+    upgradeBought: 42,
+    gardenBought: 18,
+    upgradeInterval: 1,
+    gardenAmount: 0,
+    gardenInterval: 1,
+    dryRun: true,
+    lastAutoAction: '07:12:33 setFunction(autoBuyUpgrade) → on'
   };
 
   const logs = [

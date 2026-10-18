@@ -588,7 +588,7 @@
     timers:    { title: '计时器', sub: '游戏内计时器的剩余时间与进度' },
     functions: { title: '函数',   sub: '游戏内的自动化工具集合' },
     agent:     { title: '自动点击', sub: '控制游戏内代理插件' },
-    auto:      { title: '自动奖励', sub: '自动续加速 · 补机器人 · 领离线奖励 · 自动购买' },
+    auto:      { title: '函数', sub: '点一下就能开关的五项自动化：点击 · 奖励 · 机器人 · 购买' },
     garden:    { title: '生命 / 文明', sub: '逐项设置要买哪些生命与文明、数量、上限与次序' },
     logs:      { title: '日志',   sub: '宿主与运行时的诊断输出' },
     settings:  { title: '设置',   sub: '存档位置、外观与游戏集成' }
@@ -616,26 +616,44 @@
 
 
   /* ========================================================================
-     自动奖励 / 自动购买
+     函数页：五张函数卡
+     ------------------------------------------------------------------------
+     状态以 agentStatus.functions[] 为准（固定 5 项，顺序不变）；子参数仍读旧
+     字段（autoBoost / autoOffline / boostFillUp / nanobotCharges / …）。
+     总开关点击时下发 {"command":"setFunction","id":...,"on":...}；子参数一律
+     走老命令，因此新前端对尚未升级的代理仍然可用。
      ====================================================================== */
 
-  /** 三种奖励的当前模式（0=关，1..4 与游戏侧一致） */
-  var autoModes = { boost: 0, nanobot: 0, offline: 0 };
+  /** 五个函数的固定顺序（与代理侧 AgentFunction.Id 一致，顺序不可变） */
+  var FN_IDS = ["autoTap", "autoReward", "autoNanobot", "autoBuyUpgrade", "autoBuyGarden"];
 
-  /** 总开关关闭前各奖励的记忆模式：总开关重新打开时原样恢复 */
-  var autoModesLast = { boost: 1, nanobot: 1, offline: 1 };
+  /** 函数 id → 中文名（吐司文案用） */
+  var FN_NAME = {
+    autoTap: "自动点击",
+    autoReward: "自动领奖励",
+    autoNanobot: "自动机器人",
+    autoBuyUpgrade: "自动购买 · 进化 / 技术",
+    autoBuyGarden: "自动购买 · 生命 / 文明"
+  };
 
-  /** 自动购买两个子开关的界面态（总开关由它们推导） */
-  var autoBuyOn = { upgrade: false, garden: false };
+  /** 各总开关的界面态（functions[] 缺席时按它兜底渲染） */
+  var fnOn = {
+    autoTap: false, autoReward: false, autoNanobot: false,
+    autoBuyUpgrade: false, autoBuyGarden: false
+  };
 
-  var REWARD_MODES = [
-    { key: "boost", command: "setAutoBoost", seg: "#autoBoostSeg" },
-    { key: "nanobot", command: "setAutoNanobot", seg: "#autoNanobotSeg" },
-    { key: "offline", command: "setAutoOffline", seg: "#autoOfflineSeg" }
-  ];
+  /** 机器人补充方式：wait | pass | darwin | auto（与 setNanobotRecharge 的 value 一致） */
+  var NANOBOT_RECHARGE = ["wait", "pass", "darwin", "auto"];
+  var nanobotRecharge = "auto";
 
   /** 最近一次 agentStatus 快照，切换视图时用来回填 */
   var lastAgentStatus = null;
+
+  /** 模式字段可能是数字也可能是字符串，统一取整数（缺失当 0） */
+  function modeOf(v) {
+    var n = parseInt(v, 10);
+    return isFinite(n) ? n : 0;
+  }
 
   function setSegment(groupId, value, attr) {
     $$(groupId + " [data-" + attr + "]").forEach(function (b) {
@@ -645,12 +663,101 @@
     });
   }
 
-  /** 把 agentStatus 里与自动奖励/购买相关的字段刷到界面 */
+  /** 总开关关闭：整块置灰 + 原生 disabled（鼠标与键盘都点不动） */
+  function setFnBodyEnabled(id, on) {
+    var body = $("#fnBody-" + id);
+    if (!body) return;
+    body.classList.toggle("is-disabled", !on);
+    body.setAttribute("aria-disabled", on ? "false" : "true");
+    $$("input, button, select", body).forEach(function (el) { el.disabled = !on; });
+  }
+
+  /** functions[] 缺席时的兜底推导（兼容尚未下发该字段的旧代理） */
+  function fnOnFromStatus(id, s) {
+    switch (id) {
+      case "autoTap":
+        return !!s.running;
+      case "autoReward":
+        return modeOf(s.autoBoost) > 0 || modeOf(s.autoOffline) > 0;
+      case "autoNanobot":
+        return (s.nanobotEnabled === undefined || s.nanobotEnabled === null)
+          ? modeOf(s.autoNanobot) > 0 : !!s.nanobotEnabled;
+      case "autoBuyUpgrade":
+        return !!s.autoUpgrade;
+      case "autoBuyGarden":
+        return !!s.autoGarden;
+    }
+    return false;
+  }
+
+  /** 状态文案：functions[] 没给 state 时本地推导 */
+  function fnStateText(id, s, on) {
+    switch (id) {
+      case "autoTap":
+        return s.running ? "运行中 · " + (Number(s.rate) || 0) + " 次/秒" : "已停止";
+      case "autoReward": {
+        if (!on) return "已停止";
+        var parts = [];
+        if (modeOf(s.autoBoost) > 0) parts.push("加速");
+        if (s.boostFillUp) parts.push("续满");
+        if (modeOf(s.autoOffline) > 0) parts.push("离线");
+        return parts.length ? "运行中 · " + parts.join(" + ") : "运行中";
+      }
+      case "autoNanobot":
+        return s.nanobotNeedsRecharge ? "等待补充" : "运行中";
+      default:
+        return on ? "运行中" : "已停止";
+    }
+  }
+
+  /** 详情文案：functions[] 没给 detail 时本地推导 */
+  function fnDetailText(id, s) {
+    switch (id) {
+      case "autoTap":
+        return "已点击 " + formatInt(s.tapCount || 0) + " 次";
+      case "autoNanobot":
+        return "剩余次数 " + (s.nanobotCharges === undefined || s.nanobotCharges === null
+          ? "—" : Number(s.nanobotCharges));
+      case "autoBuyGarden":
+        return "已买 " + formatInt(s.gardenBought || 0) + " 个";
+      case "autoBuyUpgrade":
+        return "已买 " + formatInt(s.upgradeBought || 0) + " 项";
+    }
+    return "";
+  }
+
+  /** 把 agentStatus 里与函数页相关的字段刷到界面 */
   function applyAutoStatus(s) {
     lastAgentStatus = s;
 
-    var passBadge = $("#autoPassBadge");
-    if (passBadge) passBadge.textContent = s.hasPass ? "通行证 有效" : "通行证 无";
+    // —— 五个总开关：以 functions[] 为准，缺席时按旧字段推导 ——
+    var list = (s.functions && s.functions.length) ? s.functions : [];
+    var byId = {};
+    list.forEach(function (f) { if (f && f.id) byId[f.id] = f; });
+
+    FN_IDS.forEach(function (id) {
+      var item = byId[id] || null;
+      var on = item ? !!item.on : fnOnFromStatus(id, s);
+      fnOn[id] = on;
+      setSwitch("#fnToggle-" + id, on);
+      setFnBodyEnabled(id, on);
+
+      var st = $("#fnState-" + id);
+      if (st) st.textContent = (item && item.state) ? item.state : fnStateText(id, s, on);
+
+      var dt = $("#fnDetail-" + id);
+      if (dt) {
+        var d = (item && item.detail) ? item.detail : fnDetailText(id, s);
+        if (d) dt.textContent = d;
+      }
+    });
+
+    // —— 自动领奖励的子参数 ——
+    setSegment("#autoBoostSeg", modeOf(s.autoBoost), "mode");
+    setSegment("#autoOfflineSeg", modeOf(s.autoOffline), "mode");
+    setSwitch("#boostFillToggle", !!s.boostFillUp);
+    var bf = $("#boostFillText");
+    if (bf) bf.textContent = s.boostFillUp ? "连续续到计时器上限，并自动关弹窗" : "开启后连续续到计时器上限";
 
     var bs = $("#boostStateText");
     if (bs) {
@@ -668,122 +775,98 @@
       }
     }
 
+    // —— 自动机器人：补充方式 + 剩余次数 / 冷却剩余 ——
+    setNanobotRechargeUI(s.nanobotRecharge);
+    // nanobotCharges 可能缺失（旧版代理尚未提供该字段），不能直接拼接 undefined
+    var charges = (s.nanobotCharges === undefined || s.nanobotCharges === null)
+      ? null : Number(s.nanobotCharges);
     var ns = $("#nanoStateText");
     if (ns) {
-      // nanobotCharges 可能缺失（旧版代理尚未提供该字段），不能直接拼接 undefined
-      var charges = (s.nanobotCharges === undefined || s.nanobotCharges === null)
-        ? null : Number(s.nanobotCharges);
-      if (charges === null) {
-        ns.textContent = "机器人状态未知";
-      } else {
-        ns.textContent = (s.nanobotNeedsRecharge ? "需要补充" : "运行中") +
-                         " · 剩 " + charges + " 次";
-      }
+      ns.textContent = charges === null
+        ? "机器人状态未知"
+        : (s.nanobotNeedsRecharge ? "需要补充" : "运行中") + " · 剩 " + charges + " 次";
+    }
+    var nc = $("#nanoChargesText");
+    if (nc) nc.textContent = charges === null ? "—" : charges + " 次";
+    var cd = $("#nanoCooldownText");
+    if (cd) {
+      var cool = (s.nanobotCooldown === undefined || s.nanobotCooldown === null)
+        ? null : s.nanobotCooldown;
+      cd.textContent = "冷却剩余 " + (cool === null ? "—" : String(cool));
     }
 
+    // —— 自动购买：已买数 / 最近决策 / 购买间隔 ——
+    var ub = $("#upgradeBoughtText");
+    if (ub) ub.textContent = formatInt(s.upgradeBought || 0) + " 项";
+    var gb = $("#gardenBoughtText");
+    if (gb) gb.textContent = formatInt(s.gardenBought || 0) + " 个";
+    var la = $("#lastAutoAction");
+    if (la) la.textContent = s.lastAutoAction || "—";
+    var ui = $("#upgradeInterval");
+    if (ui && document.activeElement !== ui && s.upgradeInterval !== undefined && s.upgradeInterval !== null) {
+      var iv = Number(s.upgradeInterval);
+      if (isFinite(iv) && iv > 0) ui.value = String(iv);
+    }
+
+    // 设置页里的两个全局项（干跑 / 达尔文护栏）仍由同一份状态驱动
     var dn = $("#darwinNow");
     if (dn) {
       dn.textContent = (s.darwinium === undefined || s.darwinium === null)
         ? "—" : formatInt(s.darwinium);
     }
-
-    var la = $("#lastAutoAction");
-    if (la) la.textContent = s.lastAutoAction || "—";
-
-    var st = $("#buyStats");
-    if (st) {
-      st.textContent = "升级 " + formatInt(s.upgradeBought || 0) +
-                      " · 生命/文明 " + formatInt(s.gardenBought || 0);
-    }
-
-    // 开关与模式回填（只在值变化时写，避免打断用户操作）
-    // 开关：input 才是真实状态源；label 上的 aria-checked 供探针断言
     setSwitch("#dryRunToggle", !!s.dryRun);
-    setSwitch("#boostFillToggle", !!s.boostFillUp);
-    var bf = $("#boostFillText");
-    if (bf) bf.textContent = s.boostFillUp ? "连续续到计时器上限，并自动关弹窗" : "开启后连续续到计时器上限";
-    setBuySwitches(!!s.autoUpgrade, !!s.autoGarden);
-
-    syncModes(s.autoBoost, s.autoNanobot, s.autoOffline);
-    syncRewardMaster();
   }
 
-  function syncModes(b, n, o) {
-    var mb = parseInt(b || "0", 10) || 0;
-    var mn = parseInt(n || "0", 10) || 0;
-    var mo = parseInt(o || "0", 10) || 0;
-    if (mb !== autoModes.boost) { autoModes.boost = mb; setSegment("#autoBoostSeg", mb, "mode"); }
-    if (mn !== autoModes.nanobot) { autoModes.nanobot = mn; setSegment("#autoNanobotSeg", mn, "mode"); }
-    if (mo !== autoModes.offline) { autoModes.offline = mo; setSegment("#autoOfflineSeg", mo, "mode"); }
+  /** 机器人补充方式的 4 段按钮：只切高亮，不改变本地选择 */
+  function setNanobotRechargeUI(v) {
+    var val = String(v || "").toLowerCase();
+    if (NANOBOT_RECHARGE.indexOf(val) < 0) val = nanobotRecharge;
+    nanobotRecharge = val;
+    $$("#nanobotRechargeSeg [data-recharge]").forEach(function (b) {
+      var on = b.getAttribute("data-recharge") === val;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
   }
 
-  function formatInt(v) {
-    var n = Number(v);
-    if (!isFinite(n)) return "0";
-    if (n >= 1e6) return n.toExponential(2);
-    return String(Math.round(n));
-  }
-
-  /** 三种模式按钮共用的绑定 */
-  function bindModeGroup(groupId, command, key) {
+  /** 绑定一组模式段按钮（值 1..4，与游戏侧一致） */
+  function bindModeGroup(groupId, command) {
     $$(groupId + " [data-mode]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         var mode = parseInt(btn.getAttribute("data-mode"), 10);
-        autoModes[key] = mode;
-        if (mode > 0) autoModesLast[key] = mode;
         setSegment(groupId, mode, "mode");
         send({ type: "agent", command: command, value: String(mode) });
-        syncRewardMaster();
       });
     });
   }
 
-  /** 总开关的勾选态由三个子模式推导：任一不为 0 即为开 */
-  function syncRewardMaster() {
-    var any = autoModes.boost > 0 || autoModes.nanobot > 0 || autoModes.offline > 0;
-    setSwitch("#autoRewardMasterToggle", any);
-  }
-
-  /** 总开关：开→恢复各自记忆的模式，关→三项全部置 0（原值先记住） */
-  function applyRewardMaster(on) {
-    REWARD_MODES.forEach(function (m) {
-      var mode = on ? (autoModesLast[m.key] || 1) : 0;
-      if (!on && autoModes[m.key] > 0) autoModesLast[m.key] = autoModes[m.key];
-      autoModes[m.key] = mode;
-      setSegment(m.seg, mode, "mode");
-      send({ type: "agent", command: m.command, value: String(mode) });
-    });
-    syncRewardMaster();
-    toast(on ? "自动领奖励已全部开启" : "自动领奖励已全部关闭");
-  }
-
-  function syncBuyMaster() {
-    setSwitch("#autoBuyMasterToggle", autoBuyOn.upgrade || autoBuyOn.garden);
-  }
-
-  /** 总开关：开→两项都开，关→两项都关 */
-  function applyBuyMaster(on) {
-    setBuySwitches(on, on);
-    send({ type: "agent", command: "setAutoUpgrade", value: on ? "true" : "false" });
-    send({ type: "agent", command: "setAutoGarden", value: on ? "true" : "false" });
-    toast(on ? "自动购买已开启" : "自动购买已关闭");
-  }
-
-  function setBuySwitches(upgrade, garden) {
-    autoBuyOn.upgrade = !!upgrade;
-    autoBuyOn.garden = !!garden;
-    setSwitch("#autoUpgradeToggle", autoBuyOn.upgrade);
-    setSwitch("#autoGardenToggle", autoBuyOn.garden);
-    syncBuyMaster();
-  }
-
   function initAutoView() {
-    bindModeGroup("#autoBoostSeg", "setAutoBoost", "boost");
-    bindModeGroup("#autoNanobotSeg", "setAutoNanobot", "nanobot");
-    bindModeGroup("#autoOfflineSeg", "setAutoOffline", "offline");
+    // 总开关：只发 setFunction，子参数的联动由代理侧按契约执行
+    FN_IDS.forEach(function (id) {
+      bindSwitch("#fnToggle-" + id, function (on) {
+        fnOn[id] = on;
+        setFnBodyEnabled(id, on);
+        var st = $("#fnState-" + id);
+        if (st) st.textContent = fnStateText(id, lastAgentStatus || {}, on);
+        // 宿主 MainWindow 的 agent 通道只透传 command 与 value，id/on 会被丢掉，
+        // 所以把 id/on 编进 value（代理侧兼容 {"id":...,"on":...} 这种内联 JSON 写法）。
+        send({ type: "agent", command: "setFunction", value: JSON.stringify({ id: id, on: on }) });
+        if (id === "autoTap" && IS_PREVIEW) previewAgentToggle(on);
+        toast((on ? "已开启：" : "已关闭：") + FN_NAME[id]);
+      });
+    });
 
-    bindSwitch("#dryRunToggle", function (on) {
-      send({ type: "agent", command: "setAutoDryRun", value: on ? "true" : "false" });
+    bindModeGroup("#autoBoostSeg", "setAutoBoost");
+    bindModeGroup("#autoOfflineSeg", "setAutoOffline");
+
+    $$("#nanobotRechargeSeg [data-recharge]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var val = btn.getAttribute("data-recharge");
+        if (NANOBOT_RECHARGE.indexOf(val) < 0) return;
+        nanobotRecharge = val;
+        setNanobotRechargeUI(val);
+        send({ type: "agent", command: "setNanobotRecharge", value: val });
+      });
     });
 
     bindSwitch("#boostFillToggle", function (on) {
@@ -792,27 +875,16 @@
       send({ type: "agent", command: "setBoostFillUp", value: on ? "true" : "false" });
     });
 
-    var floor = $("#darwinFloor");
-    if (floor) {
-      floor.addEventListener("change", function () {
-        send({ type: "agent", command: "setDarwinFloor", value: String(parseInt(floor.value, 10) || 0) });
+    var ui = $("#upgradeInterval");
+    if (ui) {
+      ui.addEventListener("change", function () {
+        var v = parseFloat(ui.value);
+        if (!isFinite(v) || v < 0.2) v = 0.2;
+        if (v > 60) v = 60;
+        ui.value = v;
+        send({ type: "agent", command: "setUpgradeInterval", value: v });
       });
     }
-
-    bindSwitch("#autoRewardMasterToggle", applyRewardMaster);
-    bindSwitch("#autoBuyMasterToggle", applyBuyMaster);
-
-    bindSwitch("#autoUpgradeToggle", function (on) {
-      autoBuyOn.upgrade = on;
-      syncBuyMaster();
-      send({ type: "agent", command: "setAutoUpgrade", value: on ? "true" : "false" });
-    });
-
-    bindSwitch("#autoGardenToggle", function (on) {
-      autoBuyOn.garden = on;
-      syncBuyMaster();
-      send({ type: "agent", command: "setAutoGarden", value: on ? "true" : "false" });
-    });
 
     $$("#gardenAmountSeg [data-amount]").forEach(function (btn) {
       btn.addEventListener("click", function () {
@@ -832,6 +904,24 @@
         send({ type: "agent", command: "setGardenInterval", value: String(v) });
       });
     }
+
+    // 「详细设置 →」「逐项设置 →」：切到对应的既有页面
+    $$("[data-goto]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        switchView(btn.getAttribute("data-goto"));
+      });
+    });
+
+    var floor = $("#darwinFloor");
+    if (floor) {
+      floor.addEventListener("change", function () {
+        send({ type: "agent", command: "setDarwinFloor", value: String(parseInt(floor.value, 10) || 0) });
+      });
+    }
+
+    bindSwitch("#dryRunToggle", function (on) {
+      send({ type: "agent", command: "setAutoDryRun", value: on ? "true" : "false" });
+    });
   }
 
   /** 绑定一个开关：点击 label 内的 input 即触发，并同步 aria-checked */
