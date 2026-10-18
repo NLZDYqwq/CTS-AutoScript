@@ -157,9 +157,11 @@ namespace CtsAgent
                 var affordM = calcType.GetMethod("CanPlayerAffordItem", All);
                 if (buyM == null || affordM == null) { Warn("Calculator.BuyItem / CanPlayerAffordItem 未找到"); return 0; }
 
-                int seen = 0, whitelisted = 0, inTree = 0, unlocked = 0, affordable = 0;
+                int seen = 0, whitelisted = 0, inTree = 0, unlockedCnt = 0, affordable = 0;
                 var viewStat = new Dictionary<string, int>(StringComparer.Ordinal);
                 var viewSample = new Dictionary<string, string>(StringComparer.Ordinal);
+                var readyList = new List<object>();
+                var lockedList = new List<object>();
 
                 foreach (var item in EnumerateItems())
                 {
@@ -189,25 +191,33 @@ namespace CtsAgent
 
                     inTree++;
 
-                    if (!IsUnlocked(item)) continue;
-                    unlocked++;
+                    // 进化 / 技术的研究条目都是一次性的（游戏 Calculator.IsItemForSale：
+                    // RESEARCH / RESEARCH_TECH 只在 owned < 1 时在售）。不挡这一层会反复买同一条，
+                    // 既白花钱又让本 tick 的名额全被前几条吃掉 —— 面板上就会出现「能买却一直没买」。
+                    if (ReadOwned(item) >= 0.5) continue;
 
-                    // 已经买满 / 买不起就跳过
+                    // 买不起就跳过
                     if (!Afford(affordM, calc, item, 1)) continue;
                     affordable++;
 
-                    if (DoBuy(buyM, calc, item, 1))
+                    // 未解锁的也要收进候选：面板里那个「未解锁」按钮点下去就是购买本身
+                    // （Calculator.BuyItem 只看买不买得起，不看 locked），
+                    // 跳过它们等于面板上一堆条目永远不动。
+                    if (IsUnlocked(item)) { unlockedCnt++; readyList.Add(item); }
+                    else lockedList.Add(item);
+                }
+
+                // 先买已解锁的，再买未解锁的：避免解锁件把本 tick 的名额吃光。
+                foreach (var item in readyList)
+                {
+                    if (TryBuyUpgradeOne(item, buyM, calc)) bought++;
+                    if (bought >= MaxBuysPerTick) break;
+                }
+                if (bought < MaxBuysPerTick)
+                {
+                    foreach (var item in lockedList)
                     {
-                        bought++;
-                        UpgradeBought++;
-                        if (_upgradeSample.Length < 220)
-                        {
-                            string tn = ReadEnumName(it, item, "type");
-                            string tt = ReadStringField(it, item, "title");
-                            _upgradeSample += (bought > 1 ? "、" : "") + (tn.Length > 0 ? tn : cat)
-                                + (tt.Length > 0 ? "(" + tt + ")" : "");
-                        }
-                        // 达到本 tick 上限就收手，但别 return —— 下面的汇报要走到。
+                        if (TryBuyUpgradeOne(item, buyM, calc)) bought++;
                         if (bought >= MaxBuysPerTick) break;
                     }
                 }
@@ -237,8 +247,8 @@ namespace CtsAgent
                         string sm;
                         if (viewSample.TryGetValue(kv.Key, out sm) && sm.Length > 0) sbv.Append("（").Append(sm).Append("）");
                     }
-                    string diag = string.Format("全表 {0} · 研究类 {1} · 树内 {2} · 已解锁 {3} · 买得起 {4} · 视图 {5}",
-                        seen, whitelisted, inTree, unlocked, affordable, sbv);
+                    string diag = string.Format("全表 {0} · 研究类 {1} · 树内 {2} · 买得起 {3}（已解锁 {4} / 未解锁 {5}）· 视图 {6}",
+                        seen, whitelisted, inTree, affordable, unlockedCnt, affordable - unlockedCnt, sbv);
                     if (diag != _upgradeDiag)
                     {
                         _upgradeDiag = diag;
@@ -251,6 +261,23 @@ namespace CtsAgent
                 Warn("自动升级异常: " + e.Message);
             }
             return bought;
+        }
+
+        /// <summary>买一个升级条目并记账；成功返回 true。</summary>
+        private bool TryBuyUpgradeOne(object item, MethodInfo buyM, object calc)
+        {
+            if (!DoBuy(buyM, calc, item, 1)) return false;
+            UpgradeBought++;
+            if (_upgradeSample.Length < 220)
+            {
+                var it = item.GetType();
+                string tn = ReadEnumName(it, item, "type");
+                string tt = ReadStringField(it, item, "title");
+                _upgradeSample += (_upgradeSample.Length > 0 ? "、" : "")
+                    + (tn.Length > 0 ? tn : "?")
+                    + (tt.Length > 0 ? "(" + tt + ")" : "") + (IsUnlocked(item) ? "" : "[锁]");
+            }
+            return true;
         }
 
         // ================= 任务4：生命 / 文明 =================
