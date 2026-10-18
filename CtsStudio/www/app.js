@@ -701,13 +701,13 @@
     }
   }
 
-  /** 总开关关闭：整块置灰 + 原生 disabled（鼠标与键盘都点不动） */
-  function setFnBodyEnabled(id, on) {
+  /** 设置区永远可编辑：总开关关闭只表示「这个函数不生效」，不再锁参数、不再置灰 */
+  function setFnBodyEnabled(id) {
     var body = $("#fnBody-" + id);
     if (!body) return;
-    body.classList.toggle("is-disabled", !on);
-    body.setAttribute("aria-disabled", on ? "false" : "true");
-    $$("input, button, select", body).forEach(function (el) { el.disabled = !on; });
+    body.classList.remove("is-disabled");
+    body.setAttribute("aria-disabled", "false");
+    $$("input, button, select", body).forEach(function (el) { el.disabled = false; });
   }
 
   /** functions[] 缺席时的兜底推导（兼容尚未下发该字段的旧代理） */

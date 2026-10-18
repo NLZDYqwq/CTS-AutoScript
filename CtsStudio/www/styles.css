@@ -1541,12 +1541,6 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .5; }
 /* 卡内说明文字紧贴总开关行下方，不额外撑高 */
 .fn-hint { margin: 8px 0 0; }
 
-/* 总开关关闭：子参数整块置灰降饱和，disabled 由 JS 同步到每个控件 */
-.fn-body.is-disabled { opacity: .45; filter: saturate(.6); }
-.fn-body.is-disabled input:disabled,
-.fn-body.is-disabled button:disabled { cursor: not-allowed; }
-.fn-body.is-disabled .segment:hover { color: var(--text-2); }
-
 /* ---- 五个函数页统一成「橙色大按钮 + 参数区」形态（与自动点击页一致） ---- */
 /* 分隔线由 .agent-main 自己的下边框给出，参数区不再重复画一条 */
 .agent-main + .fn-body { border-top: none; }
