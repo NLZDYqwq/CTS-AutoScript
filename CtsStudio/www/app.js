@@ -588,16 +588,23 @@
     timers:    { title: '计时器', sub: '游戏内计时器的剩余时间与进度' },
     functions: { title: '函数',   sub: '游戏内的自动化工具集合' },
     agent:     { title: '自动点击', sub: '控制游戏内代理插件' },
-    auto:      { title: '函数', sub: '点一下就能开关的五项自动化：点击 · 奖励 · 机器人 · 购买' },
-    garden:    { title: '生命 / 文明', sub: '逐项设置要买哪些生命与文明、数量、上限与次序' },
+    reward:    { title: '自动领奖励', sub: '把没满的加速续满（可选），并领掉离线奖励' },
+    nanobot:   { title: '自动机器人', sub: '有机器人就用，冷却期按你选的资源补充' },
+    buyupgrade:{ title: '自动购买 · 进化 / 技术', sub: '按间隔自动买下所有能买的进化与技术' },
+    garden:    { title: '自动购买 · 生命 / 文明', sub: '按逐项配置购买生命与文明' },
     logs:      { title: '日志',   sub: '宿主与运行时的诊断输出' },
     settings:  { title: '设置',   sub: '存档位置、外观与游戏集成' }
   };
 
   /** 一级标签 → 它的次级标签列表（「函数」下面挂着自动点击等工具） */
   var VIEW_SUB = {
-    functions: ['agent', 'auto', 'garden']
+    functions: ['agent', 'reward', 'nanobot', 'buyupgrade', 'garden']
   };
+
+  /** 该视图是否属于「函数」下的次级标签（进入这些页面都要刷新代理状态） */
+  function isFunctionView(name) {
+    return VIEW_SUB.functions.indexOf(name) >= 0;
+  }
 
   /** 当前视图属于哪个一级标签（次级视图要把它的一级标签点亮） */
   function parentNavOf(name) {
@@ -661,6 +668,37 @@
       b.classList.toggle("is-active", on);
       b.setAttribute("aria-pressed", on ? "true" : "false");
     });
+  }
+
+  /** 次级标签右侧的「一键启动」按钮 → 函数 id 及它所在的标签 */
+  var SUB_TAB = {
+    autoTap:        { toggle: "#quickToggle",           nav: "#subAgent" },
+    autoReward:     { toggle: "#quickToggleReward",     nav: "#subReward" },
+    autoNanobot:    { toggle: "#quickToggleNanobot",    nav: "#subNanobot" },
+    autoBuyUpgrade: { toggle: "#quickToggleBuyUpgrade", nav: "#subBuyUpgrade" },
+    autoBuyGarden:  { toggle: "#quickToggleGarden",     nav: "#subGarden" }
+  };
+
+  /** 一键启动按钮与标签状态点的统一刷新（5 个标签共用一条路径） */
+  function setQuickToggle(id, on, connected) {
+    var tab = SUB_TAB[id];
+    if (!tab) return;
+    var btn = $(tab.toggle);
+    if (btn) {
+      btn.disabled = !connected;
+      btn.setAttribute("data-state", on ? "running" : "stopped");
+      btn.classList.toggle("is-on", !!on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      var tip = !connected ? "未连接游戏，不可用"
+        : ((on ? "快速关闭" : "快速开启") + FN_NAME[id]);
+      btn.title = tip;
+      btn.setAttribute("aria-label", tip);
+    }
+    var dot = $(tab.nav + " .nav-sub-dot");
+    if (dot) {
+      dot.classList.toggle("is-running", !!on);
+      dot.classList.toggle("is-offline", !connected);
+    }
   }
 
   /** 总开关关闭：整块置灰 + 原生 disabled（鼠标与键盘都点不动） */
@@ -741,6 +779,7 @@
       fnOn[id] = on;
       setSwitch("#fnToggle-" + id, on);
       setFnBodyEnabled(id, on);
+      setQuickToggle(id, on, !!state.agent.connected);
 
       var st = $("#fnState-" + id);
       if (st) st.textContent = (item && item.state) ? item.state : fnStateText(id, s, on);
@@ -802,6 +841,8 @@
     if (gb) gb.textContent = formatInt(s.gardenBought || 0) + " 个";
     var la = $("#lastAutoAction");
     if (la) la.textContent = s.lastAutoAction || "—";
+    var laR = $("#lastAutoActionReward");
+    if (laR) laR.textContent = s.lastAutoAction || "—";
     var ui = $("#upgradeInterval");
     if (ui && document.activeElement !== ui && s.upgradeInterval !== undefined && s.upgradeInterval !== null) {
       var iv = Number(s.upgradeInterval);
@@ -846,6 +887,7 @@
       bindSwitch("#fnToggle-" + id, function (on) {
         fnOn[id] = on;
         setFnBodyEnabled(id, on);
+        setQuickToggle(id, on, true);
         var st = $("#fnState-" + id);
         if (st) st.textContent = fnStateText(id, lastAgentStatus || {}, on);
         // 宿主 MainWindow 的 agent 通道只透传 command 与 value，id/on 会被丢掉，
@@ -905,10 +947,25 @@
       });
     }
 
-    // 「详细设置 →」「逐项设置 →」：切到对应的既有页面
-    $$("[data-goto]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        switchView(btn.getAttribute("data-goto"));
+    // 五个次级标签右侧的一键启动按钮。
+    // 宿主 MainWindow 的 agent 通道只透传 command 与 value（见上方注释），
+    // 所以 id/on 必须序列化进 value 字符串，这是已验证可行的唯一方式。
+    FN_IDS.forEach(function (id) {
+      var btn = $(SUB_TAB[id].toggle);
+      if (!btn) return;
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();               // 别冒泡到次级标签（否则顺带切视图）
+        if (btn.disabled) return;          // 未连接游戏时不可用
+        var on = !fnOn[id];
+        fnOn[id] = on;
+        setSwitch("#fnToggle-" + id, on);
+        setFnBodyEnabled(id, on);
+        setQuickToggle(id, on, true);
+        var st = $("#fnState-" + id);
+        if (st) st.textContent = fnStateText(id, lastAgentStatus || {}, on);
+        send({ type: "agent", command: "setFunction", value: JSON.stringify({ id: id, on: on }) });
+        if (id === "autoTap" && IS_PREVIEW) previewAgentToggle(on);
+        toast((on ? "已开启：" : "已关闭：") + FN_NAME[id]);
       });
     });
 
@@ -1252,7 +1309,7 @@
     $('#viewSub').textContent = VIEW_META[name].sub;
 
     // 进入特定视图时的刷新动作
-    if (name === 'agent' || name === 'auto') send({ type: 'agent', command: 'refreshStatus' });
+    if (isFunctionView(name)) send({ type: 'agent', command: 'refreshStatus' });
     if (name === 'garden') loadGardenList();
     if (name === 'timers') renderTimers();
 
@@ -1662,23 +1719,8 @@
     toggle.setAttribute('data-state', a.running ? 'running' : 'stopped');
     $('#agentToggleLabel').textContent = a.running ? '运行中' : '已停止';
 
-    // 左侧栏次级标签旁的快速启停按钮（与主开关同一语义）
-    var quick = $('#quickToggle');
-    if (quick) {
-      quick.disabled = !connected;
-      quick.setAttribute('data-state', a.running ? 'running' : 'stopped');
-      // aria-pressed 让测试/读屏能断言「运行中」，不再只能靠图标颜色
-      quick.setAttribute('aria-pressed', a.running ? 'true' : 'false');
-      quick.title = !connected ? '未连接游戏，不可用'
-        : (a.running ? '快速关闭自动点击' : '快速开启自动点击');
-      quick.setAttribute('aria-label', quick.title);
-    }
-    // 次级标签上的状态点：运行中显示实心，停止显示空心
-    var subDot = $('#subAgent .nav-sub-dot');
-    if (subDot) {
-      subDot.classList.toggle('is-running', !!a.running);
-      subDot.classList.toggle('is-offline', !connected);
-    }
+    // 左侧栏「自动点击」标签旁的一键启动按钮（其余 4 个由 applyAutoStatus 统一刷新）
+    setQuickToggle('autoTap', !!a.running, connected);
     $('#agentSub').textContent = connected
       ? (a.running ? '正在以 ' + a.rate + ' 次/秒 点击' : '点击启动自动点击代理')
       : '未连接游戏，控件不可用';
@@ -1898,20 +1940,7 @@
       });
     });
 
-    /* —— 次级标签旁的快速启停按钮 —— */
-    var quick = $('#quickToggle');
-    if (quick) {
-      quick.addEventListener('click', function (e) {
-        // 别让点击冒泡到次级标签（否则会顺带切视图）
-        e.stopPropagation();
-        var a = state.agent;
-        if (!a.connected) return;
-        var cmd = a.running ? 'stop' : 'start';
-        log('INFO', '快速启停：' + cmd);
-        send({ type: 'agent', command: cmd });
-        if (IS_PREVIEW) previewAgentToggle(cmd === 'start');
-      });
-    }
+    /* —— 次级标签旁的一键启动按钮在 initAutoView() 里统一绑定（5 个标签共用一条路径） —— */
 
     /* —— 概览 —— */
     $('#ovReloadBtn').addEventListener('click', function () {
@@ -2254,7 +2283,7 @@
 
     // 代理状态：停留在该页时定期刷新（自动奖励页也需要，否则状态不更新）
     setInterval(function () {
-      if (host && (state.view === 'agent' || state.view === 'auto')) {
+      if (host && isFunctionView(state.view)) {
         send({ type: 'agent', command: 'refreshStatus' });
       }
     }, 5000);
