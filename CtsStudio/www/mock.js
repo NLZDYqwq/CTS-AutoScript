@@ -217,8 +217,7 @@
     predict_upgrades: 12,
     predict_holders: 4,
     predict_speed: 1.35,
-    dryRun: true,
-    lastAutoAction: '07:12:33 setFunction(autoBuyUpgrade) → on'
+    dryRun: true
   };
 
   // detail:true 的行只在日志页切到「详细」档时显示

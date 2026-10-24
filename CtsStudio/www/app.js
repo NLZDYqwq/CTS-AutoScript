@@ -1021,7 +1021,7 @@
       cd.textContent = "冷却剩余 " + (cool === null ? "—" : String(cool));
     }
 
-    // —— 自动购买：已买数 / 最近决策 / 购买间隔 ——
+    // —— 自动购买：已买数 / 购买间隔 ——
     var ub = $("#upgradeBoughtText");
     if (ub) ub.textContent = formatInt(s.upgradeBought || 0) + " 项";
     var gb = $("#gardenBoughtText");
@@ -1031,10 +1031,6 @@
     setSwitch("#gardenSyncToggle", s.garden_sync_auto !== false);
     var gst = $("#gardenSyncText");
     if (gst) gst.textContent = formatGardenSyncText(s);
-    var la = $("#lastAutoAction");
-    if (la) la.textContent = s.lastAutoAction || "—";
-    var laR = $("#lastAutoActionReward");
-    if (laR) laR.textContent = s.lastAutoAction || "—";
     var ui = $("#upgradeInterval");
     if (ui && document.activeElement !== ui && s.upgradeInterval !== undefined && s.upgradeInterval !== null) {
       var iv = Number(s.upgradeInterval);

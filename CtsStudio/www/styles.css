@@ -1585,20 +1585,8 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .5; }
 /* 复选框作为参数行右侧控件时不带下外边距，才能与左侧标签行居中 */
 .auto-control .check-line { margin-bottom: 0; }
 
-/* 函数卡的右侧数值与「最近决策」代码块 */
+/* 函数卡的右侧数值 */
 .fn-value { font-size: 13px; color: var(--text-2); font-variant-numeric: tabular-nums; }
-.fn-code {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--text-2);
-  background: var(--surface-2);
-  padding: 4px 8px;
-  border-radius: var(--r-sm);
-  max-width: 420px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 /* ------------------------------------- 生命 / 文明逐项购买配置 */
 
