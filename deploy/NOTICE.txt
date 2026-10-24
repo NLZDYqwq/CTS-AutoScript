@@ -1,4 +1,4 @@
-CTS Studio — 第三方组件声明
+CTS AutoScript — 第三方组件声明
 ================================
 
 本项目捆绑或依赖以下第三方软件，其版权归各自作者所有。
@@ -21,14 +21,14 @@ BepInEx 的完整许可文本由安装脚本释放到游戏目录的 BepInEx 文
 
 2) Microsoft.Web.WebView2
 -------------------------
-用途：CTS Studio 桌面界面以 WebView2 承载前端页面。
+用途：CTS AutoScript 桌面界面以 WebView2 承载前端页面。
 许可：Microsoft 软件许可条款（随 NuGet 包 Microsoft.Web.WebView2 分发）。
 分发方式：作为编译产物的一部分随程序发布。
 
 
 3) .NET 8 Runtime
 ------------------
-用途：CTS Studio 运行时。发布包为 self-contained，已内嵌运行时。
+用途：CTS AutoScript 运行时。发布包为 self-contained，已内嵌运行时。
 许可：MIT
 项目主页：https://github.com/dotnet/runtime
 

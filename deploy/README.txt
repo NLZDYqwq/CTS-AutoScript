@@ -1,23 +1,30 @@
-CTS Studio  —— 一键部署说明
-================================
+CTS AutoScript  —— 一键部署说明
+====================================
 
 这个压缩包已经包含运行所需的全部内容，不需要安装 .NET、Python 或任何开发工具。
 
 
 一、部署（约 30 秒）
 --------------------
-  1. 先把《从细胞到奇点》游戏完全退出（Steam 里点「停止」）。
-  2. 双击  一键安装.bat
-  3. 按提示操作，看到「部署完成」即可。
+  推荐做法：在软件里装，不用双击任何脚本。
 
-  安装脚本会自动完成：
+  1. 把《从细胞到奇点》游戏完全退出（Steam 里点「停止」）。
+  2. 双击  CtsStudio\CtsStudio.exe 打开软件。
+  3. 进「设置」→「游戏集成」，点「一键安装前置」。
+  4. 安装过程逐条显示在「日志」页，看到「全部完成」即可。
+
+  软件会自动完成：
     - 从 Steam 库清单里找到游戏安装目录（不用手填路径）
     - 如果游戏还没装 BepInEx，自动装好 BepInEx 5.4.23.5 (x64)
     - 把 CtsAgent.dll 放进 BepInEx\plugins，并做 SHA256 校验
-    - 检查 WebView2 运行时（CTS Studio 界面需要）
+    - 检查 WebView2 运行时（CTS AutoScript 界面需要）
 
-  如果自动查找失败（比如 Steam 装在非常规位置），可以手动指定：
+  如果软件找不到游戏目录（比如 Steam 装在非常规位置），
+  可以改运行包内的 一键安装.bat 手动指定：
       一键安装.bat  -GameDir "D:\Steam\steamapps\common\Cell to Singularity"
+
+  卸载也在软件里：「设置」→「游戏集成」→「卸载插件」；
+  要连 BepInEx 一起删，点「彻底卸载（含 BepInEx）」。
 
 
 二、使用
@@ -31,11 +38,11 @@ CTS Studio  —— 一键部署说明
 
 三、卸载
 --------
-  双击  卸载.bat  —— 只删除 CtsAgent.dll，BepInEx 本体保留
-                     （避免影响你其他的 mod）
+  软件里：「设置」→「游戏集成」→「卸载插件」——
+  只删除 CtsAgent.dll，BepInEx 本体保留（避免影响你其他的 mod）。
 
-  要连 BepInEx 一起删除：
-      卸载.bat  -RemoveBepInEx
+  要连 BepInEx 一起删除：点「彻底卸载（含 BepInEx）」，
+  或运行包内的 卸载.bat -RemoveBepInEx
 
 
 四、常见问题

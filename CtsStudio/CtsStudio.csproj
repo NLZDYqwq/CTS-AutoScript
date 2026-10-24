@@ -10,7 +10,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>CtsStudio</AssemblyName>
     <RootNamespace>CtsStudio</RootNamespace>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
@@ -27,6 +27,15 @@
   <!-- www 静态资源随程序输出（排除调试期的预览快照 _v_*.html 与截图目录 _check） -->
   <ItemGroup>
     <None Include="www\**\*" Exclude="www\_v_*.html;www\_check\**\*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- BepInEx 官方包随程序输出：一键安装前置时解压到游戏目录。
+       Condition 保证仓库里缺这个二进制时构建仍然成功（发行包另配）。 -->
+  <ItemGroup>
+    <None Include="..\deploy\third_party\BepInEx_win_x64_5.4.23.5.zip"
+          Link="third_party\BepInEx_win_x64_5.4.23.5.zip"
+          CopyToOutputDirectory="PreserveNewest"
+          Condition="Exists('..\deploy\third_party\BepInEx_win_x64_5.4.23.5.zip')" />
   </ItemGroup>
 
 </Project>

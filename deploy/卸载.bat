@@ -3,7 +3,7 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
-title CTS Studio - 卸载
+title CTS AutoScript - 卸载
 
 echo.
 echo   即将卸载 CtsAgent（游戏内插件）。

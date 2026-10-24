@@ -14,10 +14,18 @@
 .DS_Store
 .vs/
 .vscode/
+/_*.cs
 /_*.js
+/_*.json
 /_*.png
 /_*.ps1
 /_*.py
+/_*.txt
+# 反编译工具与解出的游戏源码（含版权内容，不入库）
+/_decomp/
+/_decomp_out/
+# 根目录截图（测试产物）
+/*.png
 /_backup/
 /_probe_boost/
 CtsStudio/_check/

@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CTS Studio</title>
+  <title>CTS AutoScript</title>
   <!--
-    CTS Studio —— 《从细胞到奇点》存档浏览 / 代理控制工具
+    CTS AutoScript —— 《从细胞到奇点》自动化工具箱
     纯静态 UI 外壳：不引用任何外部 CDN 资源，图标全部为内联 SVG。
     由 WPF + WebView2 宿主承载；若宿主不可用（例如直接用浏览器打开），
     app.js 会自动回退到 mock.js 的假数据进入「预览模式」。
@@ -25,31 +25,12 @@
         </svg>
       </div>
       <div class="brand-text">
-        <div class="brand-name">CTS Studio</div>
-        <div class="brand-sub">Cell to Singularity Toolbox</div>
+        <div class="brand-name">CTS AutoScript</div>
+        <div class="brand-sub">Cell to Singularity 自动化工具箱</div>
       </div>
     </div>
 
     <nav class="nav" id="nav">
-      <button class="nav-item is-active" data-view="overview">
-        <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
-          <rect x="2" y="2" width="6" height="6" rx="1.6"></rect><rect x="10" y="2" width="6" height="6" rx="1.6"></rect>
-          <rect x="2" y="10" width="6" height="6" rx="1.6"></rect><rect x="10" y="10" width="6" height="6" rx="1.6"></rect>
-        </svg>
-        <span>概览</span>
-      </button>
-      <button class="nav-item" data-view="items">
-        <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
-          <path d="M9 2.2l6.3 3.3v7L9 15.8l-6.3-3.3v-7z"></path><path d="M2.7 5.5L9 8.8l6.3-3.3M9 8.8v7"></path>
-        </svg>
-        <span>道具</span>
-      </button>
-      <button class="nav-item" data-view="timers">
-        <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-          <circle cx="9" cy="9.2" r="6.6"></circle><path d="M9 5.4v4l2.6 1.6"></path>
-        </svg>
-        <span>计时器</span>
-      </button>
       <button class="nav-item" data-view="functions">
         <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
           <path d="M6.6 15.2c1.5 0 2.1-.8 2.5-2.5l1.9-8.9c.4-1.7 1-2.5 2.5-2.5"></path>
@@ -129,6 +110,12 @@
         </svg>
         <span>日志</span>
       </button>
+      <button class="nav-item" data-view="news" id="navNews">
+        <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 14.2V3.8h7.2l2.8 2.8v7.6z"></path><path d="M10.8 3.8v3h3"></path><path d="M6.2 9h5.6M6.2 11.6h3.6"></path>
+        </svg>
+        <span>更新</span>
+      </button>
       <button class="nav-item" data-view="settings">
         <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
           <path d="M2.5 5.5h13M2.5 12.5h13"></path><circle cx="7" cy="5.5" r="2"></circle><circle cx="12" cy="12.5" r="2"></circle>
@@ -141,7 +128,7 @@
       <div class="preview-badge" id="previewBadge" hidden>
         <span class="preview-dot"></span>预览模式 · Mock 数据
       </div>
-      <div class="sidebar-version" id="sidebarVersion">v1.1.0</div>
+      <div class="sidebar-version" id="sidebarVersion">v1.2.0<span class="ver-dot" id="sidebarVerDot" hidden></span></div>
     </div>
   </aside>
 
@@ -151,8 +138,8 @@
     <!-- 顶部标题栏 + 连接状态 -->
     <header class="topbar">
       <div class="topbar-left">
-        <h1 class="topbar-title" id="viewTitle">概览</h1>
-        <p class="topbar-sub" id="viewSub">存档概览与游戏连接状态</p>
+        <h1 class="topbar-title" id="viewTitle">自动点击</h1>
+        <p class="topbar-sub" id="viewSub">游戏内的自动化工具集合</p>
       </div>
       <div class="topbar-right">
         <div class="conn" id="connBadge" title="游戏连接状态">
@@ -165,7 +152,8 @@
     <div class="content" id="content">
 
       <!-- ---------------------- 概览 ---------------------- -->
-      <section class="view is-active" data-view="overview">
+      <!-- 概览 / 道具 / 计时器：已从侧栏摘除，DOM 保留以便回滚（hidden 保证不可达） -->
+      <section class="view" data-view="overview" hidden>
         <div class="stat-grid">
           <div class="stat-card">
             <div class="stat-label">存档条目总数</div>
@@ -219,7 +207,7 @@
       </section>
 
       <!-- ---------------------- 道具 ---------------------- -->
-      <section class="view" data-view="items">
+      <section class="view" data-view="items" hidden>
         <div class="toolbar">
           <div class="toolbar-left">
             <div class="search-field">
@@ -278,7 +266,7 @@
       </section>
 
       <!-- ---------------------- 计时器 ---------------------- -->
-      <section class="view" data-view="timers">
+      <section class="view" data-view="timers" hidden>
         <div class="toolbar">
           <div class="toolbar-left">
             <span class="meta-text" id="timerCount">共 0 个计时器</span>
@@ -481,7 +469,7 @@
           <div class="auto-row">
             <div class="auto-label">
               <strong>最近决策</strong>
-              <span class="auto-state">代理最近一次自动行为</span>
+              <span class="auto-state">最近一次自动操作</span>
             </div>
             <div class="auto-control">
               <code class="fn-code" id="lastAutoActionReward" data-probe>—</code>
@@ -550,7 +538,7 @@
               </button>
               <div class="agent-main-side">
                 <div class="agent-sub" id="fnState-autoBuyUpgrade" data-probe>已停止</div>
-                <div class="agent-sub agent-sub-detail" id="fnDetail-autoBuyUpgrade" data-probe>只买 UPGRADE 与 UPGRADE_TECH</div>
+                <div class="agent-sub agent-sub-detail" id="fnDetail-autoBuyUpgrade" data-probe>已买 0 项</div>
               </div>
             </div>
 
@@ -581,7 +569,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>最近决策</strong>
-                  <span class="auto-state">代理最近一次自动行为</span>
+                  <span class="auto-state">最近一次自动操作</span>
                 </div>
                 <div class="auto-control">
                   <code class="fn-code" id="lastAutoAction" data-probe>—</code>
@@ -1003,10 +991,49 @@
         </div>
       </section>
 
+      <!-- ---------------------- 更新 ---------------------- -->
+      <section class="view" data-view="news">
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">当前版本</h2>
+            <div class="card-actions"><button class="btn btn-sm" id="newsCheckBtn">检查更新</button></div>
+          </div>
+          <div class="auto-row">
+            <div class="auto-label">
+              <strong id="newsAppName">CTS AutoScript</strong>
+              <span id="newsAppSub">Cell to Singularity 自动化工具箱</span>
+            </div>
+            <div class="auto-control"><span class="fn-value mono" id="newsVersion">v1.2.0</span></div>
+          </div>
+          <p class="hint" id="newsUpdateText">尚未检查</p>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2 class="card-title">更新内容</h2></div>
+          <div id="newsChangelog"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2 class="card-title">功能一览</h2></div>
+          <div class="fn-intro"><span class="fn-intro-name">自动点击</span><span class="fn-intro-text">帮你按住点击节奏，货币一直在涨。</span></div>
+          <div class="fn-intro"><span class="fn-intro-name">自动领奖励</span><span class="fn-intro-text">加速、机器人与离线奖励到点就领，不用守着弹窗。</span></div>
+          <div class="fn-intro"><span class="fn-intro-name">自动机器人</span><span class="fn-intro-text">机器人充满即用，按你选的币种自动续能。</span></div>
+          <div class="fn-intro"><span class="fn-intro-name">购买 · 进化技术</span><span class="fn-intro-text">只在进化/技术面板内出手，跳过买不起和未解锁的条目。</span></div>
+          <div class="fn-intro"><span class="fn-intro-name">购买 · 生命文明</span><span class="fn-intro-text">列表由游戏研究树推导，新条目自动入列，可选按成本或按性价比排序。</span></div>
+          <div class="fn-intro"><span class="fn-intro-name">自动重启</span><span class="fn-intro-text">出现「建议重新启动」提示时跳过动画直接重启，重启后把现实币花在现实引擎升级上。</span></div>
+          <div class="fn-intro"><span class="fn-intro-name">自动现实引擎</span><span class="fn-intro-text">按系统推荐切换目标，场上能升级的直接升。</span></div>
+        </div>
+      </section>
+
+      <!-- ---------------------- 日志 ---------------------- -->
       <section class="view" data-view="logs">
         <div class="toolbar">
           <div class="toolbar-left">
             <span class="meta-text" id="logCount">0 条</span>
+            <div class="segmented" id="logLevelSeg">
+              <button data-log="normal" class="is-active">普通</button>
+              <button data-log="detail">详细</button>
+            </div>
           </div>
           <div class="toolbar-right">
             <label class="check-inline"><input type="checkbox" id="logAutoScroll" checked> 自动滚动</label>
@@ -1052,10 +1079,23 @@
           <label class="switch-row">
             <span class="switch-text">
               <span class="switch-title">启动时自动载入最新存档</span>
-              <span class="switch-desc">启动 CTS Studio 后自动解析存档目录中修改时间最新的文件。</span>
+              <span class="switch-desc">启动 CTS AutoScript 后自动解析存档目录中修改时间最新的文件。</span>
             </span>
             <span class="switch"><input type="checkbox" id="autoLoad" checked><span class="switch-track"></span></span>
           </label>
+          <dl class="kv">
+            <div class="kv-row"><dt>游戏目录</dt><dd class="mono" id="setGameDir">—</dd></div>
+            <div class="kv-row"><dt>BepInEx</dt><dd id="setBepinexState">—</dd></div>
+            <div class="kv-row"><dt>插件</dt><dd id="setPluginState">—</dd></div>
+            <div class="kv-row"><dt>WebView2</dt><dd id="setWebviewState">—</dd></div>
+          </dl>
+          <p class="hint">首次使用请先安装前置，安装进度会实时写入日志页。</p>
+          <div class="field-row">
+            <button class="btn" id="prereqInstallBtn">一键安装前置</button>
+            <button class="btn btn-ghost" id="prereqUninstallBtn">卸载插件</button>
+            <button class="btn btn-ghost" id="prereqUninstallAllBtn">彻底卸载（含 BepInEx）</button>
+            <button class="btn btn-ghost" id="prereqRecheckBtn">重新检测</button>
+          </div>
         </div>
 
         <div class="card">
@@ -1063,7 +1103,7 @@
           <label class="switch-row">
             <span class="switch-text">
               <span class="switch-title">干跑模式</span>
-              <span class="switch-desc">只算不做：日志照写，但点击与购买都不真正落地。</span>
+              <span class="switch-desc">只看流程不动手：日志照常记录，点击与购买都不会真正执行。</span>
             </span>
             <span class="switch" id="dryRunToggle"><input type="checkbox" id="dryRunToggleInput"><span class="switch-track"></span></span>
           </label>
@@ -1084,10 +1124,23 @@
         <div class="card">
           <div class="card-head"><h2 class="card-title">关于</h2></div>
           <dl class="kv">
-            <div class="kv-row"><dt>版本</dt><dd id="aboutVersion">v1.1.0</dd></div>
+            <div class="kv-row"><dt>软件</dt><dd id="aboutName">CTS AutoScript</dd></div>
+            <div class="kv-row"><dt>版本</dt><dd id="aboutVersion">v1.2.0</dd></div>
             <div class="kv-row"><dt>宿主连接</dt><dd id="aboutHost">未检测到 WebView2 宿主</dd></div>
             <div class="kv-row"><dt>数据来源</dt><dd id="aboutSource">—</dd></div>
           </dl>
+          <div class="auto-row">
+            <div class="auto-label">
+              <strong>更新源</strong>
+              <span class="auto-state">填发布页的 owner/repo，检查更新时从这里读取版本说明。</span>
+            </div>
+            <div class="auto-control">
+              <div class="field-inline">
+                <input class="input input-sm mono" id="updateRepoInput" type="text" placeholder="owner/repo" aria-label="更新源">
+                <button class="btn btn-ghost btn-sm" id="updateRepoSaveBtn">保存</button>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 

@@ -1,5 +1,5 @@
 /* ============================================================================
-   CTS Studio — 前端逻辑
+   CTS AutoScript — 前端逻辑
    ----------------------------------------------------------------------------
    职责：
      1. 与 WebView2 宿主通信（收/发 JSON 消息）；
@@ -30,8 +30,24 @@
 
   /** 全局状态（单一数据源，渲染函数只读它） */
   var state = {
-    view: 'overview',
+    view: 'agent',
     connected: false,
+
+    // 软件信息（宿主 appInfo 消息覆盖；没有宿主时用这里的默认值）
+    appInfo: {
+      name: 'CTS AutoScript',
+      version: '1.2.0',
+      subtitle: 'Cell to Singularity 自动化工具箱'
+    },
+
+    // 前置组件状态（宿主 prereqStatus 消息覆盖）
+    prereq: {
+      gameDir: '', bepinex: false, plugin: false,
+      webview2: false, agentVersion: '', message: ''
+    },
+
+    // 最近一次更新检查结果（宿主 updateResult 消息覆盖）
+    update: null,
 
     // 存档（单存档模型：同一时刻只载入一份）
     saveDir: '',
@@ -69,6 +85,7 @@
     // 日志
     logs: [],
     logAutoScroll: true,
+    logLevel: 'normal',      // normal = 只看普通日志 | detail = 连详细日志一起看
 
     // 设置
     // 默认 light：Claude 风格本身就是暖白浅色，跟随系统在深色 Windows 上会变黑底，
@@ -170,8 +187,8 @@
         log('ERROR', '发送消息到宿主失败：' + err.message);
       }
     } else {
-      // 预览模式：不报错，仅记录，方便调试协议
-      log('INFO', '[预览] 模拟发送 → ' + json);
+      // 预览模式没有宿主：把信道内容记为详细日志，普通档不打扰
+      log('INFO', '（预览）发往宿主的消息：' + json, null, true);
     }
   }
 
@@ -364,7 +381,11 @@
       case 'agentData':    applyGardenData(msg.payload); break;
       case 'saveLoaded':   applySaveLoaded(msg); break;
       case 'saveDir':      applySaveDir(msg); break;
-      case 'log':          log(msg.level || 'INFO', msg.message || '', msg.time); break;
+      case 'log':          log(msg.level || 'INFO', msg.message || '', msg.time, !!msg.detail); break;
+      case 'appInfo':      applyAppInfo(msg); break;
+      case 'prereqStatus': applyPrereqStatus(msg); break;
+      case 'prereqProgress': applyPrereqProgress(msg); break;
+      case 'updateResult': applyUpdateResult(msg); break;
       case 'error':        log('ERROR', msg.message || '宿主返回未知错误'); toast(msg.message || '发生错误', 'error'); break;
       case 'probeRequest': reportProbe(msg.reason || 'host'); break;
       case 'probeScroll':
@@ -537,13 +558,17 @@
 
   var LOG_LIMIT = 2000;   // 日志上限，避免长时间运行后 DOM 无限增长
 
-  function log(level, message, time) {
+  function log(level, message, time, detail) {
     level = (level || 'INFO').toUpperCase();
     if (['INFO', 'WARN', 'ERROR'].indexOf(level) < 0) level = 'INFO';
-    state.logs.push({ level: level, message: String(message), time: time || nowTime() });
+    state.logs.push({
+      level: level,
+      message: String(message),
+      time: time || nowTime(),
+      detail: !!detail
+    });
     if (state.logs.length > LOG_LIMIT) state.logs.splice(0, state.logs.length - LOG_LIMIT);
     appendLogLine(state.logs[state.logs.length - 1]);
-    updateLogCount();
   }
 
   function appendLogLine(entry) {
@@ -553,22 +578,57 @@
     if (empty) empty.remove();
 
     var line = document.createElement('div');
-    line.className = 'log-line log-' + entry.level;
+    line.className = 'log-line log-' + entry.level + (entry.detail ? ' is-detail' : '');
     line.innerHTML =
       '<span class="log-time">' + esc(entry.time) + '</span>' +
       '<span class="log-level">' + esc(entry.level) + '</span>' +
       '<span class="log-msg">' + esc(entry.message) + '</span>';
     view.appendChild(line);
 
+    // 新行按当前档位决定是否显示：普通档下详细日志直接收起
+    if (entry.detail && state.logLevel === 'normal') line.style.display = 'none';
+
     // 控制 DOM 节点数量
     while (view.childElementCount > LOG_LIMIT) view.removeChild(view.firstElementChild);
 
+    updateLogCount();
     if (state.logAutoScroll) view.scrollTop = view.scrollHeight;
+  }
+
+  /** 当前档位下应显示的日志条数（普通档不数 is-detail 的行） */
+  function visibleLogCount() {
+    if (state.logLevel !== 'normal') return state.logs.length;
+    var n = 0;
+    for (var i = 0; i < state.logs.length; i++) if (!state.logs[i].detail) n++;
+    return n;
   }
 
   function updateLogCount() {
     var el = $('#logCount');
-    if (el) el.textContent = formatInt(state.logs.length) + ' 条';
+    if (el) el.textContent = formatInt(visibleLogCount()) + ' 条';
+  }
+
+  /** 统一按当前档位显示 / 收起详细日志行（样式在 styles.css 的 .log-line.is-detail） */
+  function updateLogVisibility() {
+    var view = $('#logView');
+    if (view) {
+      $$('.log-line', view).forEach(function (line) {
+        var hide = state.logLevel === 'normal' && line.classList.contains('is-detail');
+        line.style.display = hide ? 'none' : '';
+      });
+      if (state.logAutoScroll) view.scrollTop = view.scrollHeight;
+    }
+    $$('#logLevelSeg [data-log]').forEach(function (b) {
+      var on = b.getAttribute('data-log') === state.logLevel;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    updateLogCount();
+  }
+
+  function setLogLevel(level) {
+    state.logLevel = (level === 'detail') ? 'detail' : 'normal';
+    updateLogVisibility();
   }
 
   function clearLogs() {
@@ -594,8 +654,9 @@
     garden:    { title: '自动购买 · 生命 / 文明', sub: '按逐项配置购买生命与文明' },
     reboot:    { title: '自动重启', sub: '就绪时自动重启模拟，重启后买现实升级' },
     predict:   { title: '自动现实引擎', sub: '跟随游戏推荐目标自动研究，满级自动升级' },
-    logs:      { title: '日志',   sub: '宿主与运行时的诊断输出' },
-    settings:  { title: '设置',   sub: '存档位置、外观与游戏集成' }
+    news:      { title: '更新',   sub: '版本信息、更新内容与功能一览' },
+    logs:      { title: '日志',   sub: '运行记录，可切换普通 / 详细两档' },
+    settings:  { title: '设置',   sub: '存档位置、外观、游戏集成与更新源' }
   };
 
   /** 一级标签 → 它的次级标签列表（「函数」下面挂着自动点击等工具） */
@@ -805,8 +866,11 @@
    */
   function syncFnToggle(id, on, connected, s, item) {
     var cur = s || lastAgentStatus || {};
-    var btnText = fnToggleText(on);
     var stateText = (item && item.state) ? item.state : fnStateText(id, cur, on);
+    // 非主模拟时宿主会把这个函数临时暂停（on=false），但用户的开关设置没变。
+    // 按钮上写「已停止」会让人以为是自己关的，所以按宿主给的暂停态单独显示。
+    var paused = stateText.indexOf("已暂停") === 0;
+    var btnText = paused ? "已暂停" : fnToggleText(on);
 
     var btn = $("#fnBigToggle-" + id);
     if (btn) {
@@ -1658,7 +1722,9 @@
       b.classList.toggle('is-active', b.getAttribute('data-view') === name);
     });
     $$('.view').forEach(function (v) {
-      v.classList.toggle('is-active', v.getAttribute('data-view') === name);
+      // 带 hidden 的视图（概览 / 道具 / 计时器）已从界面摘除，永远不点亮
+      var reachable = !v.hasAttribute('hidden');
+      v.classList.toggle('is-active', reachable && v.getAttribute('data-view') === name);
     });
 
     $('#viewTitle').textContent = VIEW_META[name].title;
@@ -1668,6 +1734,7 @@
     if (isFunctionView(name)) send({ type: 'agent', command: 'refreshStatus' });
     if (name === 'garden') loadGardenList();
     if (name === 'timers') renderTimers();
+    if (name === 'news') { renderAppInfo(); renderUpdateText(); renderChangelog(); }
 
     // 切换视图后把内容区滚回顶部：
     // 从长页面（如道具表）切到短页面时，残留的滚动位置会让新页面从中段开始显示，
@@ -2200,8 +2267,300 @@
     }
     $('#detectGame').checked = state.settings.detectGame;
     $('#autoLoad').checked = state.settings.autoLoad;
-    $('#aboutVersion').textContent = (window.CTS_MOCK && IS_PREVIEW) ? window.CTS_MOCK.version : 'v0.1.0';
+    // 版本号统一由宿主 appInfo 驱动（无宿主时用 state.appInfo 的默认 1.2.0）
+    $('#aboutVersion').textContent = 'v' + state.appInfo.version;
     renderConnUI();
+  }
+
+  /* ========================================================================
+     九·五、更新页与前置组件
+     ------------------------------------------------------------------------
+     - appInfo      → 软件名 / 版本 / 副标题（#newsAppName、#aboutVersion 等）
+     - prereqStatus → 前置组件检测结果（设置页「游戏集成」卡）
+     - prereqProgress → 安装过程逐条推送，只进日志页
+     - updateResult → 版本检查结果，available 时插一条置顶的更新记录
+     ====================================================================== */
+
+  /** 内置更新内容（写死在前端；版本新的排前面） */
+  var NEWS_RELEASES = [
+    {
+      version: '1.2.0',
+      date: '2026-10-24',
+      items: [
+        '函数区支持自动重启与自动现实引擎。',
+        '自动升级只购买研究树内的条目，不再买表外的残留项。',
+        '生命 / 文明列表改为按游戏研究树自动推导，并与配置自动同步。',
+        '自动购买支持推图模式与按效率排序。',
+        '日志分为普通 / 详细两档，默认只显示普通日志。',
+        '软件更名为 CTS AutoScript。'
+      ]
+    }
+  ];
+
+  /** 软件信息落地：名字、版本、副标题，全部 textContent，不拼 HTML */
+  function applyAppInfo(msg) {
+    state.appInfo = {
+      name: msg.name || state.appInfo.name,
+      version: String(msg.version || state.appInfo.version).replace(/^v/i, ''),
+      subtitle: msg.subtitle || state.appInfo.subtitle
+    };
+    renderAppInfo();
+  }
+
+  function renderAppInfo() {
+    var info = state.appInfo;
+    var ver = 'v' + info.version;
+
+    var nameEl = $('#aboutName');
+    if (nameEl) nameEl.textContent = info.name;
+    var aboutVer = $('#aboutVersion');
+    if (aboutVer) aboutVer.textContent = ver;
+    var sideVer = $('#sidebarVersion');
+    if (sideVer) {
+      // 红点是 #sidebarVersion 的子元素，写 textContent 会连它一起清掉，先记下状态再补回
+      var oldDot = $('#sidebarVerDot');
+      var dotHidden = oldDot ? oldDot.hidden : true;
+      sideVer.textContent = ver;
+      var dot = document.createElement('span');
+      dot.className = 'ver-dot';
+      dot.id = 'sidebarVerDot';
+      dot.hidden = dotHidden;
+      sideVer.appendChild(dot);
+    }
+
+    var nName = $('#newsAppName');
+    if (nName) nName.textContent = info.name;
+    var nSub = $('#newsAppSub');
+    if (nSub) nSub.textContent = info.subtitle;
+    var nVer = $('#newsVersion');
+    if (nVer) nVer.textContent = ver;
+  }
+
+  /** 侧栏版本红点：有可用更新时亮起 */
+  function setVersionDot(on) {
+    var dot = $('#sidebarVerDot');
+    if (dot) dot.hidden = !on;
+  }
+
+  /** 前置组件状态 → 设置页四行只读文本 */
+  function applyPrereqStatus(msg) {
+    state.prereq = {
+      gameDir: msg.gameDir || '',
+      bepinex: !!msg.bepinex,
+      plugin: !!msg.plugin,
+      webview2: !!msg.webview2,
+      agentVersion: msg.agentVersion || '',
+      message: msg.message || ''
+    };
+    renderPrereqStatus();
+    // 安装 / 卸载流程的收尾状态也是一份日志，方便回查
+    if (state.prereq.message) log('INFO', state.prereq.message);
+  }
+
+  function prereqFlagText(ok) {
+    return ok ? '已安装' : '未安装';
+  }
+
+  function renderPrereqStatus() {
+    var p = state.prereq;
+    var dirEl = $('#setGameDir');
+    if (dirEl) dirEl.textContent = p.gameDir || '未检测到游戏目录';
+    var be = $('#setBepinexState');
+    if (be) be.textContent = prereqFlagText(p.bepinex);
+    var pl = $('#setPluginState');
+    if (pl) pl.textContent = prereqFlagText(p.plugin) + (p.agentVersion ? ' · v' + p.agentVersion : '');
+    var wv = $('#setWebviewState');
+    if (wv) wv.textContent = prereqFlagText(p.webview2);
+  }
+
+  /** 安装过程逐条推送：只写日志页，不弹窗 */
+  function applyPrereqProgress(msg) {
+    var level = (msg.level || 'info').toUpperCase();
+    if (level !== 'WARN' && level !== 'ERROR') level = 'INFO';
+    var phase = msg.phase ? msg.phase + '：' : '';
+    // 宿主侧 Prereq.Step 已经把每一行写进 HostLog（普通档），这里再记一次会全文重复，
+    // 所以只在没有宿主的浏览器预览里自己补一条。
+    if (IS_PREVIEW) log(level, phase + (msg.text || ''), null, true);
+    if (msg.done) {
+      prereqBusy = false;
+      // 成功时宿主已经打过「完成：…」和「一键安装前置完成：…」，这里再补一句只是重复；
+      // 失败才需要一条收尾提示（宿主那句 Result.Message 可能比 Step 文本更短）。
+      if (!msg.ok) {
+        log('WARN', (msg.phase || '安装') + '未完成');
+        if (msg.text) toast(msg.text, 'warn');
+      }
+    }
+  }
+
+  /** 渲染更新内容列表：内置记录 + （有新版时）置顶一条 */
+  function renderChangelog() {
+    var box = $('#newsChangelog');
+    if (!box) return;
+    box.textContent = '';
+
+    var list = NEWS_RELEASES.slice();
+    var upd = state.update;
+    if (upd && upd.state === 'available' && upd.latest) {
+      list.unshift({
+        version: upd.latest,
+        date: '最新',
+        isNew: true,
+        message: upd.message || '有新版本可以更新。',
+        url: upd.url || ''
+      });
+    }
+
+    list.forEach(function (rel) {
+      var wrap = document.createElement('div');
+      wrap.className = 'news-release' + (rel.isNew ? ' is-new' : '');
+
+      var head = document.createElement('div');
+      head.className = 'news-release-head';
+      var v = document.createElement('span');
+      v.className = 'news-release-ver';
+      v.textContent = 'v' + String(rel.version).replace(/^v/i, '');
+      var d = document.createElement('span');
+      d.className = 'news-release-date';
+      d.textContent = rel.date || '';
+      head.appendChild(v);
+      head.appendChild(d);
+      wrap.appendChild(head);
+
+      if (rel.message) {
+        var p = document.createElement('p');
+        p.className = 'hint';
+        p.textContent = rel.message;
+        wrap.appendChild(p);
+      }
+
+      if (rel.items && rel.items.length) {
+        var ul = document.createElement('ul');
+        rel.items.forEach(function (text) {
+          var li = document.createElement('li');
+          li.textContent = text;
+          ul.appendChild(li);
+        });
+        wrap.appendChild(ul);
+      }
+
+      if (rel.url) {
+        var a = document.createElement('a');
+        a.className = 'news-release-link';
+        a.href = rel.url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = '前往下载';
+        wrap.appendChild(a);
+      }
+
+      box.appendChild(wrap);
+    });
+  }
+
+  /** 结果行文案（默认「尚未检查」） */
+  function renderUpdateText() {
+    var el = $('#newsUpdateText');
+    if (!el) return;
+    var upd = state.update;
+    if (!upd) { el.textContent = '尚未检查'; return; }
+
+    var cur = 'v' + String(upd.current || state.appInfo.version).replace(/^v/i, '');
+    // 宿主的 message 已是完整句子（「发现新版本 1.143.1（当前 1.2.0）」），再拼前缀会重复两遍
+    if (upd.state === 'available') {
+      el.textContent = upd.message || ('发现新版本 v' + String(upd.latest).replace(/^v/i, '') +
+        '（当前 ' + cur + '）');
+    } else if (upd.state === 'latest') {
+      el.textContent = upd.message || ('已是最新版本（' + cur + '）');
+    } else if (upd.state === 'unconfigured') {
+      el.textContent = '尚未配置更新源，请到「设置 · 关于」填写 owner/repo。';
+    } else if (upd.state === 'error') {
+      el.textContent = upd.message || '检查更新失败：未知错误';
+    } else {
+      el.textContent = upd.message || '尚未检查';
+    }
+  }
+
+  function applyUpdateResult(msg) {
+    endCheckUpdate();          // 收到结果即复原「检查更新」按钮
+    state.update = {
+      state: msg.state || 'error',
+      current: msg.current || state.appInfo.version,
+      latest: msg.latest || '',
+      url: msg.url || '',
+      message: msg.message || ''
+    };
+
+    var upd = state.update;
+    setVersionDot(upd.state === 'available');
+    renderUpdateText();
+    renderChangelog();
+
+    if (upd.state === 'available') {
+      log('INFO', '发现新版本 v' + String(upd.latest).replace(/^v/i, '') + '，可在「更新」页查看说明。');
+    } else if (upd.state === 'latest') {
+      log('INFO', '已是最新版本（v' + String(upd.current).replace(/^v/i, '') + '）。');
+    } else if (upd.state === 'error') {
+      log('WARN', '检查更新失败：' + (upd.message || '未知错误'));
+    } else if (upd.state === 'unconfigured') {
+      log('WARN', '尚未配置更新源，检查更新被跳过。');
+    }
+  }
+
+  /** 「检查更新」按钮的忙碌标志（闭包变量，disabled 会被 setFnBodyEnabled 清掉，不能用） */
+  var checkUpdateBusy = false;
+  var checkUpdateTimer = null;
+
+  function endCheckUpdate() {
+    if (checkUpdateTimer) { clearTimeout(checkUpdateTimer); checkUpdateTimer = null; }
+    checkUpdateBusy = false;
+    var btn = $('#newsCheckBtn');
+    if (btn) { btn.textContent = '检查更新'; btn.removeAttribute('disabled'); }
+  }
+
+  function startCheckUpdate() {
+    if (checkUpdateBusy) return;
+    checkUpdateBusy = true;
+    var btn = $('#newsCheckBtn');
+    if (btn) btn.textContent = '检查中…';
+    log('INFO', '正在检查更新…');
+
+    // 预览模式没有宿主，用 mock 的结果演示整条链路
+    if (IS_PREVIEW && window.CTS_MOCK && window.CTS_MOCK.updateResult) {
+      setTimeout(function () {
+        applyUpdateResult(window.CTS_MOCK.updateResult);
+      }, 400);
+      return;
+    }
+
+    send({ type: 'checkUpdate' });
+    // 15 秒还没等到 updateResult 就复原按钮，避免一直卡在「检查中」
+    checkUpdateTimer = setTimeout(function () {
+      if (!checkUpdateBusy) return;
+      endCheckUpdate();
+      toast('检查更新超时，请稍后重试', 'warn');
+    }, 15000);
+  }
+
+  /** 前置组件按钮的忙碌标志：安装 / 卸载同一时刻只允许一个在跑 */
+  var prereqBusy = false;
+
+  function runPrereq(payload, label) {
+    if (prereqBusy) { toast('正在' + label + '，请等待当前流程结束', 'warn'); return; }
+    prereqBusy = true;
+    log('INFO', '开始' + label + '…');
+
+    // 预览模式：没有宿主，只演示进度行与结束行
+    if (IS_PREVIEW) {
+      applyPrereqProgress({ phase: label, text: '当前是浏览器预览，不会真的改动游戏目录。', done: false });
+      setTimeout(function () {
+        applyPrereqProgress({ phase: label, text: '演示结束。', done: true, ok: true });
+      }, 600);
+      return;
+    }
+
+    send(payload);
+    // prereqProgress 的 done:true 那条会解除忙碌；同时兜底 3 分钟自解锁
+    setTimeout(function () { prereqBusy = false; }, 180000);
   }
 
   /* ========================================================================
@@ -2401,6 +2760,53 @@
       state.logAutoScroll = e.target.checked;
     });
 
+    // 日志两档：普通 / 详细
+    $$('#logLevelSeg [data-log]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        setLogLevel(b.getAttribute('data-log'));
+      });
+    });
+
+    /* —— 更新页 —— */
+    if ($('#newsCheckBtn')) {
+      $('#newsCheckBtn').addEventListener('click', function () {
+        startCheckUpdate();
+      });
+    }
+
+    /* —— 设置：前置组件安装 / 卸载 / 重新检测 —— */
+    if ($('#prereqInstallBtn')) {
+      $('#prereqInstallBtn').addEventListener('click', function () {
+        runPrereq({ type: 'installPrereq' }, '安装前置组件');
+      });
+    }
+    if ($('#prereqUninstallBtn')) {
+      $('#prereqUninstallBtn').addEventListener('click', function () {
+        runPrereq({ type: 'uninstallPrereq', mode: 'plugin' }, '卸载插件');
+      });
+    }
+    if ($('#prereqUninstallAllBtn')) {
+      $('#prereqUninstallAllBtn').addEventListener('click', function () {
+        runPrereq({ type: 'uninstallPrereq', mode: 'all' }, '彻底卸载');
+      });
+    }
+    if ($('#prereqRecheckBtn')) {
+      $('#prereqRecheckBtn').addEventListener('click', function () {
+        log('INFO', '正在重新检测前置组件…');
+        send({ type: 'checkPrereq' });
+      });
+    }
+
+    /* —— 设置：更新源 —— */
+    if ($('#updateRepoSaveBtn')) {
+      $('#updateRepoSaveBtn').addEventListener('click', function () {
+        var repo = ($('#updateRepoInput').value || '').trim();
+        send({ type: 'setUpdateRepo', repo: repo });
+        log('INFO', repo ? '更新源已设为：' + repo : '更新源已清空');
+        toast('已保存', 'ok');
+      });
+    }
+
     /* —— 设置 —— */
     $('#pickSaveDirBtn').addEventListener('click', function () {
       send({ type: 'pickSaveDir' });
@@ -2450,10 +2856,10 @@
     /* —— 快捷键：Ctrl+1..7 切换视图 —— */
     document.addEventListener('keydown', function (e) {
       if (!e.ctrlKey) return;
+      // 概览 / 道具 / 计时器已从界面摘除，快捷键改按新的侧栏顺序排
       var map = {
-        '1': 'overview', '2': 'items', '3': 'timers', '4': 'functions',
-        '5': 'agent', '6': 'logs', '7': 'settings'
-      };
+        '1': 'functions', '2': 'agent', '3': 'logs', '4': 'news', '5': 'settings'
+      };   // 与侧栏顺序一致：函数(2 落到自动点击) / 日志 / 更新 / 设置
       var target = map[e.key];
       if (target && VIEW_META[target]) {
         e.preventDefault();
@@ -2522,7 +2928,7 @@
     if (previewTimer) { clearInterval(previewTimer); previewTimer = null; }
 
     if (run) {
-      log('INFO', '[预览] 代理已启动（模拟数据，不会真的点击游戏）');
+      log('INFO', '（预览）自动点击已开启，这里只演示数据变化。');
       previewTimer = setInterval(function () {
         var a = state.agent;
         if (!a.running) return;
@@ -2542,10 +2948,10 @@
 
     var badge = $('#previewBadge');
     if (badge) badge.hidden = false;
-    document.title = 'CTS Studio（预览模式）';
+    document.title = 'CTS AutoScript（预览模式）';
 
-    log('WARN', '未检测到 WebView2 宿主，已切换到「预览模式」，使用 mock.js 的示例数据。');
-    log('INFO', '如需真实数据，请通过 CTS Studio 桌面程序（WPF + WebView2）打开本页面。');
+    log('WARN', '当前是浏览器预览：界面用的是示例数据，操作不会作用到游戏。');
+    log('INFO', '要看真实数据，请打开 CTS AutoScript 桌面程序。');
 
     var mock = window.CTS_MOCK;
     if (!mock) {
@@ -2557,13 +2963,17 @@
     state.saveDir = mock.saveDir;
     state.settings.detectGame = true;
 
+    // 预览也给一份软件信息与前置状态，界面不会留空
+    if (mock.appInfo) applyAppInfo(mock.appInfo);
+    if (mock.prereqStatus) applyPrereqStatus(mock.prereqStatus);
+
     // 载入示例存档
     applySaveLoaded({ type: 'saveLoaded', path: mock.save.path, data: mock.save });
 
     applyAgentStatus(mock.agentStatus);
 
     (mock.logs || []).forEach(function (l) {
-      log(l.level, l.message, l.time);
+      log(l.level, l.message, l.time, !!l.detail);
     });
 
     log('INFO', '预览数据就绪：' + mock.save.items.length + ' 个道具条目、' +
@@ -2583,7 +2993,7 @@
     if (host) {
       host.addEventListener('message', onHostMessage);
       state.connected = false;
-      log('INFO', 'CTS Studio 前端已就绪，等待宿主连接…');
+      log('INFO', 'CTS AutoScript 前端已就绪，等待宿主连接…');
       // 页面加载完成，通知宿主
       send({ type: 'ready' });
       // 请求一次状态，宿主不在自动推送时也能尽快同步
@@ -2599,7 +3009,15 @@
     renderSettings();
     initAutoView();
     initGardenView();
-    switchView('overview');
+
+    // 更新页 / 前置状态 / 日志档位的初始渲染
+    renderAppInfo();
+    renderPrereqStatus();
+    renderUpdateText();
+    renderChangelog();
+    updateLogVisibility();
+
+    switchView('agent');        // 概览已摘除，默认落在第一个函数页
 
     // 计时器每秒刷新
     setInterval(function () {

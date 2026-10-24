@@ -142,7 +142,7 @@ namespace CtsAgent
         public string SimType = "";
         /// <summary>因「所选目标全部不属于当前仿真」而跳过的点击次数。</summary>
         public long SimSkips;
-        public string Version = "1.1.0";
+        public string Version = "1.2.0";
 
         // ---- 自动领奖励（加速 / 机器人 / 离线奖励）----
         public string AutoBoost = "off";

@@ -1620,3 +1620,85 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .5; }
   .g-col-cap, .g-col-order { display: none; }
 }
 
+/* =====================================================================
+   更新页 / 版本红点（v1.2.0 新增区块；不改动以上任何既有规则）
+   ===================================================================== */
+
+/* 侧栏版本号上的「有新版本」红点 */
+.ver-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 5px;
+  border-radius: 50%;
+  background: var(--bad);
+  vertical-align: middle;
+}
+.ver-dot[hidden] { display: none; }
+
+/* 更新内容：一条版本记录 */
+.news-release {
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+}
+.news-release:first-child { border-top: none; padding-top: 0; }
+.news-release-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+.news-release-ver {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.news-release-date {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.news-release ul {
+  margin: 0;
+  padding-left: 18px;
+}
+.news-release li {
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: var(--text-2);
+}
+.news-release.is-new .news-release-ver { color: var(--accent); }
+.news-release-link {
+  display: inline-block;
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--accent);
+  text-decoration: none;
+}
+.news-release-link:hover { text-decoration: underline; }
+
+/* 功能一览：左功能名 / 右一句话 */
+.fn-intro {
+  display: flex;
+  gap: 14px;
+  padding: 7px 0;
+  border-top: 1px solid var(--border);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.fn-intro:first-child { border-top: none; padding-top: 0; }
+.fn-intro-name {
+  flex: 0 0 clamp(88px, 12vw, 120px);
+  font-weight: 600;
+  color: var(--text);
+}
+.fn-intro-text { flex: 1 1 auto; color: var(--text-2); }
+
+/* 日志两档：详细日志行由 app.js 的 updateLogVisibility() 逐行切换 display */
+
+/* 窄屏：功能一览改为上下两行 */
+@media (max-width: 640px) {
+  .fn-intro { flex-direction: column; gap: 2px; }
+  .fn-intro-name { flex: 0 0 auto; }
+}
+

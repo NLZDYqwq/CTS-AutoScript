@@ -213,7 +213,7 @@ namespace CtsStudio
 
         private async void OnLoaded(object sender, RoutedEventArgs e)
         {
-            HostLog.Info("CTS Studio 宿主启动，版本 " + Version);
+            HostLog.Info("CTS AutoScript 宿主启动，版本 " + Version);
             HostLog.Info("存档目录：" + _settings.EffectiveSaveDir());
 
             // 前端日志流：宿主日志直接转发给界面
@@ -238,7 +238,7 @@ namespace CtsStudio
 
             _agent.Dispose();
             _settings.Save();
-            HostLog.Info("CTS Studio 宿主退出");
+            HostLog.Info("CTS AutoScript 宿主退出");
         }
 
         private static string Version
@@ -344,7 +344,7 @@ namespace CtsStudio
 
                 _webReady = true;
                 core.Navigate("https://" + VirtualHost + "/index.html");
-                HostLog.Info("界面已加载：" + wwwDir);
+                HostLog.Detail("界面已加载：" + wwwDir);
             }
             catch (Exception ex)
             {
@@ -587,8 +587,12 @@ namespace CtsStudio
             switch (type)
             {
                 case "ready":
-                    HostLog.Info("前端界面已就绪");
+                    HostLog.Detail("前端界面已就绪");
                     PushSaveDir();
+                    // 契约：ready 处理完之后发一次 appInfo
+                    PushAppInfo();
+                    // 契约：启动后发一次 prereqStatus（探测在后台线程，不阻塞界面）
+                    RefreshPrereqStatus();
                     // 通知前端当前连接状态
                     if (_agent.Connected)
                     {
@@ -621,7 +625,7 @@ namespace CtsStudio
                         }
                         var valueNode = msg["value"];
                         string value = valueNode == null ? null : ValueText(valueNode);
-                        HostLog.Info("代理指令：" + command + (value == null ? "" : " = " + value));
+                        HostLog.Detail("代理指令：" + command + (value == null ? "" : " = " + value));
                         SendAgent(command, value);
                     }
                     break;
@@ -667,10 +671,313 @@ namespace CtsStudio
                     HostLog.Info("日志已清空（内存缓冲）");
                     break;
 
+                case "installPrereq":
+                    StartInstallPrereq();
+                    break;
+
+                case "uninstallPrereq":
+                    StartUninstallPrereq(Str(msg, "mode"));
+                    break;
+
+                case "checkPrereq":
+                    RefreshPrereqStatus();
+                    break;
+
+                case "checkUpdate":
+                    StartCheckUpdate();
+                    break;
+
+                case "setUpdateRepo":
+                    SetUpdateRepo(Str(msg, "repo"));
+                    break;
+
                 default:
                     HostLog.Warn("收到未知类型的前端消息：" + type);
                     break;
             }
+        }
+
+        // ================= 前置 / 更新（安装与联网都在后台线程） =================
+
+        /// <summary>安装/卸载是否正在跑（防重入：前端按钮手快连点两下不能起两条流水线）。</summary>
+        private volatile bool _prereqBusy;
+
+        /// <summary>契约：{"type":"appInfo",...}，ready 处理完之后发一次。</summary>
+        private void PushAppInfo()
+        {
+            var obj = new JsonObject
+            {
+                ["type"] = "appInfo",
+                ["name"] = "CTS AutoScript",
+                ["version"] = Version,
+                ["subtitle"] = "Cell to Singularity 自动化工具箱"
+            };
+            PostJson(obj.ToJsonString());
+        }
+
+        /// <summary>
+        /// 后台探测前置并回一条 prereqStatus。
+        /// 探测要读注册表、扫 Steam 库、算哈希（其实只读文件头），不能在 UI 线程做。
+        /// </summary>
+        private void RefreshPrereqStatus()
+        {
+            string overrideDir = _settings.GameDir;
+            Task.Run(() =>
+            {
+                PrereqStatus st;
+                try
+                {
+                    st = Prereq.Probe(overrideDir);
+                }
+                catch (Exception ex)
+                {
+                    HostLog.Error("探测前置失败", ex);
+                    st = new PrereqStatus { Message = "探测前置失败：" + ex.Message };
+                }
+                HostLog.Info("前置探测：游戏目录=" + (st.GameDir ?? "") +
+                    "，BepInEx=" + (st.BepInEx ? "已装" : "未装") +
+                    "，插件=" + (st.Plugin ? "已装" : "未装") +
+                    "，WebView2=" + (st.WebView2 ? "可用" : "缺失") +
+                    (string.IsNullOrEmpty(st.Message) ? "" : "，" + st.Message));
+                var json = PrereqStatusJson(st);
+                Dispatcher.BeginInvoke(new Action(() => PostJson(json)));
+            });
+        }
+
+        /// <summary>把探测结果拼成契约要求的 prereqStatus JSON。</summary>
+        private static string PrereqStatusJson(PrereqStatus st)
+        {
+            var obj = new JsonObject
+            {
+                ["type"] = "prereqStatus",
+                ["gameDir"] = st == null ? "" : (st.GameDir ?? ""),
+                ["bepinex"] = st != null && st.BepInEx,
+                ["plugin"] = st != null && st.Plugin,
+                ["webview2"] = st != null && st.WebView2,
+                ["agentVersion"] = st == null ? "" : (st.AgentVersion ?? ""),
+                ["message"] = st == null ? "未找到游戏目录，请手动指定" : (st.Message ?? "")
+            };
+            return obj.ToJsonString();
+        }
+
+        /// <summary>契约：installPrereq —— 立即返回，进度靠 prereqProgress 推。</summary>
+        private void StartInstallPrereq()
+        {
+            if (_prereqBusy)
+            {
+                HostLog.Warn("安装/卸载正在进行中，忽略重复的一键安装请求");
+                return;
+            }
+            _prereqBusy = true;
+            string overrideDir = _settings.GameDir;
+
+            // 立即给前端一个「已开始」的进度，避免点击后界面毫无反应
+            PostPrereqProgress(new PrereqProgress
+            {
+                Phase = "开始安装",
+                Text = "正在准备安装前置…",
+                Level = "info"
+            });
+
+            Task.Run(() =>
+            {
+                try
+                {
+                    var res = Prereq.Install(overrideDir, PostPrereqProgressFromWorker);
+                    if (res.Ok)
+                    {
+                        HostLog.Info("一键安装前置完成：" + res.GameDir);
+                    }
+                    else
+                    {
+                        HostLog.Error("一键安装前置未完成：" + res.Message);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    HostLog.Error("一键安装前置异常", ex);
+                    PostPrereqProgressFromWorker(new PrereqProgress
+                    {
+                        Phase = "安装失败",
+                        Text = "安装过程中出现未预期错误：" + ex.Message,
+                        Level = "error",
+                        Done = true,
+                        Ok = false
+                    });
+                }
+                finally
+                {
+                    _prereqBusy = false;
+                    // 结束后必须重探一次并回 prereqStatus，前端靠它刷新状态灯
+                    RefreshPrereqStatus();
+                }
+            });
+        }
+
+        /// <summary>契约：uninstallPrereq —— mode="plugin" 只卸插件，mode="all" 连 BepInEx 一起卸。</summary>
+        private void StartUninstallPrereq(string mode)
+        {
+            string m = (mode ?? "").Trim();
+            if (m.Length == 0)
+            {
+                m = "plugin";
+            }
+            if (!string.Equals(m, "plugin", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(m, "all", StringComparison.OrdinalIgnoreCase))
+            {
+                HostLog.Warn("未知的卸载模式：" + m + "（按 plugin 处理）");
+                m = "plugin";
+            }
+            string mode2 = m;
+
+            if (_prereqBusy)
+            {
+                HostLog.Warn("安装/卸载正在进行中，忽略重复的卸载请求");
+                return;
+            }
+            _prereqBusy = true;
+            string overrideDir = _settings.GameDir;
+
+            PostPrereqProgress(new PrereqProgress
+            {
+                Phase = "开始卸载",
+                Text = string.Equals(mode2, "all", StringComparison.OrdinalIgnoreCase)
+                    ? "正在卸载插件与 BepInEx…"
+                    : "正在卸载插件…",
+                Level = "info"
+            });
+
+            Task.Run(() =>
+            {
+                try
+                {
+                    var res = Prereq.Uninstall(mode2, overrideDir, PostPrereqProgressFromWorker);
+                    if (res.Ok)
+                    {
+                        HostLog.Info("卸载前置完成：" + res.GameDir);
+                    }
+                    else
+                    {
+                        HostLog.Error("卸载前置未完成：" + res.Message);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    HostLog.Error("卸载前置异常", ex);
+                    PostPrereqProgressFromWorker(new PrereqProgress
+                    {
+                        Phase = "卸载失败",
+                        Text = "卸载过程中出现未预期错误：" + ex.Message,
+                        Level = "error",
+                        Done = true,
+                        Ok = false
+                    });
+                }
+                finally
+                {
+                    _prereqBusy = false;
+                    RefreshPrereqStatus();
+                }
+            });
+        }
+
+        /// <summary>后台线程推一行进度（内部切 UI 线程）。</summary>
+        private void PostPrereqProgressFromWorker(PrereqProgress p)
+        {
+            if (p == null)
+            {
+                return;
+            }
+            string json = PrereqProgressJson(p);
+            Dispatcher.BeginInvoke(new Action(() => PostJson(json)));
+        }
+
+        /// <summary>UI 线程推一行进度（已开始时用）。</summary>
+        private void PostPrereqProgress(PrereqProgress p)
+        {
+            PostJson(PrereqProgressJson(p));
+        }
+
+        private static string PrereqProgressJson(PrereqProgress p)
+        {
+            var obj = new JsonObject
+            {
+                ["type"] = "prereqProgress",
+                ["phase"] = p.Phase ?? "",
+                ["text"] = p.Text ?? "",
+                ["level"] = string.IsNullOrEmpty(p.Level) ? "info" : p.Level,
+                ["done"] = p.Done,
+                ["ok"] = p.Ok
+            };
+            return obj.ToJsonString();
+        }
+
+        /// <summary>契约：checkUpdate —— 异步检查，回 updateResult。</summary>
+        private void StartCheckUpdate()
+        {
+            string repo = _settings.UpdateRepo ?? "";
+            Task.Run(async () =>
+            {
+                UpdateResult res;
+                try
+                {
+                    res = await Updater.CheckAsync(repo);
+                }
+                catch (Exception ex)
+                {
+                    HostLog.Error("检查更新异常", ex);
+                    res = new UpdateResult
+                    {
+                        State = "error",
+                        Current = Updater.CurrentVersion(),
+                        Message = "检查更新失败：" + ex.Message
+                    };
+                }
+                string json = UpdateResultJson(res);
+                // async lambda 里 DispatcherOperation 是可 await 的，显式丢弃以免 CS4014
+                _ = Dispatcher.BeginInvoke(new Action(() => PostJson(json)));
+            });
+        }
+
+        /// <summary>
+        /// 契约：setUpdateRepo —— 存进 AppSettings，然后回一条按**新配置**计算的 updateResult。
+        /// 清空 → unconfigured（不发请求）；填了 → 立刻按新仓库查一次。
+        /// </summary>
+        private void SetUpdateRepo(string repo)
+        {
+            string value = (repo ?? "").Trim();
+            _settings.UpdateRepo = value;
+            _settings.Save();
+            HostLog.Info(value.Length == 0
+                ? "已清空更新仓库配置，检查更新不再联网"
+                : "更新仓库已设为：" + value);
+
+            if (value.Length == 0)
+            {
+                PostJson(UpdateResultJson(new UpdateResult
+                {
+                    State = "unconfigured",
+                    Current = Updater.CurrentVersion(),
+                    Message = "未配置更新仓库（在设置里填 owner/repo 后启用检查更新）"
+                }));
+                return;
+            }
+
+            StartCheckUpdate();
+        }
+
+        private static string UpdateResultJson(UpdateResult r)
+        {
+            var obj = new JsonObject
+            {
+                ["type"] = "updateResult",
+                ["state"] = string.IsNullOrEmpty(r.State) ? "error" : r.State,
+                ["current"] = r.Current ?? "",
+                ["latest"] = r.Latest ?? "",
+                ["url"] = r.Url ?? "",
+                ["message"] = r.Message ?? ""
+            };
+            return obj.ToJsonString();
         }
 
         // ================= 存档：选择 / 载入 =================
@@ -967,7 +1274,8 @@ namespace CtsStudio
                     doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
                     new System.Text.UTF8Encoding(false));
 
-                HostLog.Info("UI 探针已更新：" + list.Count + " 个元素（" + Str(msg, "reason") + "）");
+                // 渲染相关元信息：只在「详细日志」档显示
+                HostLog.Detail("UI 探针已更新：" + list.Count + " 个元素（" + Str(msg, "reason") + "）");
             }
             catch (Exception ex)
             {

@@ -41,8 +41,8 @@ namespace CtsAgent
     public class CtsAgentPlugin : BaseUnityPlugin
     {
         public const string PluginGuid = "local.cts.agent";
-        public const string PluginName = "CTS Agent";
-        public const string PluginVersion = "1.1.0";
+        public const string PluginName = "CTS AutoScript";
+        public const string PluginVersion = "1.2.0";
 
         internal static ManualLogSource Log;
 
@@ -73,6 +73,12 @@ namespace CtsAgent
         private int _targetCursor;
         // 游戏当前仿真类型缓存（main / dino / beyond / event / invalid）
         private string _simType = "";
+        // 主模拟守卫：因切到非主模拟而被「暂存暂停」的函数 id。
+        // 只在内存里，绝不回写 ConfigEntry（用户的开关设置必须原样保留）。
+        private readonly HashSet<string> _simSuppressed = new HashSet<string>();
+        // 仅用于维护者自测（debugSim 命令）：强制指定仿真类型，覆盖 ReadSimType 的采样结果。
+        // null = 不覆盖。玩家不会用到，正式运行时永远为 null。
+        private string _simTypeOverride;
         private float _simTimer;
         private long _simSkips;
         private float _tapTimer;
@@ -389,7 +395,8 @@ namespace CtsAgent
             if (_simTimer >= 0.5f)
             {
                 _simTimer = 0f;
-                _simType = ReadSimType();
+                _simType = _simTypeOverride ?? ReadSimType();
+                UpdateSimGuard();
             }
 
             // ---- 状态快照发布（后台管道线程读它）----
@@ -1188,6 +1195,35 @@ namespace CtsAgent
                     }
                     break;
 
+                case "debugSim":
+                    {
+                        // ⚠ 仅用于自动化测试：强制把「当前仿真类型」改成指定值，用来验收主模拟守卫
+                        // （真实切模拟要进游戏点半天，且事件模拟还有时间限制）。
+                        // value 为空 / "auto" / "clear" = 取消覆盖、回到真实采样。
+                        // 只改采样结果，不动任何游戏状态，也不写 ConfigEntry。
+                        string want = (cmd.Value ?? "").Trim().ToLowerInvariant();
+                        if (want == "" || want == "auto" || want == "clear" || want == "reset")
+                        {
+                            _simTypeOverride = null;
+                            Log.LogInfo("[CTS Agent] 仿真采样已恢复真实值");
+                        }
+                        else if (want == "main" || want == "dino" || want == "beyond" || want == "event" || want == "invalid")
+                        {
+                            _simTypeOverride = want;
+                            Log.LogInfo("[CTS Agent] 仿真采样已覆盖为 " + DescribeSim(want) + "（仅测试用）");
+                        }
+                        else
+                        {
+                            cmd.Error = "debugSim 只接受 main / dino / beyond / event / invalid / auto";
+                            break;
+                        }
+                        _simTimer = 0f;
+                        _simType = _simTypeOverride ?? ReadSimType();
+                        UpdateSimGuard();
+                        _statusDirty = true;
+                    }
+                    break;
+
                 case "debugSetPass":
                     {
                         // ⚠ 仅用于自动化测试：临时给/去掉通行证时长，验证四种模式的组合行为。
@@ -1340,7 +1376,9 @@ namespace CtsAgent
         private void ApplyAutoRebootConfig()
         {
             if (_autoReboot == null) return;
-            _autoReboot.Enabled = _cfgRebootEnabled != null && _cfgRebootEnabled.Value;
+            // 守卫抑制期间必须真的停模块，否则「自动关闭」只停在 UI 上；配置项本身不动。
+            _autoReboot.Enabled = _cfgRebootEnabled != null && _cfgRebootEnabled.Value
+                && !_simSuppressed.Contains(FunctionAutoReboot);
             _autoReboot.AutoBuyReality = _cfgRebootAutoBuy == null || _cfgRebootAutoBuy.Value;
             // 触发模式：Mode 在 AutoReboot 侧自带规范化，非法值回落 auto。
             _autoReboot.Mode = _cfgRebootMode == null ? "auto" : _cfgRebootMode.Value;
@@ -1354,7 +1392,105 @@ namespace CtsAgent
         private void ApplyAutoPredictConfig()
         {
             if (_autoPredict == null) return;
-            _autoPredict.Enabled = _cfgPredictEnabled != null && _cfgPredictEnabled.Value;
+            _autoPredict.Enabled = _cfgPredictEnabled != null && _cfgPredictEnabled.Value
+                && !_simSuppressed.Contains(FunctionAutoPredict);
+        }
+
+        // ================= 主模拟守卫（autoReboot / autoPredict 只在主模拟生效） =================
+
+        /// <summary>守卫覆盖的函数 id；其它函数不受影响。</summary>
+        private static readonly string[] SimGuardedFunctions = { FunctionAutoReboot, FunctionAutoPredict };
+
+        /// <summary>函数的中文显示名（只用于面向用户的日志 / 错误文案）。</summary>
+        private static string FunctionDisplayName(string id)
+        {
+            switch (id)
+            {
+                case FunctionAutoTap: return "自动点击";
+                case FunctionAutoReward: return "自动领奖励";
+                case FunctionAutoNanobot: return "自动机器人";
+                case FunctionAutoBuyUpgrade: return "自动升级";
+                case FunctionAutoBuyGarden: return "自动生命/文明";
+                case FunctionAutoReboot: return "自动重启";
+                case FunctionAutoPredict: return "自动现实引擎";
+                default: return id;
+            }
+        }
+
+        /// <summary>该函数的配置值是否为开（磁盘上的用户设置，不受守卫影响）。</summary>
+        private bool ConfigEnabled(string id)
+        {
+            switch (id)
+            {
+                case FunctionAutoReboot: return _cfgRebootEnabled != null && _cfgRebootEnabled.Value;
+                case FunctionAutoPredict: return _cfgPredictEnabled != null && _cfgPredictEnabled.Value;
+                default: return false;
+            }
+        }
+
+        /// <summary>
+        /// 守卫闸门：主模拟一律放行；非主模拟下只有「没被守卫抑制」的才放行。
+        /// （被抑制 = 切走那一刻它是开着的，需要等回到主模拟才恢复。）
+        /// </summary>
+        private bool SimGuardAllows(string id)
+        {
+            // 采样未就绪时放行，避免启动瞬间把用户的操作挡在门外。
+            if (string.IsNullOrEmpty(_simType) || _simType == "invalid") return true;
+            return _simType == "main" || !_simSuppressed.Contains(id);
+        }
+
+        /// <summary>确实处于「非主模拟」且已采样到明确值（"" / "invalid" 不算）。</summary>
+        private bool SimBlocked()
+        {
+            return _simType != "main" && _simType != "" && _simType != "invalid";
+        }
+
+        /// <summary>
+        /// 每次 _simType 采样后调用：非主模拟时把「开着的」守卫函数暂停（记进 _simSuppressed），
+        /// 回到主模拟时把记过的恢复。绝不改 ConfigEntry —— 用户的开关设置原样留在磁盘上。
+        /// 未知（"" / "invalid"）时不表态：采样还没就绪，既不抑制也不恢复。
+        /// </summary>
+        private void UpdateSimGuard()
+        {
+            // 采样未就绪（插件刚加载、或游戏正在换场景）时保持现状，等拿到明确值再判，
+            // 否则每次启动都会白抑制一次、多打一对无意义日志。
+            if (string.IsNullOrEmpty(_simType) || _simType == "invalid") return;
+
+            if (_simType != "main")
+            {
+                string simName = DescribeSim(_simType);
+                bool changed = false;
+                foreach (string id in SimGuardedFunctions)
+                {
+                    if (!ConfigEnabled(id)) continue;      // 切走时本来就关着：不抑制，也不在切回时打开
+                    if (!_simSuppressed.Add(id)) continue; // 已在里面：不重复写日志
+                    Log.LogInfo("[CTS Agent] 当前为 " + simName + "，已暂停" + FunctionDisplayName(id) + "（该功能仅在主模拟可用）");
+                    changed = true;
+                }
+                if (changed)
+                {
+                    ApplyAutoRebootConfig();
+                    ApplyAutoPredictConfig();
+                    _statusDirty = true;
+                }
+                return;
+            }
+
+            if (_simSuppressed.Count > 0)
+            {
+                foreach (string id in SimGuardedFunctions)
+                {
+                    if (!_simSuppressed.Remove(id)) continue;
+                    // 抑制期间用户若自己关掉了开关，这里只清标记、不报「恢复」（切走时本来关闭的也不该被打开）。
+                    if (ConfigEnabled(id))
+                    {
+                        Log.LogInfo("[CTS Agent] 已回到主模拟，恢复 " + FunctionDisplayName(id));
+                    }
+                }
+                ApplyAutoRebootConfig();
+                ApplyAutoPredictConfig();
+                _statusDirty = true;
+            }
         }
 
         /// <summary>把自动购买配置同步到 AutoBuy 运行时对象。</summary>
@@ -1536,11 +1672,19 @@ namespace CtsAgent
                     return null;
 
                 case FunctionAutoReboot:
+                    if (on && SimBlocked())
+                    {
+                        return "只有主模拟才能开启" + FunctionDisplayName(id) + "（当前：" + DescribeSim(_simType) + "）";
+                    }
                     _cfgRebootEnabled.Value = on;
                     ApplyAutoRebootConfig();
                     return null;
 
                 case FunctionAutoPredict:
+                    if (on && SimBlocked())
+                    {
+                        return "只有主模拟才能开启" + FunctionDisplayName(id) + "（当前：" + DescribeSim(_simType) + "）";
+                    }
                     _cfgPredictEnabled.Value = on;
                     ApplyAutoPredictConfig();
                     return null;
@@ -1621,6 +1765,10 @@ namespace CtsAgent
                     return null;
 
                 case FunctionAutoReboot:
+                    if (!SimGuardAllows(id))
+                    {
+                        return "当前为" + DescribeSim(_simType) + "，该功能只在主模拟可用";
+                    }
                     if (_autoReboot == null)
                     {
                         return "自动重启未初始化";
@@ -1630,6 +1778,10 @@ namespace CtsAgent
                     return null;
 
                 case FunctionAutoPredict:
+                    if (!SimGuardAllows(id))
+                    {
+                        return "当前为" + DescribeSim(_simType) + "，该功能只在主模拟可用";
+                    }
                     if (_autoPredict == null)
                     {
                         return "自动现实引擎未初始化";
@@ -2012,15 +2164,30 @@ namespace CtsAgent
                 (gardenPush ? "推图 · " : "")
                     + "已买 " + (_autoBuy == null ? "0" : _autoBuy.GardenBought.ToString()) + " 项（生命 / 文明）"));
 
-            bool rebootOn = _autoReboot != null && _autoReboot.Enabled;
+            // autoReboot / autoPredict 的 On 报「实际生效值」：配置值 && 未被主模拟守卫抑制。
+            bool rebootCfg = _cfgRebootEnabled != null && _cfgRebootEnabled.Value;
+            bool rebootSuppressed = rebootCfg && _simSuppressed.Contains(FunctionAutoReboot);
+            bool rebootOn = rebootCfg && !rebootSuppressed;
             list.Add(Function(FunctionAutoReboot, "自动重启", rebootOn,
-                DescribeRebootState(rebootOn),
-                DescribeRebootDetail(rebootOn)));
+                rebootSuppressed ? SimSuppressedState : DescribeRebootState(rebootOn),
+                SimSuppressedDetail(DescribeRebootDetail(rebootCfg), rebootSuppressed)));
 
-            bool predictOn = _autoPredict != null && _autoPredict.Enabled;
+            bool predictCfg = _cfgPredictEnabled != null && _cfgPredictEnabled.Value;
+            bool predictSuppressed = predictCfg && _simSuppressed.Contains(FunctionAutoPredict);
+            bool predictOn = predictCfg && !predictSuppressed;
             list.Add(Function(FunctionAutoPredict, "自动现实引擎", predictOn,
-                DescribePredictState(predictOn),
-                DescribePredictDetail()));
+                predictSuppressed ? SimSuppressedState : DescribePredictState(predictOn),
+                SimSuppressedDetail(DescribePredictDetail(), predictSuppressed)));
+        }
+
+        /// <summary>被主模拟守卫暂停时的 State 文案（autoReboot / autoPredict 共用）。</summary>
+        private const string SimSuppressedState = "已暂停（非主模拟）";
+
+        /// <summary>被主模拟守卫暂停时给 Detail 末尾补一句说明，未暂停时原样返回。</summary>
+        private static string SimSuppressedDetail(string detail, bool suppressed)
+        {
+            if (!suppressed) return detail ?? "";
+            return (detail ?? "") + " · 非主模拟已暂停";
         }
 
         /// <summary>自动现实引擎的 State：开时追加「· 已接管」。契约只给它 开 / 关 两种主态。</summary>

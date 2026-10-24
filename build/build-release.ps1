@@ -1,7 +1,7 @@
 # ============================================================================
 #  发布打包脚本 —— 生成可分发的 ZIP
 # ----------------------------------------------------------------------------
-#  产物：build\CTS-Studio-v<版本>-win-x64.zip
+#  产物：build\CTS-AutoScript-v<版本>-win-x64.zip
 #  内容：self-contained 的 CtsStudio（用户无需安装 .NET）+ CtsAgent.dll
 #        + BepInEx 官方包 + 一键部署脚本 + README
 #
@@ -157,7 +157,7 @@ Ok "部署脚本就绪"
 
 # ---- 打包 ------------------------------------------------------------------
 Step "生成 ZIP"
-$zipName = "CTS-Studio-v$Version-win-x64.zip"
+$zipName = "CTS-AutoScript-v$Version-win-x64.zip"
 $zipPath = Join-Path $BuildDir $zipName
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $zipPath -CompressionLevel Optimal

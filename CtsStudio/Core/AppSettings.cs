@@ -23,6 +23,18 @@ namespace CtsStudio.Core
         /// <summary>主题偏好（light/dark/system），由前端告知，宿主只负责记住窗口底色。</summary>
         public string Theme { get; set; } = "system";
 
+        /// <summary>
+        /// 手动指定的游戏根目录。空串表示交给 Steam 库清单自动定位；
+        /// 自动定位失败时用户可在 settings.json 里直接填这个字段。
+        /// </summary>
+        public string GameDir { get; set; } = "";
+
+        /// <summary>
+        /// 检查更新用的 GitHub 仓库，形如 "owner/repo"。
+        /// 空串 = 未配置，前端点「检查更新」时不会发任何请求。
+        /// </summary>
+        public string UpdateRepo { get; set; } = "";
+
         // ---- 窗口几何：记住用户拖拽/缩放后的尺寸，下次原样打开 ----
         // 说明：这些都是「设备无关单位」（WPF 的 DIP），与 DPI 无关，可直接赋给 Window。
         // 值为 0 或非法时回落到 XAML 里的默认尺寸，因此不需要额外的「是否已保存」标记。
@@ -163,6 +175,8 @@ namespace CtsStudio.Core
                 s.SaveDir = Str(node, "saveDir");
                 s.LastSavePath = Str(node, "lastSavePath");
                 s.Theme = Str(node, "theme", "system");
+                s.GameDir = Str(node, "gameDir");
+                s.UpdateRepo = Str(node, "updateRepo");
                 s.WindowWidth = Num(node, "windowWidth");
                 s.WindowHeight = Num(node, "windowHeight");
                 s.WindowLeft = Num(node, "windowLeft");
@@ -187,6 +201,8 @@ namespace CtsStudio.Core
                     ["saveDir"] = SaveDir ?? "",
                     ["lastSavePath"] = LastSavePath ?? "",
                     ["theme"] = Theme ?? "system",
+                    ["gameDir"] = GameDir ?? "",
+                    ["updateRepo"] = UpdateRepo ?? "",
                     ["windowWidth"] = WindowWidth,
                     ["windowHeight"] = WindowHeight,
                     ["windowLeft"] = WindowLeft,

@@ -1,10 +1,10 @@
 <div align="center">
 
-# CTS Studio
+# CTS AutoScript
 
-《从细胞到奇点》(Cell to Singularity) 的自动点击桌面工具
+《从细胞到奇点》(Cell to Singularity) 的自动化桌面工具
 
-存档解析 · 进度浏览 · 计时器倒计时 · 多货币自动点击
+七个自动化函数 · 自动重启 · 自动现实引擎 · 内置前置安装
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-8.0-512BD4)](https://dotnet.microsoft.com/)
@@ -16,7 +16,7 @@
 
 ## 这是什么
 
-CTS Studio 把原 BepInEx 插件 `CtsAuto` 的功能重做成一个**独立桌面程序**：
+CTS AutoScript 把原 BepInEx 插件 `CtsAuto` 的功能重做成一个**独立桌面程序**：
 
 - **`CtsStudio`** —— WPF + WebView2 桌面端（界面是纯 HTML/CSS/JS，无框架无构建）
 - **`CtsAgent`** —— 一个很薄的游戏内 BepInEx 插件，只负责执行点击和回报状态
@@ -35,19 +35,21 @@ CTS Studio 把原 BepInEx 插件 `CtsAuto` 的功能重做成一个**独立桌�
 
 ### 方式一：下载发行版（推荐）
 
-1. 到 [Releases](../../releases) 下载 `CTS-Studio-v*-win-x64.zip`
-2. 解压，双击 **`一键安装.bat`**
-3. 启动游戏 → 启动 `CtsStudio\CtsStudio.exe`
+1. 到 [Releases](../../releases) 下载 `CTS-AutoScript-v*-win-x64.zip`
+2. 解压，双击 `CtsStudio\CtsStudio.exe`
+3. 到 **设置 → 游戏集成** 点 **一键安装前置**（安装进度实时显示在日志页）
+4. 启动游戏，宿主会自动连上
 
 发行包是 **self-contained** 的，不需要事先安装 .NET 运行时。
-脚本会自动定位游戏目录、按需安装 BepInEx、部署插件。
+一键安装会自动定位游戏目录、按需安装 BepInEx、部署插件；设置里也能一键卸载前置。
+`一键安装.bat` 保留给无界面 / 脚本化场景（`一键安装.bat -GameDir <路径>`）。
 
 ### 方式二：从源码构建
 
 **环境要求**：Windows 10/11、.NET 8 SDK（或更高）、游戏本体
 
 ```powershell
-# 打包（会自动编译两个工程，产出 build\CTS-Studio-v<版本>-win-x64.zip）
+# 打包（会自动编译两个工程，产出 build\CTS-AutoScript-v<版本>-win-x64.zip）
 powershell -NoProfile -ExecutionPolicy Bypass -File build\build-release.ps1
 ```
 
@@ -67,19 +69,28 @@ dotnet build CtsAgent -c Release -p:GameDir="D:\Steam\steamapps\common\Cell to S
 
 | 模块 | 说明 |
 |---|---|
-| 存档解析 | 纯自研 NRBF 反序列化器，不依赖游戏进程，真实存档（520 KB / 19,600 对象）约 48 ms |
-| 存档浏览 | 按分类分组、检索、排序、分页；数值按 `BigDouble` 的 `owned × 10^exp` 正确展开 |
-| 计时器 | .NET ticks 转本地倒计时；时间基准不匹配时降级为「只显示总时长」 |
 | 自动点击 | 速率 1–50/s，可选遵守游戏自身 50 次/秒限流，多货币目标，按仿真自动灰化 |
+| 自动领奖励 | 加速、机器人与离线奖励自动领取，支持机器人续能策略 |
+| 购买 · 进化技术 | 只在进化/技术面板内出手，跳过买不起与未解锁条目 |
+| 购买 · 生命文明 | 列表由游戏研究树推导并自动同步，支持推图模式、按成本或按性价比排序 |
+| 自动重启 | 系统建议重启时跳过动画直接飞升，重启后把现实币花在现实引擎升级上 |
+| 自动现实引擎 | 按系统推荐切换目标，场上可升级的直接升 |
+| 更新 / 前置 | 内置版本检查、一键安装与卸载 BepInEx 前置 |
 | 日志 / 设置 | 宿主日志实时推送；设置持久化到 `%AppData%\CtsStudio` |
 | 分辨率自适应 | 侧栏/留白/字号全部 `clamp()`，680×520 到超宽屏都可用 |
+
+界面只保留 **函数 / 日志 / 更新 / 设置** 四个标签页。原先的存档浏览与计时器页面已下线
+（`Core/Nrbf.cs` + `Core/SaveModel.cs` 的解析实现保留在仓库里，随时可以接回来）。
 
 
 ## 设计红线
 
 这些不是「还没做」，是**明确不做**：
 
-> **只模拟玩家点击。** 绝不加入购买、解锁、修改数值的功能。
+> **只做玩家在界面上点得到的事。** 不写存档、不改 `owned` / `locked`，不解锁任何东西。
+>
+> 自动购买走的是游戏自己的 `Calculator.BuyItem()`，并且必须同时满足「面板里有这条」
+> 与「游戏判定已解锁」——绕过解锁门去买，地图上那些节点会画不出连线（前置没买）。
 >
 > 原插件 v0.5 曾遍历 `ItemInfo._items` 全表调用 `Calculator.BuyItem()`，
 > 导致成就 / 奖杯 / 目标 / 剧情 / 研究被批量解锁——那是一次事故，功能已彻底删除。
@@ -115,14 +126,16 @@ Windows UI Automation 读不到 WebView2 的 DOM，硬编码坐标在窗口拖�
 ## 项目结构
 
 ```
-CTS-Studio/
+CTS-Studio/                    （程序内部名沿用 CTS-Studio，显示名 CTS AutoScript）
 ├── CtsStudio/                  桌面主程序（.NET 8 / WPF + WebView2）
 │   ├── Core/
 │   │   ├── Nrbf.cs             自研 NRBF 反序列化器
 │   │   ├── SaveModel.cs        存档语义层（存档 → JSON）
 │   │   ├── AgentClient.cs      命名管道客户端
 │   │   ├── AppSettings.cs      设置持久化
-│   │   └── HostLog.cs          日志
+│   │   ├── HostLog.cs          日志（普通 / 详细两档）
+│   │   ├── Prereq.cs           一键安装 / 卸载前置（BepInEx + 插件 + WebView2）
+│   │   └── Updater.cs          GitHub Releases 版本检查
 │   ├── www/                    前端（纯 HTML/CSS/原生 JS）
 │   └── _test/                  UI 自动化测试基础设施
 ├── CtsAgent/                   游戏内 BepInEx 插件（.NET Framework 4.7.2）

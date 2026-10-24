@@ -1,5 +1,5 @@
 /* ============================================================================
-   CTS Studio — Mock 数据
+   CTS AutoScript — Mock 数据
    ----------------------------------------------------------------------------
    仅在没有 WebView2 宿主时使用（例如直接用浏览器打开 index.html 预览）。
    app.js 检测到 window.chrome.webview 不存在时会自动读取本文件的 CTS_MOCK，
@@ -218,26 +218,61 @@
     lastAutoAction: '07:12:33 setFunction(autoBuyUpgrade) → on'
   };
 
+  // detail:true 的行只在日志页切到「详细」档时显示
   const logs = [
-    { level: 'INFO',  message: 'CTS Studio 预览模式已启动（未检测到 WebView2 宿主）', time: '21:14:30' },
-    { level: 'INFO',  message: '已载入 mock 存档：savedGame.txt（2847361 字节）', time: '21:14:31' },
-    { level: 'INFO',  message: '解析完成：mainItems 620 / dinoItems 480 / beyondItems 540', time: '21:14:31' },
-    { level: 'WARN',  message: '条目 Custom_LastSave 的 owned 为字符串类型，已按大数容错解析', time: '21:14:32' },
-    { level: 'INFO',  message: '代理状态刷新：running=true rate=10 tapCount=128734', time: '21:14:33' },
+    { level: 'INFO',  message: 'CTS AutoScript 预览模式已启动（未检测到 WebView2 宿主）', time: '21:14:30' },
+    { level: 'INFO',  message: '已载入示例存档：savedGame.txt（2847361 字节）', time: '21:14:31' },
+    { level: 'INFO',  message: '解析完成：mainItems 620 / dinoItems 480 / beyondItems 540', time: '21:14:31', detail: true },
+    { level: 'WARN',  message: '条目 Custom_LastSave 的 owned 为字符串类型，已按大数容错解析', time: '21:14:32', detail: true },
+    { level: 'INFO',  message: '代理状态刷新：running=true rate=10 tapCount=128734', time: '21:14:33', detail: true },
     { level: 'ERROR', message: '单次点击失败：目标进程未就绪（game not ready），已跳过 1 次', time: '21:14:35' },
-    { level: 'WARN',  message: '触发游戏限流，本秒跳过 3 次点击', time: '21:14:36' },
+    { level: 'WARN',  message: '触发游戏限流，本秒跳过 3 次点击', time: '21:14:36', detail: true },
     { level: 'INFO',  message: '入账确认 128102 次，实测速率 9 次/秒', time: '21:14:37' }
   ];
+
+  /* ------------------------------------------- 软件信息 / 前置组件 / 更新 */
+
+  // 宿主 appInfo 的同款结构
+  const appInfo = {
+    type: 'appInfo',
+    name: 'CTS AutoScript',
+    version: '1.2.0',
+    subtitle: 'Cell to Singularity 自动化工具箱'
+  };
+
+  // 宿主 prereqStatus 的同款结构（预览里当作已装好）
+  const prereqStatus = {
+    type: 'prereqStatus',
+    gameDir: 'D:\\Steam\\steamapps\\common\\Cell to Singularity',
+    bepinex: true,
+    plugin: true,
+    webview2: true,
+    agentVersion: '1.2.0',
+    message: ''
+  };
+
+  // 宿主 updateResult 的同款结构：预览里演示「已是最新」
+  const updateResult = {
+    type: 'updateResult',
+    state: 'latest',
+    current: '1.2.0',
+    latest: '1.2.0',
+    url: '',
+    message: '已经是最新版本。'
+  };
 
   /* --------------------------------------------------------------- 导出 */
 
   window.CTS_MOCK = {
-    version: 'v0.1.0 (preview)',
+    version: '1.2.0',
     host: '预览模式 · Mock 数据',
     saveDir: 'C:\\Users\\User\\AppData\\LocalLow\\ComputerLunch\\CellToSingularity',
     save: saveA,
     agentStatus: agentStatus,
     logs: logs,
+    appInfo: appInfo,
+    prereqStatus: prereqStatus,
+    updateResult: updateResult,
 
     // 供 app.js 在预览模式下模拟「浏览…」：直接返回预设路径
     pickPath: function () {

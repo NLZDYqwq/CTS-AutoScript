@@ -3,10 +3,10 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
-title CTS Studio - 一键部署
+title CTS AutoScript - 一键部署
 
 echo.
-echo   CTS Studio 一键部署
+echo   CTS AutoScript 一键部署
 echo   文件：%~dp0install.ps1
 echo.
 

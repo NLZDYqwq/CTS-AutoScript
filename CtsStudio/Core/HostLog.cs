@@ -51,7 +51,26 @@ namespace CtsStudio.Core
             Write("ERROR", message);
         }
 
-        public static void Write(string level, string message)
+        /// <summary>
+        /// 详细日志：只在「详细」档下显示。用于每秒几十条的高频噪音
+        /// （代理指令、界面加载过程等），普通档里看不到，免得淹没真正有用的行。
+        /// </summary>
+        public static void Detail(string message)
+        {
+            Write("INFO", message, true);
+        }
+
+        public static void Detail(string message, Exception ex)
+        {
+            if (ex != null)
+            {
+                message = message + " | " + ex.GetType().Name + ": " + ex.Message;
+            }
+            Write("INFO", message, true);
+        }
+
+        /// <param name="detail">true 表示这条属于「详细」档，前端默认过滤掉；缺省为普通日志。</param>
+        public static void Write(string level, string message, bool detail = false)
         {
             string time = DateTime.Now.ToString("HH:mm:ss");
             string line = time + " [" + level + "] " + (message ?? "");
@@ -69,7 +88,8 @@ namespace CtsStudio.Core
                 }
                 json = "{\"type\":\"log\",\"level\":" + Quote(level ?? "INFO") +
                        ",\"message\":" + Quote(message ?? "") +
-                       ",\"time\":" + Quote(time) + "}";
+                       ",\"time\":" + Quote(time) +
+                       ",\"detail\":" + (detail ? "true" : "false") + "}";
             }
 
             AppendFile(line);
