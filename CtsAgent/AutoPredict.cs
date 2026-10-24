@@ -8,7 +8,7 @@ using UnityEngine;
 namespace CtsAgent
 {
     /// <summary>
-    /// 自动现实引擎（预测矩阵自动研究 + 自动升级）。
+    /// 预测矩阵（自动研究 + 满级自动升级）。
     ///
     /// ── 做什么 ──
     /// 游戏自己已经写好一套完整的自动化组件
@@ -114,7 +114,7 @@ namespace CtsAgent
                 {
                     _takeoverLogged = false;
                     ApplySwitch(false);
-                    LogInfo("自动现实引擎 → 已交还控制（开关关闭）");
+                    LogInfo("预测矩阵 → 已交还控制（开关关闭）");
                 }
                 _readoutTimer = ReadoutSeconds;
                 _keepAliveTimer = KeepAliveSeconds;
@@ -173,7 +173,7 @@ namespace CtsAgent
 
                 if (_host == null)
                 {
-                    string msg = "自动现实引擎：宿主未就位（找不到 TuningAutomation_PredictionMatrix，或 AddComponent 失败）";
+                    string msg = "预测矩阵：宿主未就位（找不到 TuningAutomation_PredictionMatrix，或 AddComponent 失败）";
                     WarnThrottled("nohost", msg);
                     return msg;
                 }
@@ -181,7 +181,7 @@ namespace CtsAgent
                 MethodInfo run = FindMethod(_host.GetType(), "RunPredictionMatrixAutomation", 0);
                 if (run == null)
                 {
-                    string msg = "自动现实引擎：未找到 RunPredictionMatrixAutomation（游戏版本可能已改），无法手动执行";
+                    string msg = "预测矩阵：未找到 RunPredictionMatrixAutomation（游戏版本可能已改），无法手动执行";
                     WarnThrottled("nomethod", msg);
                     return msg;
                 }
@@ -190,12 +190,12 @@ namespace CtsAgent
                 PromoteReadyUnits();
                 RefreshState();
                 string text = Describe();
-                LogInfo("立即自动现实引擎 → " + text);
+                LogInfo("立即预测矩阵 → " + text);
                 return text;
             }
             catch (Exception e)
             {
-                string msg = "自动现实引擎执行失败：" + e.Message;
+                string msg = "预测矩阵执行失败：" + e.Message;
                 WarnThrottled("run", msg);
                 return msg;
             }
@@ -216,7 +216,7 @@ namespace CtsAgent
                 {
                     Linked = false;
                     WarnThrottled("notype",
-                        "自动现实引擎 → 未找到游戏类型 " + HostTypeName + "（本版本游戏可能没有该组件），暂不接管");
+                        "预测矩阵 → 未找到游戏类型 " + HostTypeName + "（本版本游戏可能没有该组件），暂不接管");
                     return;
                 }
 
@@ -243,14 +243,14 @@ namespace CtsAgent
                 if (!_takeoverLogged && Enabled)
                 {
                     _takeoverLogged = true;
-                    LogInfo("自动现实引擎 → 已接管游戏推荐算法（每 0.25 秒按推荐切换研究目标，满了自动升级）" +
+                    LogInfo("预测矩阵 → 已接管游戏推荐算法（每 0.25 秒按推荐切换研究目标，满了自动升级）" +
                             (_ownsHost ? " · 宿主由本插件创建" : " · 复用游戏自己的组件"));
                 }
             }
             catch (Exception e)
             {
                 Linked = false;
-                WarnThrottled("ensure", "自动现实引擎 → 挂载宿主失败: " + e.Message);
+                WarnThrottled("ensure", "预测矩阵 → 挂载宿主失败: " + e.Message);
             }
         }
 
@@ -288,7 +288,7 @@ namespace CtsAgent
                 var comp = go.AddComponent(type) as Component;
                 if (comp == null)
                 {
-                    WarnThrottled("addcomp", "自动现实引擎 → AddComponent(" + HostTypeName + ") 失败，未接管");
+                    WarnThrottled("addcomp", "预测矩阵 → AddComponent(" + HostTypeName + ") 失败，未接管");
                     try { UnityEngine.Object.Destroy(go); } catch { }
                     return null;
                 }
@@ -296,7 +296,7 @@ namespace CtsAgent
             }
             catch (Exception e)
             {
-                WarnThrottled("create", "自动现实引擎 → 创建宿主失败: " + e.Message);
+                WarnThrottled("create", "预测矩阵 → 创建宿主失败: " + e.Message);
                 try { if (go != null) UnityEngine.Object.Destroy(go); } catch { }
                 return null;
             }
@@ -322,7 +322,7 @@ namespace CtsAgent
             }
             catch (Exception e)
             {
-                WarnThrottled("switch", "自动现实引擎 → 写开关失败: " + e.Message);
+                WarnThrottled("switch", "预测矩阵 → 写开关失败: " + e.Message);
             }
         }
 
@@ -413,7 +413,7 @@ namespace CtsAgent
                     Promotions++;
                     string name = UnitName(manager, unit);
                     if (string.IsNullOrEmpty(name)) name = unit.ToString();
-                    LogInfo("自动现实引擎 → 直接升级：" + name + " Lv" + level + "/" + max +
+                    LogInfo("预测矩阵 → 直接升级：" + name + " Lv" + level + "/" + max +
                             " 已满 · 已强化到下一阶段（本插件累计 " + Promotions + " 次）");
                     RefreshState();
                 }
@@ -542,7 +542,7 @@ namespace CtsAgent
             string unitText = string.IsNullOrEmpty(Unit) ? "无（等待游戏解锁）" : (Unit + " Lv" + Level + "/" + MaxLevel);
             string progressText = (Progress * 100.0).ToString("0", CultureInfo.InvariantCulture) + "%";
 
-            return "自动现实引擎诊断 · 开关=" + (Enabled ? "开" : "关") +
+            return "预测矩阵诊断 · 开关=" + (Enabled ? "开" : "关") +
                    " · 组件类型=" + typeText + " · 宿主=" + hostText +
                    " · 目标=" + unitText + " · 可升级=" + (PromoteReady ? "是" : "否") +
                    " · 进度=" + progressText + " · 已完成升级=" + Upgrades +

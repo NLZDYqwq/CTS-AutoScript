@@ -42,7 +42,7 @@ namespace CtsAgent
     {
         public const string PluginGuid = "local.cts.agent";
         public const string PluginName = "CTS AutoScript";
-        public const string PluginVersion = "1.2.0";
+        public const string PluginVersion = "1.0.0";
 
         internal static ManualLogSource Log;
 
@@ -116,6 +116,12 @@ namespace CtsAgent
 
         // ---------------- 管道 / 状态快照 ----------------
         private AgentServer _server;
+
+        /// <summary>
+        /// 插件日志 → 宿主日志页的桥。宿主每秒发 agentLog 命令拉走新增行。
+        /// null 表示注册失败（此时日志页只有宿主自己的日志）。
+        /// </summary>
+        private PluginLog _logBridge;
         private float _statusTimer;
         private bool _statusDirty = true;
 
@@ -172,6 +178,21 @@ namespace CtsAgent
         private void Awake()
         {
             Log = Logger;
+
+            // 插件日志 → 宿主日志页：注册一个只收本插件日志源的监听器，
+            // 宿主每秒用 agentLog 命令拉走新增行（普通 / 详细两档由 PluginLog 标注）。
+            try
+            {
+                _logBridge = new PluginLog(Log);
+                // 注意：这里的 Logger 是 BaseUnityPlugin.Logger（ManualLogSource），
+                // 监听器集合在静态类 BepInEx.Logging.Logger 上，必须写全名。
+                BepInEx.Logging.Logger.Listeners.Add(_logBridge);
+            }
+            catch (Exception e)
+            {
+                _logBridge = null;
+                Log.LogWarning($"[CTS Agent] 日志桥注册失败，日志页将只显示宿主日志: {e.Message}");
+            }
 
             // ---- 配置绑定（移植自原 Plugin.cs:99-112，Enabled 默认值由 true 改为 false）----
             _cfgEnabled = Config.Bind("AutoTap", "Enabled", false,
@@ -263,7 +284,7 @@ namespace CtsAgent
                 "fills 模式的目标填充数（整数）。0 = 跟随游戏当前要求（GetFillsToReboot）；" +
                 "实际阈值为 max(本值, 游戏要求)。");
             _cfgPredictEnabled = Config.Bind("AutoPredict", "Enabled", false,
-                "自动现实引擎。默认 false。打开后接管游戏自带的预测矩阵推荐算法：" +
+                "预测矩阵。默认 false。打开后接管游戏自带的预测矩阵推荐算法：" +
                 "自动按系统推荐切换研究目标，并在可以升级（生产满了）时自动升级，顺带领取可领取的 Holder。");
 
             // ---- 运行时真值初始化 ----
@@ -296,7 +317,7 @@ namespace CtsAgent
             _autoReboot = new AutoReboot(Log);
             ApplyAutoRebootConfig();
 
-            // ---- 自动现实引擎（预测矩阵自动研究 + 自动升级）----
+            // ---- 预测矩阵（自动研究 + 满级自动升级）----
             _autoPredict = new AutoPredict(Log);
             ApplyAutoPredictConfig();
 
@@ -452,7 +473,7 @@ namespace CtsAgent
                 _autoReboot.Tick(dt);
             }
 
-            // ---- 自动现实引擎（预测矩阵自动研究 + 自动升级）----
+            // ---- 预测矩阵（自动研究 + 满级自动升级）----
             // 只负责把游戏自己的 TuningAutomation_PredictionMatrix 挂到常驻对象上并打开开关，
             // 具体「按推荐切目标 / 满了升级 / 领 Holder」的判据全在游戏里跑。
             if (_autoPredict != null)
@@ -489,12 +510,35 @@ namespace CtsAgent
         {
             FlushConfig();
             StopServer();
+            UnhookLogBridge();
         }
 
         private void OnApplicationQuit()
         {
             FlushConfig();
             StopServer();
+            UnhookLogBridge();
+        }
+
+        /// <summary>
+        /// 注销日志桥。BepInEx 的监听器集合是静态的，不注销会在插件重载后留下野引用。
+        /// </summary>
+        private void UnhookLogBridge()
+        {
+            var bridge = _logBridge;
+            _logBridge = null;
+            if (bridge == null)
+            {
+                return;
+            }
+            try
+            {
+                BepInEx.Logging.Logger.Listeners.Remove(bridge);
+            }
+            catch (Exception e)
+            {
+                Log.LogWarning($"[CTS Agent] 注销日志桥时出错（忽略）: {e.Message}");
+            }
         }
 
         private void StopServer()
@@ -764,7 +808,7 @@ namespace CtsAgent
                         ApplyAutoPredictConfig();
                         MarkConfigDirty();
                         _statusDirty = true;
-                        Log.LogInfo($"[CTS Agent] 桌面程序：自动现实引擎 = {(v ? "开" : "关")}");
+                        Log.LogInfo($"[CTS Agent] 桌面程序：预测矩阵 = {(v ? "开" : "关")}");
                     }
                     break;
 
@@ -1197,7 +1241,7 @@ namespace CtsAgent
                     {
                         // 只读诊断：宿主是否就位、组件类型是否找到、目标 / 等级 / 可升级 / 升级数、游戏静态开关态。
                         // 不触发研究、不升级、不改任何游戏状态。
-                        if (_autoPredict == null) { cmd.Error = "自动现实引擎未初始化"; break; }
+                        if (_autoPredict == null) { cmd.Error = "预测矩阵未初始化"; break; }
                         Log.LogInfo("[CTS Agent] " + _autoPredict.Diagnose());
                         _statusDirty = true;
                     }
@@ -1304,6 +1348,22 @@ namespace CtsAgent
                     }
                     break;
 
+                case "agentLog":
+                    // 宿主每秒拉一次插件日志（只回传上次拉取之后的新行）。
+                    // 直接在主线程 drain 一个内存队列，不做任何游戏侧操作。
+                    try
+                    {
+                        string lines = _logBridge == null ? "" : _logBridge.Drain();
+                        // 没有新日志也回一个空数组：这样走的是 payload 短响应，
+                        // 而不是把整份 status JSON 再传一遍（每秒一次，浪费带宽）。
+                        cmd.Data = string.IsNullOrEmpty(lines) ? "[]" : lines;
+                    }
+                    catch (Exception ex)
+                    {
+                        cmd.Error = "agentLog 失败: " + ex.Message;
+                    }
+                    break;
+
                 case "probe":
                     // 只读探测：把加速 / 机器人 / 离线奖励 / 通行证的真实结构写进日志。
                     // 不修改任何游戏状态，供开发期确定反射目标。
@@ -1396,7 +1456,7 @@ namespace CtsAgent
             _autoReboot.DryRun = _autoReward == null || _autoReward.DryRun;
         }
 
-        /// <summary>把自动现实引擎配置同步到 AutoPredict 运行时对象。</summary>
+        /// <summary>把预测矩阵配置同步到 AutoPredict 运行时对象。</summary>
         private void ApplyAutoPredictConfig()
         {
             if (_autoPredict == null) return;
@@ -1417,10 +1477,10 @@ namespace CtsAgent
                 case FunctionAutoTap: return "自动点击";
                 case FunctionAutoReward: return "自动领奖励";
                 case FunctionAutoNanobot: return "自动机器人";
-                case FunctionAutoBuyUpgrade: return "自动升级";
-                case FunctionAutoBuyGarden: return "自动生命/文明";
+                case FunctionAutoBuyUpgrade: return "购买 · 进化技术";
+                case FunctionAutoBuyGarden: return "购买 · 生命文明";
                 case FunctionAutoReboot: return "自动重启";
-                case FunctionAutoPredict: return "自动现实引擎";
+                case FunctionAutoPredict: return "预测矩阵";
                 default: return id;
             }
         }
@@ -1792,11 +1852,11 @@ namespace CtsAgent
                     }
                     if (_autoPredict == null)
                     {
-                        return "自动现实引擎未初始化";
+                        return "预测矩阵未初始化";
                     }
                     // 干跑与开关无关：这一步只是问游戏自己的推荐算法「现在该做什么」并执行一次，
                     // 不花钱、不升级（升级只在游戏判定 Refine 时发生），所以不需要额外的干跑门。
-                    Log.LogInfo("[CTS Agent] 立即自动现实引擎：" + _autoPredict.RunOnce());
+                    Log.LogInfo("[CTS Agent] 立即预测矩阵：" + _autoPredict.RunOnce());
                     return null;
             }
             return null;
@@ -2158,7 +2218,7 @@ namespace CtsAgent
 
             bool upgradeOn = _autoBuy != null && _autoBuy.UpgradeEnabled;
             double upgradeInterval = _autoBuy == null ? 1.0 : _autoBuy.UpgradeInterval;
-            list.Add(Function(FunctionAutoBuyUpgrade, "自动升级", upgradeOn,
+            list.Add(Function(FunctionAutoBuyUpgrade, "购买 · 进化技术", upgradeOn,
                 upgradeOn ? string.Format("每 {0:0.0} 秒扫描", upgradeInterval) : "已关闭",
                 "已买 " + (_autoBuy == null ? "0" : _autoBuy.UpgradeBought.ToString()) + " 次（进化 / 技术）"));
 
@@ -2167,7 +2227,7 @@ namespace CtsAgent
             int gardenAmount = _autoBuy == null ? 0 : _autoBuy.GardenDefaultAmount;
             string amountText = gardenAmount > 0 ? gardenAmount.ToString() : "最大";
             bool gardenPush = gardenOn && _autoBuy != null && _autoBuy.GardenPush;
-            list.Add(Function(FunctionAutoBuyGarden, "自动生命/文明", gardenOn,
+            list.Add(Function(FunctionAutoBuyGarden, "购买 · 生命文明", gardenOn,
                 gardenOn
                     ? string.Format("每 {0:0.0} 秒 · 数量 {1}{2}", gardenInterval, amountText, gardenPush ? " · 推图" : "")
                     : "已关闭",
@@ -2185,7 +2245,7 @@ namespace CtsAgent
             bool predictCfg = _cfgPredictEnabled != null && _cfgPredictEnabled.Value;
             bool predictSuppressed = predictCfg && _simSuppressed.Contains(FunctionAutoPredict);
             bool predictOn = predictCfg && !predictSuppressed;
-            list.Add(Function(FunctionAutoPredict, "自动现实引擎", predictOn,
+            list.Add(Function(FunctionAutoPredict, "预测矩阵", predictOn,
                 predictSuppressed ? SimSuppressedState : DescribePredictState(predictOn),
                 SimSuppressedDetail(DescribePredictDetail(), predictSuppressed)));
         }
@@ -2200,7 +2260,7 @@ namespace CtsAgent
             return (detail ?? "") + " · 非主模拟已暂停";
         }
 
-        /// <summary>自动现实引擎的 State：开时追加「· 已接管」。契约只给它 开 / 关 两种主态。</summary>
+        /// <summary>预测矩阵的 State：开时追加「· 已接管」。契约只给它 开 / 关 两种主态。</summary>
         private string DescribePredictState(bool on)
         {
             if (!on) return "已关闭";
@@ -2208,7 +2268,7 @@ namespace CtsAgent
             return linked ? "运行中 · 已接管" : "运行中 · 等待接管";
         }
 
-        /// <summary>自动现实引擎的 Detail：目标 / 等级；没有目标时说清在等什么。</summary>
+        /// <summary>预测矩阵的 Detail：目标 / 等级；没有目标时说清在等什么。</summary>
         private string DescribePredictDetail()
         {
             if (_autoPredict == null) return "等待游戏解锁";

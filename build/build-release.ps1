@@ -7,7 +7,7 @@
 #
 #  用法：
 #    powershell -NoProfile -ExecutionPolicy Bypass -File build\build-release.ps1
-#    ... -Version 1.2.0        # 指定版本号（默认读 csproj）
+#    ... -Version 1.0.0        # 指定版本号（默认读 csproj）
 #    ... -SkipAgent            # 只打包桌面端
 # ============================================================================
 [CmdletBinding()]

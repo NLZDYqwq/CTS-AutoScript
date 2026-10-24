@@ -505,7 +505,7 @@ namespace CtsStudio.Core
                 Copy(src, obj, "rebootTimeLeftSeconds");
                 Copy(src, obj, "rebootFillsTarget");
 
-                // 自动现实引擎（预测矩阵自动研究 + 自动升级）
+                // 预测矩阵（自动研究 + 满级自动升级）
                 Copy(src, obj, "predict_auto");
                 Copy(src, obj, "predict_linked");
                 Copy(src, obj, "predict_unit");
@@ -602,7 +602,7 @@ namespace CtsStudio.Core
                 ["rebootTimeLeftSeconds"] = -1,
                 ["rebootFillsTarget"] = 0,
 
-                // 自动现实引擎：断开时归零 / 关闭
+                // 预测矩阵：断开时归零 / 关闭
                 ["predict_auto"] = false,
                 ["predict_linked"] = false,
                 ["predict_unit"] = "",

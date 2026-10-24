@@ -333,14 +333,14 @@ namespace CtsAgent
 
                 if (bought > 0)
                 {
-                    LastBuyAction = "升级：本次购买 " + bought + " 项";
+                    LastBuyAction = "本次购买 " + bought + " 项升级";
                     _upgradeDiag = "";
                     _upgradeReport += bought;
                     float now = Time.realtimeSinceStartup;
                     if (now - _upgradeLogAt >= 5f)
                     {
                         _upgradeLogAt = now;
-                        _log?.LogInfo("[CTS Agent] 自动升级 → 近 5 秒购买 " + _upgradeReport + " 次升级 · 例：" + _upgradeSample);
+                        _log?.LogInfo("[CTS Agent] 购买 · 进化技术 → 近 5 秒购买 " + _upgradeReport + " 次升级 · 例：" + _upgradeSample);
                         _upgradeReport = 0;
                         _upgradeSample = "";
                     }
@@ -353,13 +353,13 @@ namespace CtsAgent
                     if (diag != _upgradeDiag)
                     {
                         _upgradeDiag = diag;
-                        _log?.LogInfo("[CTS Agent] 自动升级未出手：" + diag);
+                        _log?.LogInfo("[CTS Agent] 购买 · 进化技术未出手：" + diag);
                     }
                 }
             }
             catch (Exception e)
             {
-                Warn("自动升级异常: " + e.Message);
+                Warn("购买 · 进化技术异常: " + e.Message);
             }
             return bought;
         }
@@ -625,13 +625,13 @@ namespace CtsAgent
 
                 if (bought > 0)
                 {
-                    LastBuyAction = "生命/文明：本次购买 " + bought + " 项";
-                    _log?.LogInfo("[CTS Agent] 自动购买 → " + LastBuyAction);
+                    LastBuyAction = "本次购买 " + bought + " 项";
+                    _log?.LogInfo("[CTS Agent] 购买 · 生命文明 → " + LastBuyAction);
                 }
             }
             catch (Exception e)
             {
-                Warn("自动购买异常: " + e.Message);
+                Warn("购买 · 生命文明异常: " + e.Message);
             }
             return bought;
         }
@@ -701,7 +701,7 @@ namespace CtsAgent
                     {
                         _pushSample = line;
                         _pushLogAt = now;
-                        _log?.LogInfo("[CTS Agent] 自动购买 → " + line);
+                        _log?.LogInfo("[CTS Agent] 购买 · 生命文明 → " + line);
                     }
                 }
             }
@@ -723,7 +723,7 @@ namespace CtsAgent
                 var calcType = calc.GetType();
                 var affordM = calcType.GetMethod("CanPlayerAffordItem", All);
                 sb.Append("推图诊断：开关 ").Append(GardenPush ? "开" : "关")
-                  .Append(" · 自动生命/文明 ").Append(GardenEnabled ? "开" : "关")
+                  .Append(" · 生命文明购买 ").Append(GardenEnabled ? "开" : "关")
                   .Append(" · 本轮累计推图 ").Append(GardenPushed).Append(" 项\n");
 
                 int scanned = 0, newOnes = 0, unlocked = 0, affordable = 0;

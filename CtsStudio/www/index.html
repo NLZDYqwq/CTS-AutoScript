@@ -94,11 +94,11 @@
             <svg class="ic-stop" viewBox="0 0 12 12" aria-hidden="true"><rect x="3.6" y="3.6" width="4.8" height="4.8" rx="1.1" fill="currentColor"></rect></svg>
           </button>
         </div>
-        <div class="nav-sub-item" id="subPredict" data-view="predict" role="button" tabindex="0" aria-label="自动现实引擎设置">
+        <div class="nav-sub-item" id="subPredict" data-view="predict" role="button" tabindex="0" aria-label="预测矩阵设置">
           <span class="nav-sub-dot"></span>
-          <span class="nav-sub-label">自动现实引擎</span>
+          <span class="nav-sub-label">预测矩阵</span>
           <button class="sub-toggle" id="quickTogglePredict" data-state="stopped" disabled
-                  title="快速开启或关闭自动现实引擎" aria-label="快速开启或关闭自动现实引擎">
+                  title="快速开启或关闭预测矩阵" aria-label="快速开启或关闭预测矩阵">
             <svg class="ic-play" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.1 2.7l5.1 3.3-5.1 3.3z" fill="currentColor"></path></svg>
             <svg class="ic-stop" viewBox="0 0 12 12" aria-hidden="true"><rect x="3.6" y="3.6" width="4.8" height="4.8" rx="1.1" fill="currentColor"></rect></svg>
           </button>
@@ -134,7 +134,7 @@
       <div class="preview-badge" id="previewBadge" hidden>
         <span class="preview-dot"></span>预览模式 · Mock 数据
       </div>
-      <div class="sidebar-version" id="sidebarVersion">v1.2.0<span class="ver-dot" id="sidebarVerDot" hidden></span></div>
+      <div class="sidebar-version" id="sidebarVersion">v1.0.0<span class="ver-dot" id="sidebarVerDot" hidden></span></div>
     </div>
   </aside>
 
@@ -345,7 +345,7 @@
         <div class="card fn-home-card" data-fn-home="autoBuyUpgrade">
           <div class="fn-home-main">
             <div class="fn-home-text">
-              <h3 class="fn-home-name">自动购买 · 进化技术</h3>
+              <h3 class="fn-home-name">购买 · 进化技术</h3>
               <p class="fn-home-desc">只在进化与技术面板里出手，买得起又已解锁的条目统统买下</p>
             </div>
             <div class="fn-home-side">
@@ -358,7 +358,7 @@
         <div class="card fn-home-card" data-fn-home="autoBuyGarden">
           <div class="fn-home-main">
             <div class="fn-home-text">
-              <h3 class="fn-home-name">自动购买 · 生命文明</h3>
+              <h3 class="fn-home-name">购买 · 生命文明</h3>
               <p class="fn-home-desc">按你的逐项配置购买生命与文明，新条目自动入列</p>
             </div>
             <div class="fn-home-side">
@@ -384,7 +384,7 @@
         <div class="card fn-home-card" data-fn-home="autoPredict">
           <div class="fn-home-main">
             <div class="fn-home-text">
-              <h3 class="fn-home-name">自动现实引擎</h3>
+              <h3 class="fn-home-name">预测矩阵</h3>
               <p class="fn-home-desc">跟随游戏推荐目标自动研究，满级后自动升级</p>
             </div>
             <div class="fn-home-side">
@@ -516,7 +516,6 @@
             </div>
 
             <div class="fn-body" id="fnBody-autoReward">
-              <p class="hint fn-hint">总开关关闭时下面的参数会置灰并停用；再打开时恢复上一次的付费方式。</p>
 
               <div class="auto-row">
                 <div class="auto-label">
@@ -626,11 +625,11 @@
         </div>
       </section>
 
-      <!-- ---------------------- 自动购买 · 进化 / 技术 ---------------------- -->
+      <!-- ---------------------- 购买 · 进化技术 ---------------------- -->
       <section class="view" data-view="buyupgrade">
-        <!-- 4. 自动购买 · 进化 / 技术 -->
+        <!-- 4. 购买 · 进化技术 -->
         <div class="card agent-card" data-fn-card="autoBuyUpgrade">
-          <div class="card-head"><h2 class="card-title">自动购买 · 进化 / 技术</h2></div>
+          <div class="card-head"><h2 class="card-title">购买 · 进化技术</h2></div>
           <div class="agent-body">
             <div class="agent-main">
               <button class="agent-toggle" id="fnBigToggle-autoBuyUpgrade" data-state="stopped" aria-pressed="false" disabled>
@@ -683,9 +682,9 @@
 
       <!-- ===== 生命 / 文明逐项配置 ===== -->
       <section class="view" data-view="garden">
-        <!-- 5. 自动购买 · 生命 / 文明 -->
+        <!-- 5. 购买 · 生命文明 -->
         <div class="card agent-card" data-fn-card="autoBuyGarden">
-          <div class="card-head"><h2 class="card-title">自动购买 · 生命 / 文明</h2></div>
+          <div class="card-head"><h2 class="card-title">购买 · 生命文明</h2></div>
           <div class="agent-body">
             <div class="agent-main">
               <button class="agent-toggle" id="fnBigToggle-autoBuyGarden" data-state="stopped" aria-pressed="false" disabled>
@@ -789,7 +788,7 @@
                   <span class="auto-state">本存档已自动买下的生命 / 文明条目</span>
                 </div>
                 <div class="auto-control">
-                  <span class="fn-value" id="gardenBoughtText" data-probe>0 个</span>
+                  <span class="fn-value" id="gardenBoughtText" data-probe>0 项</span>
                 </div>
               </div>
             </div>
@@ -990,11 +989,11 @@
         </div>
       </section>
 
-      <!-- ---------------------- 自动现实引擎 ---------------------- -->
+      <!-- ---------------------- 预测矩阵 ---------------------- -->
       <section class="view" data-view="predict">
-        <!-- 7. 自动现实引擎（Prediction Matrix 自动研究 / 满级自动升级） -->
+        <!-- 7. 预测矩阵（Prediction Matrix 自动研究 / 满级自动升级） -->
         <div class="card agent-card" data-fn-card="autoPredict">
-          <div class="card-head"><h2 class="card-title">自动现实引擎</h2></div>
+          <div class="card-head"><h2 class="card-title">预测矩阵</h2></div>
           <div class="agent-body">
             <div class="agent-main">
               <button class="agent-toggle" id="fnBigToggle-autoPredict" data-state="stopped" aria-pressed="false" disabled>
@@ -1054,7 +1053,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>已完成升级</strong>
-                  <span class="auto-state">本存档由自动现实引擎完成的升级次数</span>
+                  <span class="auto-state">本存档由预测矩阵完成的升级次数</span>
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="predictUpgradesText" data-probe>0 次</span>
@@ -1067,7 +1066,7 @@
                   <span class="auto-state">参与本次研究推进的 Holder 数量</span>
                 </div>
                 <div class="auto-control">
-                  <span class="fn-value" id="predictHoldersText" data-probe>0 个</span>
+                  <span class="fn-value" id="predictHoldersText" data-probe>0 项</span>
                 </div>
               </div>
 
@@ -1104,7 +1103,7 @@
               <strong id="newsAppName">CTS AutoScript</strong>
               <span id="newsAppSub">Cell to Singularity 自动化工具箱</span>
             </div>
-            <div class="auto-control"><span class="fn-value mono" id="newsVersion">v1.2.0</span></div>
+            <div class="auto-control"><span class="fn-value mono" id="newsVersion">v1.0.0</span></div>
           </div>
           <p class="hint" id="newsUpdateText">尚未检查</p>
         </div>
@@ -1119,10 +1118,10 @@
           <div class="fn-intro"><span class="fn-intro-name">自动点击</span><span class="fn-intro-text">帮你按住点击节奏，货币一直在涨。</span></div>
           <div class="fn-intro"><span class="fn-intro-name">自动领奖励</span><span class="fn-intro-text">加速、机器人与离线奖励到点就领，不用守着弹窗。</span></div>
           <div class="fn-intro"><span class="fn-intro-name">自动机器人</span><span class="fn-intro-text">机器人充满即用，按你选的币种自动续能。</span></div>
-          <div class="fn-intro"><span class="fn-intro-name">购买 · 进化技术</span><span class="fn-intro-text">只在进化/技术面板内出手，跳过买不起和未解锁的条目。</span></div>
+          <div class="fn-intro"><span class="fn-intro-name">购买 · 进化技术</span><span class="fn-intro-text">只在进化 / 技术面板内出手，跳过买不起和未解锁的条目。</span></div>
           <div class="fn-intro"><span class="fn-intro-name">购买 · 生命文明</span><span class="fn-intro-text">列表由游戏研究树推导，新条目自动入列，可选按成本或按性价比排序。</span></div>
           <div class="fn-intro"><span class="fn-intro-name">自动重启</span><span class="fn-intro-text">出现「建议重新启动」提示时跳过动画直接重启，重启后把现实币花在现实引擎升级上。</span></div>
-          <div class="fn-intro"><span class="fn-intro-name">自动现实引擎</span><span class="fn-intro-text">按系统推荐切换目标，场上能升级的直接升。</span></div>
+          <div class="fn-intro"><span class="fn-intro-name">预测矩阵</span><span class="fn-intro-text">按系统推荐切换目标，场上能升级的直接升。</span></div>
         </div>
       </section>
 
@@ -1337,7 +1336,7 @@
           <div class="card-head"><h2 class="card-title">关于</h2></div>
           <dl class="kv">
             <div class="kv-row"><dt>软件</dt><dd id="aboutName">CTS AutoScript</dd></div>
-            <div class="kv-row"><dt>版本</dt><dd id="aboutVersion">v1.2.0</dd></div>
+            <div class="kv-row"><dt>版本</dt><dd id="aboutVersion">v1.0.0</dd></div>
             <div class="kv-row"><dt>宿主连接</dt><dd id="aboutHost">未检测到 WebView2 宿主</dd></div>
             <div class="kv-row"><dt>数据来源</dt><dd id="aboutSource">—</dd></div>
           </dl>

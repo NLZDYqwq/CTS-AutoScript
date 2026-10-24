@@ -36,7 +36,7 @@
     // 软件信息（宿主 appInfo 消息覆盖；没有宿主时用这里的默认值）
     appInfo: {
       name: 'CTS AutoScript',
-      version: '1.2.0',
+      version: '1.0.0',
       subtitle: 'Cell to Singularity 自动化工具箱'
     },
 
@@ -657,10 +657,10 @@
     agent:     { title: '自动点击', sub: '控制游戏内代理插件' },
     reward:    { title: '自动领奖励', sub: '把没满的加速续满（可选），并领掉离线奖励' },
     nanobot:   { title: '自动机器人', sub: '有机器人就用，冷却期按你选的资源补充' },
-    buyupgrade:{ title: '自动购买 · 进化 / 技术', sub: '按间隔自动买下所有能买的进化与技术' },
-    garden:    { title: '自动购买 · 生命 / 文明', sub: '按逐项配置购买生命与文明' },
+    buyupgrade:{ title: '购买 · 进化技术', sub: '按间隔自动买下所有能买的进化与技术' },
+    garden:    { title: '购买 · 生命文明', sub: '按逐项配置购买生命与文明' },
     reboot:    { title: '自动重启', sub: '就绪时自动重启模拟，重启后买现实升级' },
-    predict:   { title: '自动现实引擎', sub: '跟随游戏推荐目标自动研究，满级自动升级' },
+    predict:   { title: '预测矩阵', sub: '跟随游戏推荐目标自动研究，满级自动升级' },
     stats:     { title: '统计',   sub: '当前模拟、货币存量与各项累计数据' },
     news:      { title: '更新',   sub: '版本信息、更新内容与功能一览' },
     logs:      { title: '日志',   sub: '运行记录，可切换普通 / 详细两档' },
@@ -717,10 +717,10 @@
     autoTap: "自动点击",
     autoReward: "自动领奖励",
     autoNanobot: "自动机器人",
-    autoBuyUpgrade: "自动购买 · 进化 / 技术",
-    autoBuyGarden: "自动购买 · 生命 / 文明",
+    autoBuyUpgrade: "购买 · 进化技术",
+    autoBuyGarden: "购买 · 生命文明",
     autoReboot: "自动重启",
-    autoPredict: "自动现实引擎"
+    autoPredict: "预测矩阵"
   };
 
   /** 各总开关的界面态（functions[] 缺席时按它兜底渲染） */
@@ -858,7 +858,7 @@
         return "剩余次数 " + (s.nanobotCharges === undefined || s.nanobotCharges === null
           ? "—" : Number(s.nanobotCharges));
       case "autoBuyGarden":
-        return "已买 " + formatInt(s.gardenBought || 0) + " 个";
+        return "已买 " + formatInt(s.gardenBought || 0) + " 项";
       case "autoBuyUpgrade":
         return "已买 " + formatInt(s.upgradeBought || 0) + " 项";
       case "autoReboot":
@@ -973,7 +973,7 @@
     var ub = $("#upgradeBoughtText");
     if (ub) ub.textContent = formatInt(s.upgradeBought || 0) + " 项";
     var gb = $("#gardenBoughtText");
-    if (gb) gb.textContent = formatInt(s.gardenBought || 0) + " 个";
+    if (gb) gb.textContent = formatInt(s.gardenBought || 0) + " 项";
     setGardenOrderUI(s.gardenOrderMode || (s.gardenAutoOrder ? "cost" : "manual"));
     setSwitch("#gardenPushToggle", !!s.garden_push);
     setSwitch("#gardenSyncToggle", s.garden_sync_auto !== false);
@@ -1031,7 +1031,7 @@
     }
     setSwitch("#dryRunToggle", !!s.dryRun);
 
-    // —— 自动现实引擎（Prediction Matrix）：predict_* 一组状态键 ——
+    // —— 预测矩阵（Prediction Matrix）：predict_* 一组状态键 ——
     applyPredictStatus(s);
 
     // —— 函数总览页与统计页：数据与上面同源，一并刷新 ——
@@ -1052,7 +1052,7 @@
     return u;
   }
 
-  /** 自动现实引擎的一句话摘要：「目标 熵增研究 Lv3/10 · 已完成 12 次升级」 */
+  /** 预测矩阵的一句话摘要：「目标 熵增研究 Lv3/10 · 已完成 12 次升级」 */
   function predictSummary(s) {
     s = s || {};
     var unit = predictUnit(s);
@@ -1066,7 +1066,7 @@
   }
 
   /**
-   * 自动现实引擎的设置页：读 predict_auto / _linked / _unit / _level / _max /
+   * 预测矩阵的设置页：读 predict_auto / _linked / _unit / _level / _max /
    * _promote_ready / _progress / _upgrades / _holders / _speed 十个键。
    * 大按钮与侧栏一键启动走 syncFnToggle（与其它函数同一条同步路径），
    * 区别只在点击时下发的命令是 setPredictAuto 而不是 setFunction。
@@ -1342,7 +1342,7 @@
       });
     });
 
-    // 自动现实引擎：代理侧是独立命令 setPredictAuto（不进 setFunction 的六项表），
+    // 预测矩阵：代理侧是独立命令 setPredictAuto（不进 setFunction 的六项表），
     // 所以大按钮与侧栏一键启动各自绑一条，命令与其它函数不同、交互与它们一致。
     ["#fnBigToggle-autoPredict", "#quickTogglePredict"].forEach(function (sel) {
       var btn = $(sel);
@@ -1392,7 +1392,7 @@
     label.setAttribute('aria-checked', on ? 'true' : 'false');
   }
 
-  /** 生命/文明购买顺序：manual / cost / efficiency（值不是数字，不能复用 setSegment）。 */
+  /** 生命 / 文明购买顺序：manual / cost / efficiency（值不是数字，不能复用 setSegment）。 */
   function setGardenOrderUI(mode) {
     var m = (mode === "cost" || mode === "efficiency") ? mode : "manual";
     $$("#gardenOrderSeg [data-order]").forEach(function (b) {
@@ -2341,7 +2341,7 @@
         fnOn[id] = on;
         syncFnToggle(id, on, true, lastAgentStatus, null);
         if (id === "autoPredict") {
-          // 代理侧的自动现实引擎是独立命令，不进 setFunction 的六项表
+          // 代理侧的预测矩阵是独立命令，不进 setFunction 的六项表
           send({ type: "agent", command: "setPredictAuto", value: on ? "true" : "false" });
         } else {
           send({ type: "agent", command: "setFunction", value: JSON.stringify({ id: id, on: on }) });
@@ -2586,7 +2586,7 @@
     }
     $('#detectGame').checked = state.settings.detectGame;
     $('#autoLoad').checked = state.settings.autoLoad;
-    // 版本号统一由宿主 appInfo 驱动（无宿主时用 state.appInfo 的默认 1.2.0）
+    // 版本号统一由宿主 appInfo 驱动（无宿主时用 state.appInfo 的默认 1.0.0）
     $('#aboutVersion').textContent = 'v' + state.appInfo.version;
     renderConnUI();
   }
@@ -2603,10 +2603,10 @@
   /** 内置更新内容（写死在前端；版本新的排前面） */
   var NEWS_RELEASES = [
     {
-      version: '1.2.0',
+      version: '1.0.0',
       date: '2026-10-24',
       items: [
-        '函数区支持自动重启与自动现实引擎。',
+        '函数区支持自动重启与预测矩阵。',
         '自动升级只购买研究树内的条目，不再买表外的残留项。',
         '生命 / 文明列表改为按游戏研究树自动推导，并与配置自动同步。',
         '自动购买支持推图模式与按效率排序。',
@@ -2784,7 +2784,7 @@
     if (!upd) { el.textContent = '尚未检查'; return; }
 
     var cur = 'v' + String(upd.current || state.appInfo.version).replace(/^v/i, '');
-    // 宿主的 message 已是完整句子（「发现新版本 1.143.1（当前 1.2.0）」），再拼前缀会重复两遍
+    // 宿主的 message 已是完整句子（「发现新版本 1.143.1（当前 1.0.0）」），再拼前缀会重复两遍
     if (upd.state === 'available') {
       el.textContent = upd.message || ('发现新版本 v' + String(upd.latest).replace(/^v/i, '') +
         '（当前 ' + cur + '）');
@@ -2965,7 +2965,7 @@
       });
     });
 
-    /* —— 次级标签旁的一键启动按钮在 initAutoView() 里统一绑定（6 个函数标签走 setFunction，自动现实引擎走 setPredictAuto） —— */
+    /* —— 次级标签旁的一键启动按钮在 initAutoView() 里统一绑定（6 个函数标签走 setFunction，预测矩阵走 setPredictAuto） —— */
 
     /* —— 概览 —— */
     $('#ovReloadBtn').addEventListener('click', function () {

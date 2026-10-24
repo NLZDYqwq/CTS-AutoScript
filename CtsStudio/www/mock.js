@@ -154,10 +154,10 @@
       { id: 'autoTap',        name: '自动点击',             on: true,  state: '运行中 · 10 次/秒', detail: '已点击 128734 次' },
       { id: 'autoReward',     name: '自动领奖励',           on: true,  state: '已开启 · 加速 + 续满 + 离线', detail: '免费优先，其次广告' },
       { id: 'autoNanobot',    name: '自动机器人',           on: false, state: '等待补充', detail: '剩余次数 3 · 冷却剩余 12 分' },
-      { id: 'autoBuyUpgrade', name: '自动购买 · 进化/技术', on: true,  state: '运行中', detail: '已买 42 项' },
-      { id: 'autoBuyGarden',  name: '自动购买 · 生命/文明', on: false, state: '已停止', detail: '已买 18 个' },
+      { id: 'autoBuyUpgrade', name: '购买 · 进化技术', on: true,  state: '运行中', detail: '已买 42 项' },
+      { id: 'autoBuyGarden',  name: '购买 · 生命文明', on: false, state: '已停止', detail: '已买 18 项' },
       { id: 'autoReboot',     name: '自动重启',             on: false, state: '已停止', detail: '已重启 0 次' },
-      { id: 'autoPredict',    name: '自动现实引擎',         on: false, state: '已关闭', detail: '目标 熵增研究 · Lv3/10' }
+      { id: 'autoPredict',    name: '预测矩阵',         on: false, state: '已关闭', detail: '目标 熵增研究 · Lv3/10' }
     ],
     /* ---- 子参数（旧字段，函数页的子行仍读这些） ---- */
     autoBoost: 1,
@@ -206,7 +206,7 @@
     rebootTimeMinutes: 60,
     rebootTimeLeftSeconds: -1,
     rebootFillsTarget: 0,
-    /* ---- 自动现实引擎（Prediction Matrix 自动研究 / 满级自动升级） ---- */
+    /* ---- 预测矩阵（Prediction Matrix 自动研究 / 满级自动升级） ---- */
     predict_auto: false,
     predict_linked: true,
     predict_unit: '熵增研究',
@@ -239,7 +239,7 @@
   const appInfo = {
     type: 'appInfo',
     name: 'CTS AutoScript',
-    version: '1.2.0',
+    version: '1.0.0',
     subtitle: 'Cell to Singularity 自动化工具箱'
   };
 
@@ -250,7 +250,7 @@
     bepinex: true,
     plugin: true,
     webview2: true,
-    agentVersion: '1.2.0',
+    agentVersion: '1.0.0',
     message: ''
   };
 
@@ -258,8 +258,8 @@
   const updateResult = {
     type: 'updateResult',
     state: 'latest',
-    current: '1.2.0',
-    latest: '1.2.0',
+    current: '1.0.0',
+    latest: '1.0.0',
     url: '',
     message: '已经是最新版本。'
   };
@@ -267,7 +267,7 @@
   /* --------------------------------------------------------------- 导出 */
 
   window.CTS_MOCK = {
-    version: '1.2.0',
+    version: '1.0.0',
     host: '预览模式 · Mock 数据',
     saveDir: 'C:\\Users\\User\\AppData\\LocalLow\\ComputerLunch\\CellToSingularity',
     save: saveA,

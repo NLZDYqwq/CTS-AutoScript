@@ -150,7 +150,7 @@ namespace CtsAgent
         public string SimType = "";
         /// <summary>因「所选目标全部不属于当前仿真」而跳过的点击次数。</summary>
         public long SimSkips;
-        public string Version = "1.2.0";
+        public string Version = "1.0.0";
 
         // ---- 自动领奖励（加速 / 机器人 / 离线奖励）----
         public string AutoBoost = "off";
@@ -227,8 +227,8 @@ namespace CtsAgent
         /// <summary>fills 模式的玩家阈值；0 = 跟随游戏当前要求。</summary>
         public int RebootFillsTarget;
 
-        // ---- 自动现实引擎（预测矩阵自动研究 + 自动升级）----
-        /// <summary>自动现实引擎总开关。</summary>
+        // ---- 预测矩阵（自动研究 + 满级自动升级）----
+        /// <summary>预测矩阵总开关。</summary>
         public bool PredictAuto;
         /// <summary>游戏自带的自动化组件是否已就位（接管成功）。</summary>
         public bool PredictLinked;

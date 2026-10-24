@@ -475,12 +475,77 @@ namespace CtsStudio
             Task.Run(() =>
             {
                 var r = _agent.Send("status", null, 2000);
+
+                // 顺带把插件侧新增的日志拉回来（插件只保留未拉取的部分，拉过即清）
+                string logs = null;
+                try
+                {
+                    var lr = _agent.Send("agentLog", null, 2000);
+                    if (lr != null && lr.Error == null)
+                    {
+                        logs = lr.Response;
+                    }
+                }
+                catch
+                {
+                    // 日志拉取失败不影响状态刷新
+                }
+
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
                     _agentPollInFlight = false;
                     PushAgentStatus(r);
+                    ForwardAgentLog(logs);
                 }));
             });
+        }
+
+        /// <summary>
+        /// 把插件拉回来的日志转成宿主日志行。
+        /// 插件回的是 {"ok":true,"connected":true,"payload":"[{\"t\":..,\"l\":..,\"d\":..,\"m\":..}]"}，
+        /// payload 里是 JSON 数组；d=true 的进「详细」档。
+        /// </summary>
+        private void ForwardAgentLog(string responseLine)
+        {
+            if (string.IsNullOrEmpty(responseLine))
+            {
+                return;
+            }
+            try
+            {
+                var root = JsonNode.Parse(responseLine) as JsonObject;
+                var payloadNode = root == null ? null : root["payload"];
+                if (payloadNode == null)
+                {
+                    return;
+                }
+                string payload = payloadNode.GetValue<string>();
+                if (string.IsNullOrEmpty(payload) || payload == "[]")
+                {
+                    return;
+                }
+                var arr = JsonNode.Parse(payload) as JsonArray;
+                if (arr == null)
+                {
+                    return;
+                }
+                foreach (var item in arr)
+                {
+                    var obj = item as JsonObject;
+                    if (obj == null)
+                    {
+                        continue;
+                    }
+                    string message = obj["m"] == null ? "" : obj["m"].GetValue<string>();
+                    string level = obj["l"] == null ? "INFO" : obj["l"].GetValue<string>();
+                    bool detail = obj["d"] != null && obj["d"].GetValue<bool>();
+                    HostLog.Write(level, message, detail);
+                }
+            }
+            catch (Exception ex)
+            {
+                HostLog.Detail("插件日志解析失败：" + ex.Message);
+            }
         }
 
         /// <summary>把一条代理响应转成前端 agentStatus 并推送。</summary>

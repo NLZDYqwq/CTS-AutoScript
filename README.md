@@ -4,7 +4,7 @@
 
 《从细胞到奇点》(Cell to Singularity) 的自动化桌面工具
 
-七个自动化函数 · 自动重启 · 自动现实引擎 · 内置前置安装
+七个自动化函数 · 自动重启 · 预测矩阵 · 内置前置安装
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-8.0-512BD4)](https://dotnet.microsoft.com/)
@@ -74,7 +74,7 @@ dotnet build CtsAgent -c Release -p:GameDir="D:\Steam\steamapps\common\Cell to S
 | 购买 · 进化技术 | 只在进化/技术面板内出手，跳过买不起与未解锁条目 |
 | 购买 · 生命文明 | 列表由游戏研究树推导并自动同步，支持推图模式、按成本或按性价比排序 |
 | 自动重启 | 系统建议重启时跳过动画直接飞升，重启后把现实币花在现实引擎升级上 |
-| 自动现实引擎 | 按系统推荐切换目标，场上可升级的直接升 |
+| 预测矩阵 | 按系统推荐切换目标，场上可升级的直接升 |
 | 更新 / 前置 | 内置版本检查、一键安装与卸载 BepInEx 前置 |
 | 日志 / 设置 | 宿主日志实时推送；设置持久化到 `%AppData%\CtsStudio` |
 | 分辨率自适应 | 侧栏/留白/字号全部 `clamp()`，680×520 到超宽屏都可用 |
