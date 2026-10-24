@@ -42,3 +42,7 @@ build/refs/
 build/staging/
 deploy/third_party/BepInEx/
 obj/
+/_devflow.sh
+/_ghtoken*.txt
+/_ghdevcode.json
+/_ghtoken_raw.txt
