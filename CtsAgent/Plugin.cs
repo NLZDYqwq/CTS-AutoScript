@@ -104,6 +104,10 @@ namespace CtsAgent
         private string _bankLog10Text = "";
         /// <summary>每个已选目标当前量级，形如 "evo:1.61e168,idea:2.57e152"（多选时前端要分别显示）。</summary>
         private string _bankLog10Map = "";
+        /// <summary>「当前模拟的货币及数量」，形如 "熵 1.61e168;想法 2.57e152"（名称由后端决定）。</summary>
+        private string _banksText = "";
+        /// <summary>罗吉特（Logits）当前值；取不到时保持 0。</summary>
+        private double _logitsValue;
         private float _bankTimer;
 
         // 非 EVO 货币的飘字提示异常只记前几次，避免刷爆日志
@@ -387,6 +391,10 @@ namespace CtsAgent
                 string cur = CurrentTapTarget();
                 _bankLog10Text = FormatLog10(ReadBankSlotLog10(BankSlotOfTarget(cur)));
                 _bankLog10Map = BuildBankLog10Map();
+                _banksText = BuildBanks();
+                // 罗吉特读的是静态方法（无存档、无写入），但同样只在采样块里读，不每帧读。
+                double logits = ReadLogits();
+                _logitsValue = (double.IsNaN(logits) || double.IsInfinity(logits)) ? 0d : logits;
             }
 
             // ---- 当前仿真类型采样（决定哪些货币「有效」）----
@@ -2026,6 +2034,8 @@ namespace CtsAgent
             status.LastRate = _lastRate;
             status.BankALog10 = _bankLog10Text ?? "";
             status.BankLog10 = _bankLog10Map ?? "";
+            status.Banks = _banksText ?? "";
+            status.Logits = _logitsValue;
             status.TapTargets = _tapTargets ?? "evo";
             status.SimType = _simType ?? "";
             status.SimSkips = _simSkips;
@@ -2867,6 +2877,31 @@ namespace CtsAgent
             return string.Join(",", parts.ToArray());
         }
 
+        /// <summary>
+        /// 拼装「当前模拟的货币及数量」，形如 "熵 1.61e168;想法 2.57e152;研究 3.14e40;恐龙 8.40e39"。
+        /// 名称由后端决定（前端只做分号切分，不再自己判断模拟类型）：
+        /// a=熵、b=想法，e/f 的含义随事件场景互换（与 <see cref="BankSlotOfTarget"/> 同一套规则）。
+        /// 取不到值的槽位整段省略；四槽全取不到时返回空串。
+        /// 输出只含名称、空格、数字与分号，绝不含引号/反斜杠/换行，故不会破坏 MiniJson 协议。
+        /// </summary>
+        private static string BuildBanks()
+        {
+            bool ev = IsEventScene();
+            // 顺序必须与 BankKeys = { "a", "b", "e", "f" } 一致。
+            string[] names = { "熵", "想法", ev ? "恐龙" : "研究", ev ? "研究" : "恐龙" };
+            var parts = new List<string>(names.Length);
+            for (int i = 0; i < BankKeys.Length; i++)
+            {
+                string text = FormatLog10(ReadBankSlotLog10(BankKeys[i]));
+                if (text.Length == 0)
+                {
+                    continue;
+                }
+                parts.Add(names[i] + " " + text);
+            }
+            return string.Join(";", parts.ToArray());
+        }
+
         /// <summary>可选的点击目标全集（顺序即界面顺序，也是轮转顺序）。</summary>
         private static readonly string[] AllTapTargets = { "evo", "idea", "sci", "dino" };
 
@@ -3135,6 +3170,40 @@ namespace CtsAgent
         }
 
         /// <summary>
+        /// 只读「罗吉特 / Logits」当前值：纯静态方法调用，不 Set、不存档、无副作用。
+        /// 反射查找与 <see cref="AdjustLogits(string)"/> 共用 <see cref="FindLogitsMethod"/>，保证两处口径一致。
+        /// 取不到（类型/方法缺失、反射异常）返回 NaN。
+        /// </summary>
+        private static double ReadLogits()
+        {
+            try
+            {
+                MethodInfo getM = FindLogitsMethod("GetLogitsCount");
+                if (getM == null)
+                {
+                    return double.NaN;
+                }
+                object raw = getM.Invoke(null, null);
+                if (raw == null)
+                {
+                    return double.NaN;
+                }
+                return Convert.ToDouble(raw, CultureInfo.InvariantCulture);
+            }
+            catch
+            {
+                return double.NaN;
+            }
+        }
+
+        /// <summary>在 DooberAndLogitsDebugMenuController 上找一个公开静态方法；找不到返回 null。</summary>
+        private static MethodInfo FindLogitsMethod(string name)
+        {
+            Type menuT = FindType("DooberAndLogitsDebugMenuController");
+            return menuT == null ? null : menuT.GetMethod(name, BindingFlags.Public | BindingFlags.Static);
+        }
+
+        /// <summary>
         /// 读写「罗吉特 / Logits」：游戏把它存在 stat_doober 的 owned 上，
         /// 官方调试菜单 DooberAndLogitsDebugMenuController 提供 Get/SetLogitsCount，
         /// 改完必须 SaveSystem.SaveGame()，否则退出前会被旧存档覆盖。
@@ -3143,8 +3212,8 @@ namespace CtsAgent
         {
             Type menuT = FindType("DooberAndLogitsDebugMenuController");
             if (menuT == null) return "罗吉特：未找到 DooberAndLogitsDebugMenuController（游戏版本可能已改）";
-            MethodInfo getM = menuT.GetMethod("GetLogitsCount", BindingFlags.Public | BindingFlags.Static);
-            MethodInfo setM = menuT.GetMethod("SetLogitsCount", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo getM = FindLogitsMethod("GetLogitsCount");
+            MethodInfo setM = FindLogitsMethod("SetLogitsCount");
             if (getM == null || setM == null) return "罗吉特：游戏缺少 GetLogitsCount / SetLogitsCount";
 
             double cur;

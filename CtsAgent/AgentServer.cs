@@ -134,6 +134,14 @@ namespace CtsAgent
         /// </summary>
         public string BankLog10 = "";
         /// <summary>
+        /// 当前模拟的货币及数量，形如 "熵 1.61e168;想法 2.57e152;研究 3.14e40;恐龙 8.40e39"。
+        /// 分号分隔的「名称 空格 数值」；名称由插件侧决定（含事件场景的 e/f 互换），
+        /// 取不到值的槽位整段省略，全取不到为空串。前端只做字符串切分。
+        /// </summary>
+        public string Banks = "";
+        /// <summary>罗吉特（Logits）当前值；取不到为 0。</summary>
+        public double Logits;
+        /// <summary>
         /// 当前启用的点击目标货币集合（逗号分隔，如 "evo,idea"）。
         /// 多选：每秒按轮转顺序在这几个目标之间循环点击。
         /// </summary>
@@ -753,6 +761,8 @@ namespace CtsAgent
             sb.Append(",\"lastRate\":").Append(s.LastRate.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"bankALog10\":").Append(MiniJson.Quote(s.BankALog10 ?? ""));
             sb.Append(",\"bankLog10\":").Append(MiniJson.Quote(s.BankLog10 ?? ""));
+            sb.Append(",\"banks\":").Append(MiniJson.Quote(s.Banks ?? ""));
+            sb.Append(",\"logits\":").Append(NumD(s.Logits));
             sb.Append(",\"tapTargets\":").Append(MiniJson.Quote(s.TapTargets ?? "evo"));
             sb.Append(",\"simType\":").Append(MiniJson.Quote(s.SimType ?? ""));
             sb.Append(",\"simSkips\":").Append(s.SimSkips.ToString(CultureInfo.InvariantCulture));

@@ -419,6 +419,9 @@ namespace CtsStudio.Core
             obj["rebootTimeMinutes"] = 60;
             obj["rebootTimeLeftSeconds"] = -1;
             obj["rebootFillsTarget"] = 0;
+            // 「统计」页要用的两个字段：同样先给默认值，解析失败时前端也不必判空。
+            obj["banks"] = "";
+            obj["logits"] = 0;
 
             JsonObject src = null;
             if (!string.IsNullOrWhiteSpace(responseLine))
@@ -447,6 +450,8 @@ namespace CtsStudio.Core
                 Copy(src, obj, "lastRate");
                 Copy(src, obj, "bankALog10");
                 Copy(src, obj, "bankLog10");
+                Copy(src, obj, "banks");
+                Copy(src, obj, "logits");
                 Copy(src, obj, "tapTargets");
                 Copy(src, obj, "simType");
                 Copy(src, obj, "simSkips");
@@ -545,6 +550,9 @@ namespace CtsStudio.Core
                 ["running"] = false,
                 // 断开时清空仿真信息，避免前端继续按「上一次仿真」把货币灰掉
                 ["simType"] = "",
+                // 「统计」页：断开时清空货币/罗吉特，避免显示上一次连接的残留数值
+                ["banks"] = "",
+                ["logits"] = 0,
 
                 // 自动奖励：断开时全部归零/关闭，前端据此显示「未知」而不是残留旧值
                 ["autoBoost"] = "off",

@@ -104,6 +104,12 @@
           </button>
         </div>
       </div>
+      <button class="nav-item" data-view="stats">
+        <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M2.6 15.4h12.8"></path><path d="M5.2 12.6V8.4M9 12.6V4.6M12.8 12.6v-5.2"></path>
+        </svg>
+        <span>统计</span>
+      </button>
       <button class="nav-item" data-view="logs">
         <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
           <path d="M3.2 4.5h11.6M3.2 9h11.6M3.2 13.5h7"></path>
@@ -291,6 +297,101 @@
                 <tr class="empty-row"><td colspan="5">尚未载入存档</td></tr>
               </tbody>
             </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------------------- 函数总览 ---------------------- -->
+      <section class="view" data-view="functions">
+        <div class="card fn-home-card" data-fn-home="autoTap">
+          <div class="fn-home-main">
+            <div class="fn-home-text">
+              <h3 class="fn-home-name">自动点击</h3>
+              <p class="fn-home-desc">按你设定的频率自动点击当前目标</p>
+            </div>
+            <div class="fn-home-side">
+              <span class="fn-home-state" id="fnHomeState-autoTap">已停止</span>
+              <button class="btn btn-sm fn-home-toggle" id="fnHomeToggle-autoTap" data-fn-toggle="autoTap">开启</button>
+              <button class="btn btn-ghost btn-sm fn-home-pin" id="fnHomePin-autoTap" data-fn-pin="autoTap" title="固定到侧栏" aria-pressed="true">固定</button>
+            </div>
+          </div>
+        </div>
+        <div class="card fn-home-card" data-fn-home="autoReward">
+          <div class="fn-home-main">
+            <div class="fn-home-text">
+              <h3 class="fn-home-name">自动领奖励</h3>
+              <p class="fn-home-desc">到点就领加速、机器人与离线奖励，不用守着弹窗</p>
+            </div>
+            <div class="fn-home-side">
+              <span class="fn-home-state" id="fnHomeState-autoReward">已停止</span>
+              <button class="btn btn-sm fn-home-toggle" id="fnHomeToggle-autoReward" data-fn-toggle="autoReward">开启</button>
+              <button class="btn btn-ghost btn-sm fn-home-pin" id="fnHomePin-autoReward" data-fn-pin="autoReward" title="固定到侧栏" aria-pressed="true">固定</button>
+            </div>
+          </div>
+        </div>
+        <div class="card fn-home-card" data-fn-home="autoNanobot">
+          <div class="fn-home-main">
+            <div class="fn-home-text">
+              <h3 class="fn-home-name">自动机器人</h3>
+              <p class="fn-home-desc">机器人充满即用，按你选的资源自动补充</p>
+            </div>
+            <div class="fn-home-side">
+              <span class="fn-home-state" id="fnHomeState-autoNanobot">已停止</span>
+              <button class="btn btn-sm fn-home-toggle" id="fnHomeToggle-autoNanobot" data-fn-toggle="autoNanobot">开启</button>
+              <button class="btn btn-ghost btn-sm fn-home-pin" id="fnHomePin-autoNanobot" data-fn-pin="autoNanobot" title="固定到侧栏" aria-pressed="true">固定</button>
+            </div>
+          </div>
+        </div>
+        <div class="card fn-home-card" data-fn-home="autoBuyUpgrade">
+          <div class="fn-home-main">
+            <div class="fn-home-text">
+              <h3 class="fn-home-name">自动购买 · 进化技术</h3>
+              <p class="fn-home-desc">只在进化与技术面板里出手，买得起又已解锁的条目统统买下</p>
+            </div>
+            <div class="fn-home-side">
+              <span class="fn-home-state" id="fnHomeState-autoBuyUpgrade">已停止</span>
+              <button class="btn btn-sm fn-home-toggle" id="fnHomeToggle-autoBuyUpgrade" data-fn-toggle="autoBuyUpgrade">开启</button>
+              <button class="btn btn-ghost btn-sm fn-home-pin" id="fnHomePin-autoBuyUpgrade" data-fn-pin="autoBuyUpgrade" title="固定到侧栏" aria-pressed="true">固定</button>
+            </div>
+          </div>
+        </div>
+        <div class="card fn-home-card" data-fn-home="autoBuyGarden">
+          <div class="fn-home-main">
+            <div class="fn-home-text">
+              <h3 class="fn-home-name">自动购买 · 生命文明</h3>
+              <p class="fn-home-desc">按你的逐项配置购买生命与文明，新条目自动入列</p>
+            </div>
+            <div class="fn-home-side">
+              <span class="fn-home-state" id="fnHomeState-autoBuyGarden">已停止</span>
+              <button class="btn btn-sm fn-home-toggle" id="fnHomeToggle-autoBuyGarden" data-fn-toggle="autoBuyGarden">开启</button>
+              <button class="btn btn-ghost btn-sm fn-home-pin" id="fnHomePin-autoBuyGarden" data-fn-pin="autoBuyGarden" title="固定到侧栏" aria-pressed="true">固定</button>
+            </div>
+          </div>
+        </div>
+        <div class="card fn-home-card" data-fn-home="autoReboot">
+          <div class="fn-home-main">
+            <div class="fn-home-text">
+              <h3 class="fn-home-name">自动重启</h3>
+              <p class="fn-home-desc">出现「建议重新启动」提示时跳过动画直接重启</p>
+            </div>
+            <div class="fn-home-side">
+              <span class="fn-home-state" id="fnHomeState-autoReboot">已停止</span>
+              <button class="btn btn-sm fn-home-toggle" id="fnHomeToggle-autoReboot" data-fn-toggle="autoReboot">开启</button>
+              <button class="btn btn-ghost btn-sm fn-home-pin" id="fnHomePin-autoReboot" data-fn-pin="autoReboot" title="固定到侧栏" aria-pressed="true">固定</button>
+            </div>
+          </div>
+        </div>
+        <div class="card fn-home-card" data-fn-home="autoPredict">
+          <div class="fn-home-main">
+            <div class="fn-home-text">
+              <h3 class="fn-home-name">自动现实引擎</h3>
+              <p class="fn-home-desc">跟随游戏推荐目标自动研究，满级后自动升级</p>
+            </div>
+            <div class="fn-home-side">
+              <span class="fn-home-state" id="fnHomeState-autoPredict">已停止</span>
+              <button class="btn btn-sm fn-home-toggle" id="fnHomeToggle-autoPredict" data-fn-toggle="autoPredict">开启</button>
+              <button class="btn btn-ghost btn-sm fn-home-pin" id="fnHomePin-autoPredict" data-fn-pin="autoPredict" title="固定到侧栏" aria-pressed="true">固定</button>
+            </div>
           </div>
         </div>
       </section>
@@ -1022,6 +1123,117 @@
           <div class="fn-intro"><span class="fn-intro-name">购买 · 生命文明</span><span class="fn-intro-text">列表由游戏研究树推导，新条目自动入列，可选按成本或按性价比排序。</span></div>
           <div class="fn-intro"><span class="fn-intro-name">自动重启</span><span class="fn-intro-text">出现「建议重新启动」提示时跳过动画直接重启，重启后把现实币花在现实引擎升级上。</span></div>
           <div class="fn-intro"><span class="fn-intro-name">自动现实引擎</span><span class="fn-intro-text">按系统推荐切换目标，场上能升级的直接升。</span></div>
+        </div>
+      </section>
+
+      <!-- ---------------------- 统计 ---------------------- -->
+      <section class="view" data-view="stats">
+        <div class="card">
+          <div class="card-head"><h2 class="card-title">当前状态</h2></div>
+          <div class="stat-grid">
+            <div class="stat-card">
+              <div class="stat-label">当前模拟</div>
+              <div class="stat-value" id="statsSim">—</div>
+              <div class="stat-sub">游戏当前所处的时代</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">连接状态</div>
+              <div class="stat-value" id="statsConn">未连接</div>
+              <div class="stat-sub">与游戏内插件的通信</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">点击速率</div>
+              <div class="stat-value accent" id="statsRate">—</div>
+              <div class="stat-sub">次 / 秒</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">已点击次数</div>
+              <div class="stat-value" id="statsTap">—</div>
+              <div class="stat-sub">发起的点击总数</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">点击确认成功</div>
+              <div class="stat-value" id="statsVerified">—</div>
+              <div class="stat-sub">被游戏记录入账的点击</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">失败次数</div>
+              <div class="stat-value" id="statsFail">—</div>
+              <div class="stat-sub">目标未就绪等原因未生效</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2 class="card-title">货币存量</h2></div>
+          <div class="stat-grid" id="statsBankGrid">
+            <div class="stat-card" id="statsLogitsCard">
+              <div class="stat-label">罗吉特</div>
+              <div class="stat-value" id="statsLogits">—</div>
+              <div class="stat-sub">当前累计的罗吉特数量</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2 class="card-title">累计数据</h2></div>
+          <div class="stat-grid">
+            <div class="stat-card">
+              <div class="stat-label">已买进化 / 技术</div>
+              <div class="stat-value" id="statsUpgrade">—</div>
+              <div class="stat-sub">项</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">已买生命 / 文明</div>
+              <div class="stat-value" id="statsGarden">—</div>
+              <div class="stat-sub">项</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">已买现实升级</div>
+              <div class="stat-value" id="statsReality">—</div>
+              <div class="stat-sub">项</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">已重启次数</div>
+              <div class="stat-value" id="statsReboot">—</div>
+              <div class="stat-sub">次</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">飞升罐进度</div>
+              <div class="stat-value" id="statsFills">—</div>
+              <div class="stat-sub">已填充 / 需要</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">现实引擎目标</div>
+              <div class="stat-value" id="statsPredictUnit">—</div>
+              <div class="stat-sub" id="statsPredictLevel">Lv — / —</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">已完成升级</div>
+              <div class="stat-value" id="statsPredictUp">—</div>
+              <div class="stat-sub">次</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">达尔文</div>
+              <div class="stat-value" id="statsDarwin">—</div>
+              <div class="stat-sub">当前余量</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">机器人次数</div>
+              <div class="stat-value" id="statsNanobot">—</div>
+              <div class="stat-sub">剩余可用次数</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">加速剩余</div>
+              <div class="stat-value" id="statsBoost">—</div>
+              <div class="stat-sub">剩余 / 上限（分钟）</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">上次列表同步</div>
+              <div class="stat-value" id="statsSync">—</div>
+              <div class="stat-sub" id="statsSyncTotal">共 — 项</div>
+            </div>
+          </div>
         </div>
       </section>
 

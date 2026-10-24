@@ -1694,6 +1694,67 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .5; }
 }
 .fn-intro-text { flex: 1 1 auto; color: var(--text-2); }
 
+/* ------------------------------------------------- 函数总览（函数首页） */
+.fn-home-card {
+  cursor: pointer;
+  padding: 16px 20px;
+  transition: border-color var(--t), background var(--t);
+}
+
+.fn-home-card:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+
+.fn-home-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.fn-home-text { min-width: 0; }
+
+.fn-home-name {
+  font-family: var(--font-serif);
+  font-size: 15.5px;
+  font-weight: 600;
+  margin: 0 0 4px;
+  letter-spacing: .2px;
+}
+
+.fn-home-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.fn-home-side {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fn-home-state {
+  font-size: 12px;
+  color: var(--text-3);
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fn-home-toggle { min-width: 56px; }
+
+.fn-home-pin { min-width: 56px; }
+.fn-home-pin.is-off { color: var(--text-3); opacity: .8; }
+.fn-home-pin.is-off:hover:not(:disabled) { color: var(--accent); opacity: 1; }
+
+@media (max-width: 640px) {
+  .fn-home-main { flex-direction: column; align-items: stretch; gap: 10px; }
+  .fn-home-side { justify-content: flex-end; }
+  .fn-home-state { max-width: none; flex: 1; }
+}
+
 /* 日志两档：详细日志行由 app.js 的 updateLogVisibility() 逐行切换 display */
 
 /* 窄屏：功能一览改为上下两行 */

@@ -87,6 +87,13 @@
     logAutoScroll: true,
     logLevel: 'normal',      // normal = 只看普通日志 | detail = 连详细日志一起看
 
+    // 函数总览页：哪些函数固定到侧栏「函数」下的子标签（默认 7 项全固定）
+    pinnedFns: {
+      autoTap: true, autoReward: true, autoNanobot: true,
+      autoBuyUpgrade: true, autoBuyGarden: true, autoReboot: true,
+      autoPredict: true
+    },
+
     // 设置
     // 默认 light：Claude 风格本身就是暖白浅色，跟随系统在深色 Windows 上会变黑底，
     // 与设计语言相冲。用户仍可在设置里切「跟随系统 / 深色」。
@@ -646,7 +653,7 @@
     overview:  { title: '概览',   sub: '存档概览与游戏连接状态' },
     items:     { title: '道具',   sub: '浏览与检索存档中的全部道具条目' },
     timers:    { title: '计时器', sub: '游戏内计时器的剩余时间与进度' },
-    functions: { title: '函数',   sub: '游戏内的自动化工具集合' },
+    functions: { title: '函数',   sub: '全部函数一览，可快速开关、固定到侧栏' },
     agent:     { title: '自动点击', sub: '控制游戏内代理插件' },
     reward:    { title: '自动领奖励', sub: '把没满的加速续满（可选），并领掉离线奖励' },
     nanobot:   { title: '自动机器人', sub: '有机器人就用，冷却期按你选的资源补充' },
@@ -654,6 +661,7 @@
     garden:    { title: '自动购买 · 生命 / 文明', sub: '按逐项配置购买生命与文明' },
     reboot:    { title: '自动重启', sub: '就绪时自动重启模拟，重启后买现实升级' },
     predict:   { title: '自动现实引擎', sub: '跟随游戏推荐目标自动研究，满级自动升级' },
+    stats:     { title: '统计',   sub: '当前模拟、货币存量与各项累计数据' },
     news:      { title: '更新',   sub: '版本信息、更新内容与功能一览' },
     logs:      { title: '日志',   sub: '运行记录，可切换普通 / 详细两档' },
     settings:  { title: '设置',   sub: '存档位置、外观、游戏集成与更新源' }
@@ -678,10 +686,17 @@
     return name;
   }
 
-  /** 一级标签若只作为分组（自己没内容页），落到它的第一个次级标签 */
+  /**
+   * 一级标签若只作为分组（自己没内容页），落到它的第一个次级标签。
+   * 「函数」现在自己也有内容页（函数总览），只有在那个页面不存在或已从界面
+   * 摘除（带 hidden）时，才回落到它的第一个次级标签。
+   */
   function resolveView(name) {
     var subs = VIEW_SUB[name];
-    return (subs && subs.length) ? subs[0] : name;
+    if (!subs || !subs.length) return name;
+    var self = $('.view[data-view="' + name + '"]');
+    if (self && !self.hasAttribute('hidden')) return name;
+    return subs[0];
   }
 
 
@@ -1018,6 +1033,10 @@
 
     // —— 自动现实引擎（Prediction Matrix）：predict_* 一组状态键 ——
     applyPredictStatus(s);
+
+    // —— 函数总览页与统计页：数据与上面同源，一并刷新 ——
+    applyFnHomeStatus(s);
+    applyStatsStatus(s);
   }
 
   /** predict_* 数值兜底：缺失 / 空串 / 非数字一律当 null（界面显示「—」，不显示 undefined / NaN） */
@@ -1731,7 +1750,7 @@
     $('#viewSub').textContent = VIEW_META[name].sub;
 
     // 进入特定视图时的刷新动作
-    if (isFunctionView(name)) send({ type: 'agent', command: 'refreshStatus' });
+    if (isFunctionView(name) || name === 'stats') send({ type: 'agent', command: 'refreshStatus' });
     if (name === 'garden') loadGardenList();
     if (name === 'timers') renderTimers();
     if (name === 'news') { renderAppInfo(); renderUpdateText(); renderChangelog(); }
@@ -2210,6 +2229,306 @@
     } else {
       errEl.hidden = true;
       errEl.textContent = '';
+    }
+  }
+
+  /* ========================================================================
+     八点五、函数总览页 / 统计页
+     ------------------------------------------------------------------------
+     总览页：7 张卡片各带一个总开关（与各函数页的橙色大按钮同一条命令路径）
+     和一个「固定」按钮（决定它是否出现在侧栏「函数」下的子标签里）。
+     统计页：只读展示，数据全部来自最近一次 agentStatus。
+     ====================================================================== */
+
+  /** 函数 id → 它对应的页面（总览卡片点空白处进这里） */
+  var FN_HOME_VIEW = {
+    autoTap: 'agent',
+    autoReward: 'reward',
+    autoNanobot: 'nanobot',
+    autoBuyUpgrade: 'buyupgrade',
+    autoBuyGarden: 'garden',
+    autoReboot: 'reboot',
+    autoPredict: 'predict'
+  };
+
+  /** 总览页卡片的顺序（与侧栏子标签顺序一致） */
+  var FN_HOME_IDS = [
+    "autoTap", "autoReward", "autoNanobot", "autoBuyUpgrade",
+    "autoBuyGarden", "autoReboot", "autoPredict"
+  ];
+
+  /** 侧栏子标签的固定状态存在这里 */
+  var PIN_KEY = 'cts.pinnedFns';
+
+  /** 读出已保存的固定状态（localStorage 不可用时保持默认：全部固定） */
+  function loadPinned() {
+    try {
+      var raw = localStorage.getItem(PIN_KEY);
+      if (!raw) return;
+      var obj = JSON.parse(raw);
+      if (!obj || typeof obj !== 'object') return;
+      FN_HOME_IDS.forEach(function (id) {
+        if (obj[id] !== undefined) state.pinnedFns[id] = !!obj[id];
+      });
+    } catch (err) {
+      // localStorage 在 WebView2 里可能被限制，忽略即可
+    }
+  }
+
+  function savePinned() {
+    try {
+      localStorage.setItem(PIN_KEY, JSON.stringify(state.pinnedFns));
+    } catch (err) { /* 忽略 */ }
+  }
+
+  /** 单个函数的固定态同步到侧栏子标签与总览页的「固定」按钮 */
+  function applyFnPin(id) {
+    var pinned = !!state.pinnedFns[id];
+    var tab = SUB_TAB[id];
+    if (tab) {
+      var item = $(tab.nav);
+      if (item) item.hidden = !pinned;      // 不删 DOM：上面还挂着一键开关按钮
+    }
+    var pin = $("#fnHomePin-" + id);
+    if (pin) {
+      pin.setAttribute("aria-pressed", pinned ? "true" : "false");
+      pin.classList.toggle("is-off", !pinned);
+      pin.title = pinned ? "从侧栏移除" : "固定到侧栏";
+    }
+  }
+
+  /** 把全部 7 个函数的固定态刷一遍（初始化时调用） */
+  function applyAllPins() {
+    FN_HOME_IDS.forEach(applyFnPin);
+  }
+
+  /** 总览页每张卡片的开关与状态文字（每轮 status 刷新） */
+  function applyFnHomeStatus(s) {
+    var connected = !!state.agent.connected;
+    var list = (s.functions && s.functions.length) ? s.functions : [];
+    var byId = {};
+    list.forEach(function (f) { if (f && f.id) byId[f.id] = f; });
+
+    FN_HOME_IDS.forEach(function (id) {
+      var item = byId[id] || null;
+      var on = item ? !!item.on : !!fnOn[id];
+      var btn = $("#fnHomeToggle-" + id);
+      if (btn) {
+        btn.textContent = on ? "关闭" : "开启";
+        btn.disabled = !connected;
+        btn.setAttribute("data-state", on ? "running" : "stopped");
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+        btn.title = !connected ? "未连接游戏，不可用" : (on ? "关闭" : "开启") + FN_NAME[id];
+      }
+      var st = $("#fnHomeState-" + id);
+      if (st) {
+        // 已暂停如实显示（宿主按非主模拟临时暂停，用户的开关设置并没变）
+        st.textContent = (item && item.state) ? item.state : (on ? "运行中" : "已停止");
+      }
+      applyFnPin(id);
+    });
+  }
+
+  /** 总览卡片的开关：命令与各函数页的橙色大按钮完全同一条路径 */
+  function bindFnHomeToggles() {
+    FN_HOME_IDS.forEach(function (id) {
+      var btn = $("#fnHomeToggle-" + id);
+      if (!btn) return;
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();               // 别冒泡到卡片（否则顺带进函数页）
+        if (!state.agent.connected) return;
+        var on = !fnOn[id];
+        fnOn[id] = on;
+        syncFnToggle(id, on, true, lastAgentStatus, null);
+        if (id === "autoPredict") {
+          // 代理侧的自动现实引擎是独立命令，不进 setFunction 的六项表
+          send({ type: "agent", command: "setPredictAuto", value: on ? "true" : "false" });
+        } else {
+          send({ type: "agent", command: "setFunction", value: JSON.stringify({ id: id, on: on }) });
+        }
+        if (id === "autoTap" && IS_PREVIEW) previewAgentToggle(on);
+        toast((on ? "已开启：" : "已关闭：") + FN_NAME[id]);
+      });
+    });
+  }
+
+  /** 总览卡片的「固定」按钮：从侧栏移除 / 固定到侧栏 */
+  function bindFnHomePins() {
+    FN_HOME_IDS.forEach(function (id) {
+      var btn = $("#fnHomePin-" + id);
+      if (!btn) return;
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();               // 别冒泡到卡片（否则顺带进函数页）
+        state.pinnedFns[id] = !state.pinnedFns[id];
+        applyFnPin(id);
+        savePinned();
+        toast(state.pinnedFns[id] ? ("已固定到侧栏：" + FN_NAME[id]) : ("已从侧栏移除：" + FN_NAME[id]));
+      });
+    });
+  }
+
+  /** 卡片空白处 → 进入该函数的具体功能页面 */
+  function bindFnHomeCards() {
+    $$("[data-fn-home]").forEach(function (card) {
+      var id = card.getAttribute("data-fn-home");
+      var view = FN_HOME_VIEW[id];
+      if (!view) return;
+      card.addEventListener("click", function () { switchView(view); });
+    });
+  }
+
+  function initFnHomeView() {
+    bindFnHomeCards();
+    bindFnHomeToggles();
+    bindFnHomePins();
+    applyAllPins();
+  }
+
+  /* ---------------------------------------------------------- 统计页 */
+
+  /** 数字兜底：缺失 / -1 / 非数字一律显示「—」 */
+  function statNum(v) {
+    if (v === undefined || v === null || v === '') return '—';
+    var n = Number(v);
+    if (!isFinite(n) || n < 0) return '—';
+    return formatNumber(n);
+  }
+
+  /** 解析代理回报的货币存量串「熵 1.61e168;想法 2.57e152」→ [{name,value}, …] */
+  function parseBanks(raw) {
+    var out = [];
+    var s = String(raw === undefined || raw === null ? '' : raw);
+    if (!s) return out;
+    s.split(';').forEach(function (seg) {
+      var t = seg.trim();
+      if (!t) return;
+      var i = t.lastIndexOf(' ');          // 按最后一个空格拆名字与数量
+      if (i <= 0) { out.push({ name: t, value: '' }); return; }
+      out.push({ name: t.slice(0, i).trim(), value: t.slice(i + 1).trim() });
+    });
+    return out;
+  }
+
+  var lastBanksRaw = null;
+
+  /** 货币存量：罗吉特一行 + 每种货币一行，条目数变化时才重建 DOM */
+  function renderStatsBanks(raw, logits) {
+    var grid = $("#statsBankGrid");
+    if (!grid) return;
+    var lc = $("#statsLogits");
+    if (lc) lc.textContent = statNum(logits);
+
+    var key = String(raw === undefined || raw === null ? '' : raw);
+    if (key === lastBanksRaw) return;
+    lastBanksRaw = key;
+
+    while (grid.children.length > 1) grid.removeChild(grid.lastElementChild);
+
+    var rows = parseBanks(key);
+    if (!rows.length) {
+      var empty = document.createElement("div");
+      empty.className = "stat-card";
+      var ev = document.createElement("div");
+      ev.className = "stat-value";
+      ev.textContent = "—";
+      var es = document.createElement("div");
+      es.className = "stat-sub";
+      es.textContent = "未连接游戏时无数据";
+      empty.appendChild(ev);
+      empty.appendChild(es);
+      grid.appendChild(empty);
+      return;
+    }
+
+    rows.forEach(function (r) {
+      var card = document.createElement("div");
+      card.className = "stat-card";
+      var label = document.createElement("div");
+      label.className = "stat-label";
+      label.textContent = r.name;
+      var value = document.createElement("div");
+      value.className = "stat-value";
+      value.textContent = r.value ? formatNumber(r.value) : "—";
+      card.appendChild(label);
+      card.appendChild(value);
+      grid.appendChild(card);
+    });
+  }
+
+  /** 统计页全部数值（每轮 status 刷新） */
+  function applyStatsStatus(s) {
+    s = s || {};
+
+    // —— 当前状态 ——
+    var sim = $("#statsSim");
+    if (sim) sim.textContent = SIM_LABEL[s.simType] || "未知";
+    var conn = $("#statsConn");
+    if (conn) {
+      conn.textContent = state.connected ? "已连接" : "未连接";
+      conn.style.color = state.connected ? "var(--ok)" : "";
+    }
+    var rateEl = $("#statsRate");
+    if (rateEl) rateEl.textContent = statNum(s.rate);
+    var tapEl = $("#statsTap");
+    if (tapEl) tapEl.textContent = statNum(s.tapCount);
+    var verEl = $("#statsVerified");
+    if (verEl) verEl.textContent = statNum(s.verifiedTaps);
+    var failEl = $("#statsFail");
+    if (failEl) failEl.textContent = statNum(s.failCount);
+
+    // —— 货币存量 ——
+    renderStatsBanks(s.banks, s.logits);
+
+    // —— 累计数据 ——
+    var up = $("#statsUpgrade");
+    if (up) up.textContent = statNum(s.upgradeBought);
+    var gd = $("#statsGarden");
+    if (gd) gd.textContent = statNum(s.gardenBought);
+    var rl = $("#statsReality");
+    if (rl) rl.textContent = statNum(s.realityBought);
+    var rb = $("#statsReboot");
+    if (rb) rb.textContent = statNum(s.rebootCount);
+
+    var fills = $("#statsFills");
+    if (fills) {
+      var fv = predictNum(s.rebootFills);
+      var fn = predictNum(s.rebootFillsNeeded);
+      fills.textContent = (fv === null && fn === null) ? "—"
+        : (fv === null ? "—" : Math.round(fv)) + " / " + (fn === null ? "—" : Math.round(fn));
+    }
+
+    var pu = $("#statsPredictUnit");
+    if (pu) pu.textContent = s.predict_unit ? String(s.predict_unit) : "—";
+    var pl = $("#statsPredictLevel");
+    if (pl) {
+      var lv = predictNum(s.predict_level);
+      var mx = predictNum(s.predict_max);
+      pl.textContent = (lv === null && mx === null) ? "Lv — / —"
+        : "Lv " + (lv === null ? "—" : Math.round(lv)) + " / " + (mx === null ? "—" : Math.round(mx));
+    }
+    var pUp = $("#statsPredictUp");
+    if (pUp) pUp.textContent = statNum(s.predict_upgrades);
+
+    var dw = $("#statsDarwin");
+    if (dw) dw.textContent = statNum(s.darwinium);
+    var nb = $("#statsNanobot");
+    if (nb) nb.textContent = statNum(s.nanobotCharges);
+
+    var bs = $("#statsBoost");
+    if (bs) {
+      var bl = Number(s.boostMinutesLeft);
+      var bm = Number(s.boostMaxMinutes);
+      bs.textContent = (isFinite(bl) && bl >= 0)
+        ? Math.round(bl) + " / " + (isFinite(bm) && bm >= 0 ? Math.round(bm) : "—")
+        : "—";
+    }
+
+    var sy = $("#statsSync");
+    if (sy) sy.textContent = s.garden_sync_last ? String(s.garden_sync_last) : "尚未同步";
+    var syT = $("#statsSyncTotal");
+    if (syT) {
+      var total = Number(s.garden_sync_total);
+      syT.textContent = (isFinite(total) && total >= 0) ? ("共 " + formatNumber(total) + " 项") : "共 — 项";
     }
   }
 
@@ -2988,6 +3307,7 @@
 
   function boot() {
     loadSettings();
+    loadPinned();                 // 侧栏哪些函数被固定过（第一轮 status 之前生效）
     bindEvents();
 
     if (host) {
@@ -3009,6 +3329,7 @@
     renderSettings();
     initAutoView();
     initGardenView();
+    initFnHomeView();
 
     // 更新页 / 前置状态 / 日志档位的初始渲染
     renderAppInfo();
@@ -3026,7 +3347,7 @@
 
     // 代理状态：停留在该页时定期刷新（自动奖励页也需要，否则状态不更新）
     setInterval(function () {
-      if (host && isFunctionView(state.view)) {
+      if (host && (isFunctionView(state.view) || state.view === 'stats')) {
         send({ type: 'agent', command: 'refreshStatus' });
       }
     }, 5000);

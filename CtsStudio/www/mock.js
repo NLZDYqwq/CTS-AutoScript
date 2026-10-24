@@ -146,6 +146,9 @@
     simType: 'main',
     simSkips: 0,
     bankALog10: '1.66e166',
+    /* ---- 货币存量（后端契约：分号分隔，每段「中文名 空格 数量级」） ---- */
+    banks: '熵 1.61e168;想法 2.57e152;研究 3.14e40;恐龙 8.40e39',
+    logits: 719,
     /* ---- 函数页契约：functions[] 顺序固定 6 项，前端按 id 取用 ---- */
     functions: [
       { id: 'autoTap',        name: '自动点击',             on: true,  state: '运行中 · 10 次/秒', detail: '已点击 128734 次' },
