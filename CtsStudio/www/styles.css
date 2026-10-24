@@ -689,6 +689,14 @@ th.sorted-desc .sort-mark::after { content: "↓"; }
   cursor: not-allowed;
 }
 
+/* 破坏性操作：只在悬停时把危险色透出来，平时与普通按钮同调 */
+.btn-danger { color: var(--bad); border-color: var(--border-strong); }
+.btn-danger:hover:not(:disabled) {
+  background: var(--bad-soft);
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
 /* -------------------------------------------------------------- 表单控件 */
 .input {
   padding: 7px 11px;
@@ -976,6 +984,9 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .5; }
   font-weight: 600;
 }
 
+/* 选中态本来就在强调色上，hover 不能再把文字刷成强调色（否则字就消失了） */
+.chip.is-active:hover:not(:disabled) { border-color: var(--accent-hover); color: #fff; }
+
 .chip:disabled { opacity: .45; cursor: not-allowed; }
 
 /* —— 点击目标多选：非当前仿真的货币「变灰但仍可点选」——
@@ -1223,6 +1234,26 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .5; }
 .switch input:checked + .switch-track { background: var(--accent); }
 .switch input:checked + .switch-track::after { transform: translateX(16px); }
 .switch input:focus-visible + .switch-track { box-shadow: 0 0 0 3px var(--accent-ring); }
+
+/* ------------------------------------------------------------ 悬浮提示浮层
+   替代 WebView2 里的原生 title tooltip（那是系统黑底白字，与界面不同调）。 */
+.tip-layer {
+  position: fixed;
+  z-index: 1000;
+  max-width: 280px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+  box-shadow: var(--shadow-2);
+  pointer-events: none;
+  word-break: break-all;
+}
+
+.tip-layer[hidden] { display: none; }
 
 /* ------------------------------------------------------------------ 吐司 */
 .toast-host {
@@ -1743,13 +1774,76 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .5; }
   white-space: nowrap;
 }
 
-.fn-home-toggle { min-width: 56px; }
+/* 卡片右侧的开关与固定：这一组是总览页的主要操作，
+   所以单独给足体量与颜色，避免看上去像次要文字链接。 */
+.fn-home-toggle {
+  min-width: 84px;
+  gap: 7px;
+  font-weight: 600;
+  border-color: var(--accent);
+  color: var(--accent);
+  background: transparent;
+}
 
-.fn-home-pin { min-width: 56px; }
-.fn-home-pin.is-off { color: var(--text-3); opacity: .8; }
-.fn-home-pin.is-off:hover:not(:disabled) { color: var(--accent); opacity: 1; }
+.fn-home-toggle::before {
+  content: "";
+  width: 7px; height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: .55;
+}
 
-@media (max-width: 640px) {
+.fn-home-toggle:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.fn-home-toggle.is-on {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #fff;
+}
+
+.fn-home-toggle.is-on::before { opacity: .95; }
+
+.fn-home-toggle.is-on:hover:not(:disabled) {
+  background: var(--bad);
+  border-color: var(--bad);
+  color: #fff;
+}
+
+.fn-home-pin {
+  min-width: 34px;
+  padding: 7px 9px;
+  gap: 5px;
+  border-color: var(--border-strong);
+  color: var(--text-2);
+}
+
+.fn-home-pin .pin-ic { width: 13px; height: 13px; flex: 0 0 13px; display: block; }
+
+.fn-home-pin[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.fn-home-pin[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+
+.fn-home-pin[aria-pressed="false"]:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.fn-home-pin.is-off { opacity: .9; }
+
+@media (max-width: 720px) {
   .fn-home-main { flex-direction: column; align-items: stretch; gap: 10px; }
   .fn-home-side { justify-content: flex-end; }
   .fn-home-state { max-width: none; flex: 1; }

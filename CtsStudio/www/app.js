@@ -183,6 +183,58 @@
   /** 简写：querySelectorAll → 真数组 */
   function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
 
+  /* ------------------------------------------------------- 悬浮提示浮层
+     为什么不用原生 title：WebView2 里那是一个系统级的黑底 tooltip，
+     跟整套暖白 + 珊瑚色的界面完全不是一路。这里改成同风格的浮层，
+     文案写在 data-tip 上，鼠标停留一小会儿才出现，扫过不会闪。 */
+  function initTooltips() {
+    var layer = document.createElement('div');
+    layer.className = 'tip-layer';
+    layer.hidden = true;
+    document.body.appendChild(layer);
+
+    var timer = null;
+    var current = null;
+
+    function place(el) {
+      var text = el.getAttribute('data-tip') || '';
+      if (!text) return;
+      current = el;
+      layer.textContent = text;
+      layer.hidden = false;
+      layer.style.visibility = 'hidden';
+      var r = el.getBoundingClientRect();
+      var w = layer.offsetWidth;
+      var h = layer.offsetHeight;
+      var x = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), window.innerWidth - w - 8);
+      var y = r.top - h - 8;
+      if (y < 8) y = r.bottom + 8;              // 顶部放不下就翻到下面
+      layer.style.left = Math.round(x) + 'px';
+      layer.style.top = Math.round(y) + 'px';
+      layer.style.visibility = '';
+    }
+
+    function hide() { current = null; layer.hidden = true; }
+    function closestTip(node) {
+      return (node && node.closest) ? node.closest('[data-tip]') : null;
+    }
+
+    document.addEventListener('mouseover', function (e) {
+      var el = closestTip(e.target);
+      if (!el || el === current) return;
+      clearTimeout(timer);
+      timer = setTimeout(function () { place(el); }, 260);
+    });
+    document.addEventListener('mouseout', function (e) {
+      if (!closestTip(e.target)) return;
+      clearTimeout(timer);
+      hide();
+    });
+    document.addEventListener('mousedown', function () { clearTimeout(timer); hide(); }, true);
+    window.addEventListener('blur', function () { clearTimeout(timer); hide(); });
+    window.addEventListener('resize', function () { clearTimeout(timer); hide(); });
+  }
+
   /* ------------------------------------------------------ 与宿主通信 */
 
   /** 发送消息给宿主（预览模式下只打日志） */
@@ -786,7 +838,7 @@
       btn.setAttribute("aria-pressed", on ? "true" : "false");
       var tip = !connected ? "未连接游戏，不可用"
         : ((on ? "快速关闭" : "快速开启") + FN_NAME[id]);
-      btn.title = tip;
+      btn.setAttribute("data-tip", tip);
       btn.setAttribute("aria-label", tip);
     }
     var dot = $(tab.nav + " .nav-sub-dot");
@@ -1602,7 +1654,7 @@
         return '<tr data-garden="' + esc(r.type) + '">' +
           '<td class="g-col-check"><input type="checkbox" class="g-check" data-probe' +
               (c.s ? ' checked' : '') + ' aria-label="选择 ' + esc(r.name) + '"></td>' +
-          '<td><span class="g-name" title="' + esc(r.type) + '">' + esc(r.name) + '</span>' +
+          '<td><span class="g-name" data-tip="' + esc(r.type) + '">' + esc(r.name) + '</span>' +
               '<span class="g-type">' + esc(r.type) + '</span></td>' +
           '<td class="num">' + esc(formatNumber(r.owned)) + '</td>' +
           '<td class="num"><input type="number" class="g-input g-amount" min="-1" step="1" value="' + c.a + '" data-probe aria-label="数量"></td>' +
@@ -1821,12 +1873,12 @@
     if (sv) {
       var pathEl = $('#metaPath');
       pathEl.textContent = sv.path || '—';
-      pathEl.title = sv.path || '';
+      pathEl.setAttribute('data-tip', sv.path || '');
       $('#metaSize').textContent = formatBytes(sv.size) + (sv.size ? '（' + formatInt(sv.size) + ' 字节）' : '');
       $('#metaMtime').textContent = sv.mtime || '—';
       var sha = sv.sha1 || '';
       $('#metaSha1').textContent = sha ? sha.slice(0, 12) + '…' : '—';
-      $('#metaSha1').title = sha || '';
+      $('#metaSha1').setAttribute('data-tip', sha || '');
     } else {
       $('#metaPath').textContent = '—';
       $('#metaSize').textContent = '—';
@@ -2196,9 +2248,9 @@
     if (badge) {
       badge.setAttribute('data-sim', simName || '');
       badge.textContent = '仿真 ' + (SIM_LABEL[simName] || '未知');
-      badge.title = connected
+      badge.setAttribute('data-tip', connected
         ? ('当前仿真：' + (SIM_LABEL[simName] || '未知') + '；不属于该仿真的货币会自动跳过')
-        : '未连接游戏，无法读取当前仿真';
+        : '未连接游戏，无法读取当前仿真');
     }
 
     // 当前量级：多选时逐个列出各货币自己的量级（代理按目标分别上报 bankLog10）
@@ -2293,7 +2345,7 @@
     if (pin) {
       pin.setAttribute("aria-pressed", pinned ? "true" : "false");
       pin.classList.toggle("is-off", !pinned);
-      pin.title = pinned ? "从侧栏移除" : "固定到侧栏";
+      pin.setAttribute("data-tip", pinned ? "从侧栏移除" : "固定到侧栏");
     }
   }
 
@@ -2318,7 +2370,8 @@
         btn.disabled = !connected;
         btn.setAttribute("data-state", on ? "running" : "stopped");
         btn.setAttribute("aria-pressed", on ? "true" : "false");
-        btn.title = !connected ? "未连接游戏，不可用" : (on ? "关闭" : "开启") + FN_NAME[id];
+        btn.classList.toggle("is-on", !!on);
+        btn.setAttribute("data-tip", !connected ? "未连接游戏，不可用" : (on ? "关闭" : "开启") + FN_NAME[id]);
       }
       var st = $("#fnHomeState-" + id);
       if (st) {
@@ -3309,6 +3362,7 @@
   function boot() {
     loadSettings();
     loadPinned();                 // 侧栏哪些函数被固定过（第一轮 status 之前生效）
+    initTooltips();
     bindEvents();
 
     if (host) {
