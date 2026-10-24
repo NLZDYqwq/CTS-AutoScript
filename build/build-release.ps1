@@ -168,7 +168,8 @@ Ok "$zipPath  ($sizeMb MB)"
 # ---- 校验和 ----------------------------------------------------------------
 $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
 $hashFile = "$zipPath.sha256"
-Set-Content -LiteralPath $hashFile -Value ("$hash  $zipName") -Encoding ASCII
+# 必须写 LF 结尾：Set-Content 会带 CRLF，sha256sum -c 在 Git Bash / Linux 下会因文件名尾部 \r 报 "FAILED open or read"
+[System.IO.File]::WriteAllText($hashFile, "$hash  $zipName`n", [System.Text.Encoding]::ASCII)
 Ok "SHA256 $hash"
 
 # ---- 摘要 ------------------------------------------------------------------
