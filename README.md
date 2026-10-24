@@ -9,6 +9,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-8.0-512BD4)](https://dotnet.microsoft.com/)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-lightgrey)]()
+[![Version](https://img.shields.io/badge/version-1.0.0-brightgreen)](../../releases/latest)
+
+![函数总览](docs/screenshots/functions-dark.png)
 
 </div>
 
@@ -35,13 +38,14 @@ CTS AutoScript 把原 BepInEx 插件 `CtsAuto` 的功能重做成一个**独立�
 
 ### 方式一：下载发行版（推荐）
 
-1. 到 [Releases](../../releases) 下载 `CTS-AutoScript-v*-win-x64.zip`
-2. 解压，双击 `CtsStudio\CtsStudio.exe`
-3. 到 **设置 → 游戏集成** 点 **一键安装前置**（安装进度实时显示在日志页）
+1. 到 [Releases](../../releases/latest) 下载 `CTS-AutoScript-v*-win-x64.zip`
+2. 解压到任意目录，双击 `CtsStudio\CtsStudio.exe`
+3. 到 **设置 → 游戏集成** 点 **一键安装前置**
+   （自动定位游戏目录、按需安装 BepInEx、部署插件，进度实时显示在日志页）
 4. 启动游戏，宿主会自动连上
 
 发行包是 **self-contained** 的，不需要事先安装 .NET 运行时。
-一键安装会自动定位游戏目录、按需安装 BepInEx、部署插件；设置里也能一键卸载前置。
+设置里也有 **卸载插件** / **彻底卸载** 两档，卸载同样不需要手动翻目录。
 `一键安装.bat` 保留给无界面 / 脚本化场景（`一键安装.bat -GameDir <路径>`）。
 
 ### 方式二：从源码构建
@@ -65,6 +69,20 @@ dotnet build CtsAgent -c Release -p:GameDir="D:\Steam\steamapps\common\Cell to S
 ```
 
 
+## 界面
+
+| 函数总览（浅色） | 日志（普通 / 详细两档） |
+|---|---|
+| ![浅色](docs/screenshots/functions-light.png) | ![日志](docs/screenshots/logs.png) |
+
+| 设置（游戏集成与一键安装前置） |
+|---|
+| ![设置](docs/screenshots/settings.png) |
+
+侧栏只保留 **函数 / 统计 / 日志 / 更新 / 设置** 五个入口。
+七个函数各自有独立页面，橙色大按钮管总开关，参数随时可改——关掉函数不会锁住设置。
+
+
 ## 功能
 
 | 模块 | 说明 |
@@ -75,12 +93,16 @@ dotnet build CtsAgent -c Release -p:GameDir="D:\Steam\steamapps\common\Cell to S
 | 购买 · 生命文明 | 列表由游戏研究树推导并自动同步，支持推图模式、按成本或按性价比排序 |
 | 自动重启 | 系统建议重启时跳过动画直接飞升，重启后把现实币花在现实引擎升级上 |
 | 预测矩阵 | 按系统推荐切换目标，场上可升级的直接升 |
+| 统计 | 当前模拟类型、各货币存量、累计购买与重启次数 |
 | 更新 / 前置 | 内置版本检查、一键安装与卸载 BepInEx 前置 |
-| 日志 / 设置 | 宿主日志实时推送；设置持久化到 `%AppData%\CtsStudio` |
+| 日志 | 宿主与插件日志实时推送，分普通 / 详细两档 |
 | 分辨率自适应 | 侧栏/留白/字号全部 `clamp()`，680×520 到超宽屏都可用 |
 
-界面只保留 **函数 / 日志 / 更新 / 设置** 四个标签页。原先的存档浏览与计时器页面已下线
-（`Core/Nrbf.cs` + `Core/SaveModel.cs` 的解析实现保留在仓库里，随时可以接回来）。
+**函数总览页**可以一眼看到七个函数的运行状态，直接开关、固定到侧栏，
+点卡片其它位置进入对应详情页。
+
+> 需求的模拟（活动 / 恐龙 / 超越时空）里，只有主模拟能开自动重启与预测矩阵；
+> 切走时自动暂停，切回来时按你切走前的状态恢复。
 
 
 ## 设计红线
@@ -98,6 +120,23 @@ dotnet build CtsAgent -c Release -p:GameDir="D:\Steam\steamapps\common\Cell to S
 > 任何「遍历游戏对象表 + 批量调用游戏事务方法」的操作，必须先按类别白名单严格过滤。
 
 
+## 常见问题
+
+**装完之后宿主显示「未连接游戏」？**
+先确认游戏已经启动并进到主界面；再看 **设置 → 游戏集成** 里的「游戏目录 / BepInEx / 插件」
+三行是否都是绿色。插件版本与宿主版本不一致时重开一次游戏（插件在游戏启动时加载）。
+
+**自动购买没反应？**
+看日志页切到「详细」，会打印每一轮的漏斗：全表多少条、面板内多少条、已拥有多少、
+买得起多少（已解锁 / 未解锁跳过 / 分数锁跳过）。「买得起 0」说明此刻确实没有可买项。
+
+**能把勾掉的函数设置留住吗？**
+可以。函数关掉时参数行仍然可编辑，设置存到 `%AppData%\CtsStudio`，重启宿主后恢复。
+
+**更新检查说「未配置更新源」？**
+到 **设置 → 更新源** 填 `owner/repo`（例如 `someone/CTS-AutoScript`），留空则不做检查。
+
+
 ## 技术要点
 
 ### NRBF 存档解析
@@ -111,6 +150,14 @@ dotnet build CtsAgent -c Release -p:GameDir="D:\Steam\steamapps\common\Cell to S
 2. 线格式用 CLR 内部的 `InternalPrimitiveTypeE`，不是文档的 `PrimitiveTypeEnumeration`
    ——差一个 `Currency(=4)`，之后整体偏移一位
 3. `AdditionalInfo` 的 `SystemClass(3)` 只有 TypeName，`Class(4)` 才带 LibraryId
+
+### 数据驱动而不是写死列表
+
+生命 / 文明的条目名单不是硬编码的 MetaTag，而是从游戏当前场景里的
+`UIEvolutionItem` 实例反推（10 秒缓存 + 并集累积）。游戏更新加新条目时不用改代码：
+宿主每 10 分钟比对一次「研究树探测结果」与逐项配置，**只补缺项、只删消失项**，
+已有的数量 / 上限 / 次序 / 勾选一个字节都不动。
+探测数不足 20 项或名单未就绪时本次跳过、不删不加，避免把用户配置清空。
 
 ### 分辨率自适应 + 测试基础设施
 
@@ -140,12 +187,18 @@ CTS-Studio/                    （程序内部名沿用 CTS-Studio，显示名 C
 │   └── _test/                  UI 自动化测试基础设施
 ├── CtsAgent/                   游戏内 BepInEx 插件（.NET Framework 4.7.2）
 │   ├── Plugin.cs               自动点击、状态上报、仿真判定
+│   ├── AutoBuy.cs              进化技术 / 生命文明购买
+│   ├── AutoReward.cs           加速、机器人、离线奖励
+│   ├── AutoReboot.cs           飞升重启与现实升级
+│   ├── AutoPredict.cs          预测矩阵
+│   ├── PluginLog.cs            插件日志转发到宿主
 │   └── AgentServer.cs          命名管道服务端
 ├── deploy/                     部署脚本与第三方组件
 │   ├── install.ps1             一键部署（自动找游戏 / 装 BepInEx / 放 dll）
 │   ├── 一键安装.bat
 │   ├── 卸载.bat
 │   └── third_party/            BepInEx 官方包
+├── docs/screenshots/           README 用截图
 └── build/
     └── build-release.ps1       发布打包
 ```
@@ -160,6 +213,10 @@ CTS-Studio/                    （程序内部名沿用 CTS-Studio，显示名 C
 | WebView2 | Evergreen Runtime（Win11 通常自带） |
 | 注入层 | BepInEx 5.4.23.5 x64（安装脚本会自动装） |
 
+游戏版本更新后如果 `ItemInfo` 之类的内部结构变了，插件可能失效；
+届时日志页会显示「代理指令超时」或状态不再刷新，请提交 issue 并附上
+`BepInEx/LogOutput.log` 的最后几十行。
+
 
 ## 许可
 
@@ -168,4 +225,5 @@ CTS-Studio/                    （程序内部名沿用 CTS-Studio，显示名 C
 第三方组件声明见 [NOTICE.txt](deploy/NOTICE.txt)，其中 BepInEx 为 LGPL-2.1。
 
 本项目不是《从细胞到奇点》的官方产品，与 Computer Lunch 无任何关联，
-也不包含游戏本体的任何代码或资源。
+也不包含游戏本体的任何代码或资源。使用自动化工具可能违反游戏的用户协议，
+请自行评估风险。
