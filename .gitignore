@@ -47,3 +47,5 @@ obj/
 /_ghdevcode.json
 /_ghtoken_raw.txt
 /build/*.bundle
+/_*.sh
+/_ghtoken_raw.txt
