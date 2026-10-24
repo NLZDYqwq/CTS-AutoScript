@@ -146,13 +146,15 @@
     simType: 'main',
     simSkips: 0,
     bankALog10: '1.66e166',
-    /* ---- 函数页契约：functions[] 顺序固定 5 项，前端按 id 取用 ---- */
+    /* ---- 函数页契约：functions[] 顺序固定 6 项，前端按 id 取用 ---- */
     functions: [
       { id: 'autoTap',        name: '自动点击',             on: true,  state: '运行中 · 10 次/秒', detail: '已点击 128734 次' },
       { id: 'autoReward',     name: '自动领奖励',           on: true,  state: '已开启 · 加速 + 续满 + 离线', detail: '免费优先，其次广告' },
       { id: 'autoNanobot',    name: '自动机器人',           on: false, state: '等待补充', detail: '剩余次数 3 · 冷却剩余 12 分' },
       { id: 'autoBuyUpgrade', name: '自动购买 · 进化/技术', on: true,  state: '运行中', detail: '已买 42 项' },
-      { id: 'autoBuyGarden',  name: '自动购买 · 生命/文明', on: false, state: '已停止', detail: '已买 18 个' }
+      { id: 'autoBuyGarden',  name: '自动购买 · 生命/文明', on: false, state: '已停止', detail: '已买 18 个' },
+      { id: 'autoReboot',     name: '自动重启',             on: false, state: '已停止', detail: '已重启 0 次' },
+      { id: 'autoPredict',    name: '自动现实引擎',         on: false, state: '已关闭', detail: '目标 熵增研究 · Lv3/10' }
     ],
     /* ---- 子参数（旧字段，函数页的子行仍读这些） ---- */
     autoBoost: 1,
@@ -179,6 +181,39 @@
     upgradeInterval: 1,
     gardenAmount: 0,
     gardenInterval: 1,
+    /* ---- 列表同步（自动巡检 / 上次同步结果） ---- */
+    garden_sync_auto: true,
+    garden_sync_last: "",
+    garden_sync_added: 0,
+    garden_sync_removed: 0,
+    garden_sync_total: 0,
+    garden_sync_reason: "尚未同步",
+    /* ---- 自动重启（飞升罐进度 / 现实升级币 / 买序来源） ---- */
+    rebootReady: false,
+    rebootFills: 0,
+    rebootFillsNeeded: 2,
+    rebootEntrobits: 0,
+    rebootIdeabits: 0,
+    rebootCount: 0,
+    realityBought: 0,
+    rebootOrderSource: "none",
+    autoReboot: false,
+    rebootAutoBuy: true,
+    rebootMode: "auto",
+    rebootTimeMinutes: 60,
+    rebootTimeLeftSeconds: -1,
+    rebootFillsTarget: 0,
+    /* ---- 自动现实引擎（Prediction Matrix 自动研究 / 满级自动升级） ---- */
+    predict_auto: false,
+    predict_linked: true,
+    predict_unit: '熵增研究',
+    predict_level: 3,
+    predict_max: 10,
+    predict_promote_ready: false,
+    predict_progress: 0.42,
+    predict_upgrades: 12,
+    predict_holders: 4,
+    predict_speed: 1.35,
     dryRun: true,
     lastAutoAction: '07:12:33 setFunction(autoBuyUpgrade) → on'
   };

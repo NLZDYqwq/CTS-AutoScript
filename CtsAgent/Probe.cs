@@ -498,6 +498,54 @@ namespace CtsAgent
 
 
         /// <summary>
+        /// 研究树探测：列出某一批（生命 life=true / 文明 life=false）当前真实存在于研究树上的条目 type。
+        /// 判据与 <see cref="GardenList"/> 逐字一致（IsGardenEntry + category 分流），不另造过滤：
+        /// 游戏新增 / 删除条目时这里自动跟上，不需要写死任何名单。
+        /// **必须在 Unity 主线程调用**（IsGardenEntry 内部走 EvolutionTypes → Resources.FindObjectsOfTypeAll）。
+        /// 返回按 type 排序、去重后的列表；探测失败返回空列表（调用方按「探测不足」处理）。
+        /// </summary>
+        public static List<string> GardenTypes(bool life)
+        {
+            var types = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            try
+            {
+                var t = FindType("ItemInfo", "Assembly-CSharp");
+                var dict = t?.GetProperty("items", All)?.GetValue(null, null) as System.Collections.IDictionary;
+                if (dict == null) return types;
+
+                foreach (System.Collections.DictionaryEntry e in dict)
+                {
+                    var item = e.Value;
+                    if (item == null) continue;
+                    var it = item.GetType();
+
+                    string type = it.GetField("type", All)?.GetValue(item) as string ?? "";
+                    if (string.IsNullOrEmpty(type)) continue;
+
+                    // 口径与 Probe.GardenList / AutoBuy.BuyGardenOnce 完全一致，改动必须三处同步。
+                    string category = it.GetField("category", All)?.GetValue(item)?.ToString() ?? "";
+                    if (!IsGardenEntry(item, type, category) || (life ? category != "UPGRADE" : category != "UPGRADE_TECH")) continue;
+
+                    if (seen.Add(type)) types.Add(type);
+                }
+            }
+            catch { }
+            types.Sort(StringComparer.Ordinal);
+            return types;
+        }
+
+        /// <summary>
+        /// 游戏自己的「进化 / 技术」名单规模。IsGardenEntry 只在 &gt;= 50 时走「在游戏名单里」的权威判定，
+        /// 否则回落到 MetaTag（会放进没连线的隐藏节点），同步前必须用它做安全阀。
+        /// </summary>
+        public static int EvolutionTypeCount()
+        {
+            try { return EvolutionTypes().Count; }
+            catch { return 0; }
+        }
+
+        /// <summary>
         /// 【测试/前端专用】分页列出生命 / 文明条目，供「自动购买」页做逐项配置。
         /// 返回紧凑格式：type|displayName|owned|group，一行一条，按 page/pageSize 切片。
         /// 单行长度受管道 4096 上限约束，因此必须分页。
@@ -519,27 +567,14 @@ namespace CtsAgent
                         if (item == null) continue;
                         var it = item.GetType();
 
-                        var tags = it.GetField("tags", All)?.GetValue(item) as System.Collections.IEnumerable;
-                        if (tags == null) continue;
-                        bool match = false;
-                        foreach (var tg in tags)
-                        {
-                            string s = tg?.ToString() ?? "";
-                            if (life && (s == "OCEAN_GARDEN" || s == "LAND_GARDEN")) { match = true; break; }
-                            if (!life && (s == "CIV_GARDEN" || s == "MODERN_GARDEN" || s == "FUTURE_GARDEN")) { match = true; break; }
-                        }
-                        if (!match) continue;
-
-                        // 只要游戏「生命 / 文明」页里真正摆出来的那类条目：
-                        //   生命 = category UPGRADE（雁形目、鱼类、四足动物…）
-                        //   文明 = category UPGRADE_TECH（石器时代、青铜时代…）
-                        // 带同一批 MetaTag 的进化/技术树节点（RESEARCH / RESEARCH_TECH，例如 Wings、Mayfly、
-                        // Pocket Watch）和奖杯（TROPHY）在游戏那两页里根本不出现，混进来只会是一堆「已拥有 1」。
-                        string category = it.GetField("category", All)?.GetValue(item)?.ToString() ?? "";
-                        if (life ? category != "UPGRADE" : category != "UPGRADE_TECH") continue;
-
                         string type = it.GetField("type", All)?.GetValue(item) as string ?? "";
                         if (string.IsNullOrEmpty(type)) continue;
+
+                        // 口径来自游戏自己的「进化 / 技术」名单（见 IsGardenEntry），不再写死 MetaTag：
+                        // 带同一批 MetaTag 的研究节点（RESEARCH / RESEARCH_TECH，例如 Wings、Mayfly）和奖杯
+                        // 在游戏那两页里根本不出现，混进来只会是一堆「已拥有 1」。
+                        string category = it.GetField("category", All)?.GetValue(item)?.ToString() ?? "";
+                        if (!IsGardenEntry(item, type, category) || (life ? category != "UPGRADE" : category != "UPGRADE_TECH")) continue;
 
                         // owned == 0 也要列：游戏「文明」页里「新石器时代」这类还没买过（显示 X0）但在售的条目
                         // 属于同一批面板条目，滤掉就会漏项。真的买不到的条目由 AutoBuy 的 IsUnlocked / 买得起判定拦。
@@ -583,6 +618,313 @@ namespace CtsAgent
             for (int i = start; i < end; i++) sb.Append("\n").Append(rows[i]);
             return sb.ToString();
         }
+
+        /// <summary>
+        /// 【诊断】反射列出 ItemInfo（以及它的需求元素）的字段 / 属性名与样例值。
+        /// 目的：确认「这个条目属于哪片花园 / 由谁解锁」有没有现成数据可读，
+        /// 好把「生命 / 文明」列表从写死的 MetaTag 名单换成按游戏数据推导。
+        /// </summary>
+        public static string Fields(string typeName)
+        {
+            var sb = new StringBuilder();
+            var t = FindType("ItemInfo", "Assembly-CSharp");
+            if (t == null) return "ERR\tItemInfo 未找到";
+
+            object sample = null;
+            string sampleKey = null;
+            var dict = t.GetProperty("items", All)?.GetValue(null, null) as System.Collections.IDictionary;
+            if (dict != null)
+            {
+                foreach (System.Collections.DictionaryEntry e in dict)
+                {
+                    if (e.Value == null) continue;
+                    string key = e.Value.GetType().GetField("type", All)?.GetValue(e.Value) as string;
+                    if (!string.IsNullOrEmpty(typeName) && (key == typeName || (e.Key as string) == typeName))
+                    {
+                        sample = e.Value;
+                        sampleKey = key ?? e.Key as string;
+                        break;
+                    }
+                    if (sample == null)
+                    {
+                        sample = e.Value;
+                        sampleKey = key ?? e.Key as string;
+                    }
+                }
+            }
+            sb.Append("样例 ").Append(sampleKey ?? "<none>");
+
+            foreach (var f in t.GetFields(All))
+            {
+                object v = null;
+                try { if (sample != null) v = f.GetValue(sample); } catch { }
+                sb.Append("\nF ").Append(f.Name).Append(" : ").Append(f.FieldType.Name).Append(" = ").Append(Brief(v));
+            }
+            foreach (var p in t.GetProperties(All))
+            {
+                object v = null;
+                try { if (sample != null && p.GetIndexParameters().Length == 0) v = p.GetValue(sample, null); } catch { }
+                sb.Append("\nP ").Append(p.Name).Append(" : ").Append(p.PropertyType.Name).Append(" = ").Append(Brief(v));
+            }
+
+            var reqField = t.GetField("reqInfos", All);
+            Type reqType = null;
+            object reqSample = null;
+            if (reqField != null && sample != null)
+            {
+                try
+                {
+                    var list = reqField.GetValue(sample) as System.Collections.IList;
+                    if (list != null && list.Count > 0) { reqSample = list[0]; reqType = reqSample.GetType(); }
+                    else reqType = reqField.FieldType.IsArray
+                        ? reqField.FieldType.GetElementType()
+                        : reqField.FieldType.GetGenericArguments().Length > 0 ? reqField.FieldType.GetGenericArguments()[0] : null;
+                }
+                catch { }
+            }
+            if (reqType != null)
+            {
+                sb.Append("\n-- 需求元素 ").Append(reqType.Name);
+                foreach (var f in reqType.GetFields(All))
+                {
+                    object v = null;
+                    try { if (reqSample != null) v = f.GetValue(reqSample); } catch { }
+                    sb.Append("\nR ").Append(f.Name).Append(" : ").Append(f.FieldType.Name).Append(" = ").Append(Brief(v));
+                }
+                foreach (var p in reqType.GetProperties(All))
+                {
+                    object v = null;
+                    try { if (reqSample != null && p.GetIndexParameters().Length == 0) v = p.GetValue(reqSample, null); } catch { }
+                    sb.Append("\nR ").Append(p.Name).Append(" : ").Append(p.PropertyType.Name).Append(" = ").Append(Brief(v));
+                }
+            }
+            return sb.ToString();
+        }
+
+
+        /// <summary>【诊断】列出名字里含 substr 的已加载类型，用来找游戏的「花园 / 进化」面板类。</summary>
+        public static string Types(string substr)
+        {
+            var sb = new StringBuilder();
+            int n = 0;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                Type[] ts;
+                try { ts = asm.GetTypes(); } catch { continue; }
+                foreach (var t in ts)
+                {
+                    if (string.IsNullOrEmpty(substr) ||
+                        t.Name.IndexOf(substr, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    if (n < 120) sb.Append("\n").Append(asm.GetName().Name).Append(" | ").Append(t.FullName);
+                    n++;
+                }
+            }
+            return "匹配 " + n + " 个" + sb.ToString();
+        }
+
+        /// <summary>
+        /// 【诊断】在场景里找出名字含 substr 的组件实例，逐个打印「装着 ItemInfo 的集合字段」——
+        /// 这些集合就是游戏自己认定「这一页该显示哪些条目」的权威名单。
+        /// </summary>
+        public static string Objects(string substr)
+        {
+            var sb = new StringBuilder();
+            var itemT = FindType("ItemInfo", "Assembly-CSharp");
+            if (itemT == null) return "ERR\tItemInfo 未找到";
+            int totalTypes = 0, totalObjs = 0;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                Type[] ts;
+                try { ts = asm.GetTypes(); } catch { continue; }
+                foreach (var t in ts)
+                {
+                    if (typeof(UnityEngine.Object).IsAssignableFrom(t)) { }
+                    else continue;
+                    if (string.IsNullOrEmpty(substr) ||
+                        t.Name.IndexOf(substr, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    UnityEngine.Object[] found;
+                    try { found = UnityEngine.Resources.FindObjectsOfTypeAll(t); } catch { continue; }
+                    if (found == null || found.Length == 0) continue;
+                    totalTypes++;
+                    totalObjs += found.Length;
+                    sb.Append("\n=== ").Append(t.Name).Append(" ×").Append(found.Length);
+                    int shown = 0;
+                    foreach (var obj in found)
+                    {
+                        if (shown >= 3) break;
+                        shown++;
+                        sb.Append("\n[").Append(shown).Append("] ").Append(obj.name);
+                        foreach (var f in t.GetFields(All))
+                        {
+                            object v = null;
+                            try { v = f.GetValue(obj); } catch { continue; }
+                            if (v == null) continue;
+                            var list = v as System.Collections.IEnumerable;
+                            if (list == null || v is string) continue;
+                            string firstType = null;
+                            int count = 0;
+                            foreach (var x in list)
+                            {
+                                count++;
+                                if (firstType == null && x != null) firstType = x.GetType().Name;
+                                if (count >= 400) break;
+                            }
+                            if (firstType == null || firstType != "ItemInfo") continue;
+                            var sample = new List<string>();
+                            foreach (var x in list)
+                            {
+                                var ii = x as object;
+                                if (ii == null) continue;
+                                sample.Add(ii.GetType().GetField("type", All)?.GetValue(ii) as string ?? "?");
+                                if (sample.Count >= 5) break;
+                            }
+                            sb.Append("\n   * ").Append(f.Name).Append(" (").Append(f.FieldType.Name).Append(") n=")
+                              .Append(count).Append(" → ").Append(string.Join(",", sample));
+                        }
+                    }
+                }
+            }
+            return "命中类型 " + totalTypes + " / 实例 " + totalObjs + sb.ToString();
+        }
+
+
+        // ── 游戏自己的「进化 / 技术」名单 ────────────────────────────────────────────
+        // 这两页在 UI 上是由一个个 UIEvolutionItem 组成的，每个实例挂着一个 ItemInfo。
+        // 把实例上挂的条目收集起来，就得到游戏自己认定「该出现在这两页」的名单 ——
+        // 数据表里不显示的残留（znew_item_angiosperms 等）天生不在里面，
+        // 以后游戏更新加新条目也会自动进来，不必再回来改白名单。
+        private static HashSet<string> _evoTypes;
+        private static readonly HashSet<string> _evoSeen = new HashSet<string>(StringComparer.Ordinal);
+        private static DateTime _evoScanAt = DateTime.MinValue;
+        private static FieldInfo _evoItemField;
+        private static bool _evoFieldProbed;
+
+        /// <summary>最近 10 秒内扫过一次就复用；每次观测都并入 _evoSeen（并集），面板被搜索框过滤时名单不会缩水。</summary>
+        public static HashSet<string> EvolutionTypes()
+        {
+            if (_evoTypes != null && (DateTime.UtcNow - _evoScanAt).TotalSeconds < 10.0) return _evoTypes;
+            _evoScanAt = DateTime.UtcNow;
+            try
+            {
+                var uiT = FindType("UIEvolutionItem", "Assembly-CSharp");
+                var itemT = FindType("ItemInfo", "Assembly-CSharp");
+                if (uiT == null || itemT == null) return _evoTypes = _evoSeen;
+
+                if (!_evoFieldProbed)
+                {
+                    _evoFieldProbed = true;
+                    foreach (var f in uiT.GetFields(All))
+                        if (f.FieldType == itemT) { _evoItemField = f; break; }
+                }
+                var fields = _evoItemField != null ? new FieldInfo[] { _evoItemField } : uiT.GetFields(All);
+
+                var found = Resources.FindObjectsOfTypeAll(uiT);
+                foreach (var o in found)
+                {
+                    if (o == null) continue;
+                    object hit = null;
+                    foreach (var f in fields)
+                    {
+                        object v = null;
+                        try { v = f.GetValue(o); } catch { continue; }
+                        if (v != null && itemT.IsInstanceOfType(v)) { hit = v; break; }
+                    }
+                    if (hit == null) continue;
+                    string s = hit.GetType().GetField("type", All)?.GetValue(hit) as string;
+                    if (!string.IsNullOrEmpty(s)) _evoSeen.Add(s);
+                }
+            }
+            catch { }
+            return _evoTypes = _evoSeen;
+        }
+
+        /// <summary>
+        /// 是不是「生命 / 文明」页里真正摆出来的条目：category 决定归属（生命 = UPGRADE，文明 = UPGRADE_TECH），
+        /// 再要求 type 在游戏名单里。名单还没建起来时（面板尚未实例化）退回 MetaTag 口径，
+        /// 避免刷新一次列表就突然变空。
+        /// </summary>
+        public static bool IsGardenEntry(object item, string type, string category)
+        {
+            bool life = category == "UPGRADE";
+            if (!life && category != "UPGRADE_TECH") return false;
+
+            var set = EvolutionTypes();
+            if (set.Count >= 50) return set.Contains(type);
+
+            if (type.StartsWith("znew_", StringComparison.Ordinal)) return false;
+            var tags = item?.GetType().GetField("tags", All)?.GetValue(item) as System.Collections.IEnumerable;
+            if (tags == null) return false;
+            foreach (var tg in tags)
+            {
+                string s = tg?.ToString() ?? "";
+                if (life && (s == "PRIMORDIAL_SOUP" || s == "OCEAN_GARDEN" || s == "LAND_GARDEN")) return true;
+                if (!life && (s == "CIV_GARDEN" || s == "MODERN_GARDEN" || s == "FUTURE_GARDEN")) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 【诊断】游戏的「进化 / 技术」列表由一个个 UIEvolutionItem 组成，每个都挂着一个 ItemInfo。
+        /// 把所有实例上挂的条目收集起来，就得到游戏自己认定「该出现在这两页里」的权威名单 ——
+        /// 用来核对写死 MetaTag 的口径要不要换成读这份名单。
+        /// </summary>
+        public static string EvolutionItems()
+        {
+            var t = FindType("UIEvolutionItem", "Assembly-CSharp");
+            if (t == null) return "ERR\tUIEvolutionItem 未找到";
+            var itemT = FindType("ItemInfo", "Assembly-CSharp");
+            if (itemT == null) return "ERR\tItemInfo 未找到";
+
+            UnityEngine.Object[] found;
+            try { found = UnityEngine.Resources.FindObjectsOfTypeAll(t); }
+            catch (Exception ex) { return "ERR\t" + ex.Message; }
+
+            var set = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            int withItem = 0;
+            foreach (var o in found)
+            {
+                object hit = null;
+                foreach (var f in t.GetFields(All))
+                {
+                    object v = null;
+                    try { v = f.GetValue(o); } catch { continue; }
+                    if (v != null && itemT.IsInstanceOfType(v)) { hit = v; break; }
+                }
+                if (hit == null) continue;
+                withItem++;
+                string s = hit.GetType().GetField("type", All)?.GetValue(hit) as string;
+                if (string.IsNullOrEmpty(s)) continue;
+                int c;
+                set.TryGetValue(s, out c);
+                set[s] = c + 1;
+            }
+
+            var probes = new[] { "znew_item_angiosperms", "item_amino_acid", "item_dna", "item_fan_like", "item_arachnids", "item_anseriformes", "tech_culture", "k_lunar_base" };
+            var sb = new StringBuilder();
+            sb.Append("实例 ").Append(found.Length).Append(" · 挂有条目 ").Append(withItem)
+              .Append(" · 去重 ").Append(set.Count);
+            sb.Append("\n探针：");
+            foreach (var p in probes) sb.Append(p).Append('=').Append(set.ContainsKey(p) ? "有" : "无").Append(' ');
+            sb.Append("\n名单：");
+            foreach (var kv in set) sb.Append(kv.Key).Append(' ');
+            return sb.ToString();
+        }
+
+        private static string Brief(object v)
+        {
+            if (v == null) return "null";
+            if (v is string s) return s.Length > 40 ? s.Substring(0, 40) + "…" : s;
+            var e = v as System.Collections.IEnumerable;
+            if (e != null && !(v is string))
+            {
+                var parts = new List<string>();
+                foreach (var x in e) { parts.Add(x?.ToString() ?? "null"); if (parts.Count >= 6) { parts.Add("…"); break; } }
+                return "[" + string.Join(",", parts) + "]";
+            }
+            string text = v.ToString();
+            return text.Length > 40 ? text.Substring(0, 40) + "…" : text;
+        }
+
         private static Type FindType(string name, string asmName)
         {
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())

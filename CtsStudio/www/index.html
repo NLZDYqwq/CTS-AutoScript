@@ -104,6 +104,24 @@
             <svg class="ic-stop" viewBox="0 0 12 12" aria-hidden="true"><rect x="3.6" y="3.6" width="4.8" height="4.8" rx="1.1" fill="currentColor"></rect></svg>
           </button>
         </div>
+        <div class="nav-sub-item" id="subReboot" data-view="reboot" role="button" tabindex="0" aria-label="自动重启设置">
+          <span class="nav-sub-dot"></span>
+          <span class="nav-sub-label">自动重启</span>
+          <button class="sub-toggle" id="quickToggleReboot" data-state="stopped" disabled
+                  title="快速开启或关闭自动重启" aria-label="快速开启或关闭自动重启">
+            <svg class="ic-play" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.1 2.7l5.1 3.3-5.1 3.3z" fill="currentColor"></path></svg>
+            <svg class="ic-stop" viewBox="0 0 12 12" aria-hidden="true"><rect x="3.6" y="3.6" width="4.8" height="4.8" rx="1.1" fill="currentColor"></rect></svg>
+          </button>
+        </div>
+        <div class="nav-sub-item" id="subPredict" data-view="predict" role="button" tabindex="0" aria-label="自动现实引擎设置">
+          <span class="nav-sub-dot"></span>
+          <span class="nav-sub-label">自动现实引擎</span>
+          <button class="sub-toggle" id="quickTogglePredict" data-state="stopped" disabled
+                  title="快速开启或关闭自动现实引擎" aria-label="快速开启或关闭自动现实引擎">
+            <svg class="ic-play" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.1 2.7l5.1 3.3-5.1 3.3z" fill="currentColor"></path></svg>
+            <svg class="ic-stop" viewBox="0 0 12 12" aria-hidden="true"><rect x="3.6" y="3.6" width="4.8" height="4.8" rx="1.1" fill="currentColor"></rect></svg>
+          </button>
+        </div>
       </div>
       <button class="nav-item" data-view="logs">
         <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
@@ -306,7 +324,7 @@
           </div>
 
           <div class="agent-body" id="agentControls">
-            <!-- 总开关：橙色大按钮（五个函数页共用同一形态） -->
+            <!-- 总开关：橙色大按钮（六个函数页共用同一形态） -->
             <div class="agent-main">
               <button class="agent-toggle" id="fnBigToggle-autoTap" data-state="stopped" aria-pressed="false" disabled>
                 <span class="agent-toggle-dot"></span>
@@ -636,6 +654,48 @@
 
               <div class="auto-row">
                 <div class="auto-label">
+                  <strong>推图模式</strong>
+                  <span class="auto-state">地图上还没有任何数量的生命 / 文明，不等购买间隔，直接买到最大</span>
+                </div>
+                <div class="auto-control">
+                  <label class="switch" id="gardenPushToggle" data-probe aria-label="推图模式">
+                    <input type="checkbox" id="gardenPushToggleInput" aria-label="推图模式">
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>自动同步列表</strong>
+                  <span class="auto-state">开启时与游戏研究树比对，自动增删列表条目；已有条目的设置保持不变，每 10 分钟巡检一次</span>
+                </div>
+                <div class="auto-control">
+                  <label class="switch" id="gardenSyncToggle" data-probe aria-label="自动同步列表">
+                    <input type="checkbox" id="gardenSyncToggleInput" aria-label="自动同步列表">
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>上次同步</strong>
+                  <span class="auto-state">最近一次与游戏研究树比对的结果</span>
+                </div>
+                <div class="auto-control">
+                  <span class="fn-value" id="gardenSyncText" data-probe>尚未同步</span>
+                </div>
+              </div>
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>立即同步</strong>
+                  <span class="auto-state">马上与游戏研究树比对一次，结果写入下方列表</span>
+                </div>
+                <div class="auto-control">
+                  <button class="btn btn-ghost btn-sm" id="gardenSyncNow" data-probe>立即同步</button>
+                </div>
+              </div>
+              <div class="auto-row">
+                <div class="auto-label">
                   <strong>已买数</strong>
                   <span class="auto-state">本存档已自动买下的生命 / 文明条目</span>
                 </div>
@@ -711,6 +771,235 @@
             「上限」为 0 表示不限制，达到上限后不再购买。「次序」越小越先买。
           </p>
           <p class="hint" id="gardenDirtyHint" hidden>有未应用的修改，请点右上角「应用配置」。</p>
+        </div>
+      </section>
+
+      <!-- ---------------------- 自动重启 ---------------------- -->
+      <section class="view" data-view="reboot">
+        <!-- 6. 自动重启 -->
+        <div class="card agent-card" data-fn-card="autoReboot">
+          <div class="card-head"><h2 class="card-title">自动重启</h2></div>
+          <div class="agent-body">
+            <div class="agent-main">
+              <button class="agent-toggle" id="fnBigToggle-autoReboot" data-state="stopped" aria-pressed="false" disabled>
+                <span class="agent-toggle-dot"></span>
+                <span class="agent-toggle-label" id="fnBigToggleLabel-autoReboot">已停止</span>
+              </button>
+              <div class="agent-main-side">
+                <div class="agent-sub" id="fnState-autoReboot" data-probe>已停止</div>
+                <div class="agent-sub agent-sub-detail" id="fnDetail-autoReboot" data-probe>已重启 0 次</div>
+              </div>
+            </div>
+
+            <div class="fn-body" id="fnBody-autoReboot">
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>重启条件</strong>
+                  <span class="auto-state">系统建议 = 出现「建议重新启动」提示时才重启；按时间 / 按飞升罐 = 满足数值才重启</span>
+                </div>
+                <div class="auto-control">
+                  <div class="segmented" id="rebootModeSeg" role="group" aria-label="重启条件">
+                    <button class="segment is-active" data-reboot-mode="auto" aria-pressed="true">系统建议（推荐重启）</button>
+                    <button class="segment" data-reboot-mode="time" aria-pressed="false">按时间</button>
+                    <button class="segment" data-reboot-mode="fills" aria-pressed="false">按飞升罐</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="auto-row" id="rebootTimeRow" hidden>
+                <div class="auto-label">
+                  <strong>重启间隔</strong>
+                  <span class="auto-state">每隔这么多分钟重启一次</span>
+                </div>
+                <div class="auto-control">
+                  <div class="field-inline">
+                    <input type="number" id="rebootTimeMinutes" min="1" max="1440" step="1" value="60" aria-label="重启间隔（分钟）" data-probe>
+                    <span class="hint-inline">分</span>
+                  </div>
+                  <span class="fn-value" id="rebootTimeLeftText" data-probe>—</span>
+                </div>
+              </div>
+
+              <div class="auto-row" id="rebootFillsRow" hidden>
+                <div class="auto-label">
+                  <strong>飞升罐目标</strong>
+                  <span class="auto-state">填到这么多个飞升罐再重启，0 = 跟随游戏要求</span>
+                </div>
+                <div class="auto-control">
+                  <div class="field-inline">
+                    <input type="number" id="rebootFillsTarget" min="0" step="1" value="0" aria-label="飞升罐目标" data-probe>
+                    <span class="hint-inline">罐</span>
+                  </div>
+                  <span class="fn-value" id="rebootFillsProgressText" data-probe>—</span>
+                </div>
+              </div>
+
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>重启进度</strong>
+                  <span class="auto-state">游戏自己判定：飞升罐填充数超过所需数即推荐重启</span>
+                </div>
+                <div class="auto-control">
+                  <span class="fn-value" id="rebootFillText" data-probe>飞升罐 0 / 2</span>
+                </div>
+              </div>
+
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>现实升级币</strong>
+                  <span class="auto-state">重启后可用来买现实升级的两种货币</span>
+                </div>
+                <div class="auto-control">
+                  <span class="fn-value" id="rebootCoinsText" data-probe>熵比特 0 · 想法比特 0</span>
+                </div>
+              </div>
+
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>自动买现实升级</strong>
+                  <span class="auto-state">这一格开着就每 4 秒按游戏自带优先顺序买一轮，直到买不起（与自动重启开关无关）</span>
+                </div>
+                <div class="auto-control">
+                  <label class="switch" id="rebootAutoBuyToggle" data-probe aria-label="重启后自动买现实升级">
+                    <input type="checkbox" id="rebootAutoBuyToggleInput" aria-label="重启后自动买现实升级">
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>购买顺序来源</strong>
+                  <span class="auto-state">这轮现实升级按哪张表决定先后</span>
+                </div>
+                <div class="auto-control">
+                  <span class="fn-value" id="rebootOrderText" data-probe>—</span>
+                </div>
+              </div>
+
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>已买现实升级</strong>
+                  <span class="auto-state">本存档已自动买下的现实升级条目</span>
+                </div>
+                <div class="auto-control">
+                  <span class="fn-value" id="rebootBoughtText" data-probe>0 项</span>
+                </div>
+              </div>
+
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>已重启次数</strong>
+                  <span class="auto-state">本存档由自动重启完成的次数</span>
+                </div>
+                <div class="auto-control">
+                  <span class="fn-value" id="rebootCountText" data-probe>0 次</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------------------- 自动现实引擎 ---------------------- -->
+      <section class="view" data-view="predict">
+        <!-- 7. 自动现实引擎（Prediction Matrix 自动研究 / 满级自动升级） -->
+        <div class="card agent-card" data-fn-card="autoPredict">
+          <div class="card-head"><h2 class="card-title">自动现实引擎</h2></div>
+          <div class="agent-body">
+            <div class="agent-main">
+              <button class="agent-toggle" id="fnBigToggle-autoPredict" data-state="stopped" aria-pressed="false" disabled>
+                <span class="agent-toggle-dot"></span>
+                <span class="agent-toggle-label" id="fnBigToggleLabel-autoPredict">已停止</span>
+              </button>
+              <div class="agent-main-side">
+                <div class="agent-sub" id="fnState-autoPredict" data-probe>已关闭</div>
+                <div class="agent-sub agent-sub-detail" id="fnDetail-autoPredict" data-probe>目标 — · Lv0/0 · 已完成 0 次升级</div>
+              </div>
+            </div>
+
+            <div class="notice" id="predictLinkWarn" hidden>未接管游戏自动化（可重启游戏后重试）</div>
+
+            <div class="fn-body" id="fnBody-autoPredict">
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>当前研究目标</strong>
+                  <span class="auto-state">跟随游戏自带推荐算法自动切换</span>
+                </div>
+                <div class="auto-control">
+                  <span class="fn-value" id="predictUnitText" data-probe>等待游戏解锁</span>
+                </div>
+              </div>
+
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>等级</strong>
+                  <span class="auto-state">当前研究目标的等级 / 满级</span>
+                </div>
+                <div class="auto-control">
+                  <span class="fn-value" id="predictLevelText" data-probe>Lv0 / 0</span>
+                </div>
+              </div>
+
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>升级进度</strong>
+                  <span class="auto-state">进度练满即执行升级</span>
+                </div>
+                <div class="auto-control">
+                  <span class="progress-bar"><span class="progress-fill" id="predictProgressFill"></span></span>
+                  <span class="progress-text" id="predictProgressText" data-probe>0%</span>
+                </div>
+              </div>
+
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>可升级</strong>
+                  <span class="auto-state">场上有单位满级就立刻直接升级（Refine），不等游戏推荐挑时机</span>
+                </div>
+                <div class="auto-control">
+                  <span class="fn-value" id="predictPromoteText" data-probe>未满级</span>
+                </div>
+              </div>
+
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>已完成升级</strong>
+                  <span class="auto-state">本存档由自动现实引擎完成的升级次数</span>
+                </div>
+                <div class="auto-control">
+                  <span class="fn-value" id="predictUpgradesText" data-probe>0 次</span>
+                </div>
+              </div>
+
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>已解锁 Holder</strong>
+                  <span class="auto-state">参与本次研究推进的 Holder 数量</span>
+                </div>
+                <div class="auto-control">
+                  <span class="fn-value" id="predictHoldersText" data-probe>0 个</span>
+                </div>
+              </div>
+
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>研究速度</strong>
+                  <span class="auto-state">当前研究速度倍率</span>
+                </div>
+                <div class="auto-control">
+                  <span class="fn-value" id="predictSpeedText" data-probe>x1.00</span>
+                </div>
+              </div>
+
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>说明</strong>
+                  <span class="auto-state">自动跟随游戏自带的推荐算法选择研究目标，等级练满后自动升级（Refine），与游戏内置自动化行为一致；该项需要游戏内已解锁 Prediction Matrix。</span>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 

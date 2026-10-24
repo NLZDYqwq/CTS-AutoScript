@@ -592,13 +592,15 @@
     nanobot:   { title: '自动机器人', sub: '有机器人就用，冷却期按你选的资源补充' },
     buyupgrade:{ title: '自动购买 · 进化 / 技术', sub: '按间隔自动买下所有能买的进化与技术' },
     garden:    { title: '自动购买 · 生命 / 文明', sub: '按逐项配置购买生命与文明' },
+    reboot:    { title: '自动重启', sub: '就绪时自动重启模拟，重启后买现实升级' },
+    predict:   { title: '自动现实引擎', sub: '跟随游戏推荐目标自动研究，满级自动升级' },
     logs:      { title: '日志',   sub: '宿主与运行时的诊断输出' },
     settings:  { title: '设置',   sub: '存档位置、外观与游戏集成' }
   };
 
   /** 一级标签 → 它的次级标签列表（「函数」下面挂着自动点击等工具） */
   var VIEW_SUB = {
-    functions: ['agent', 'reward', 'nanobot', 'buyupgrade', 'garden']
+    functions: ['agent', 'reward', 'nanobot', 'buyupgrade', 'garden', 'reboot', 'predict']
   };
 
   /** 该视图是否属于「函数」下的次级标签（进入这些页面都要刷新代理状态） */
@@ -623,16 +625,16 @@
 
 
   /* ========================================================================
-     函数页：五张函数卡
+     函数页：六张函数卡
      ------------------------------------------------------------------------
-     状态以 agentStatus.functions[] 为准（固定 5 项，顺序不变）；子参数仍读旧
+     状态以 agentStatus.functions[] 为准（固定 6 项，顺序不变）；子参数仍读旧
      字段（autoBoost / autoOffline / boostFillUp / nanobotCharges / …）。
      总开关点击时下发 {"command":"setFunction","id":...,"on":...}；子参数一律
      走老命令，因此新前端对尚未升级的代理仍然可用。
      ====================================================================== */
 
-  /** 五个函数的固定顺序（与代理侧 AgentFunction.Id 一致，顺序不可变） */
-  var FN_IDS = ["autoTap", "autoReward", "autoNanobot", "autoBuyUpgrade", "autoBuyGarden"];
+  /** 六个函数的固定顺序（与代理侧 AgentFunction.Id 一致，顺序不可变） */
+  var FN_IDS = ["autoTap", "autoReward", "autoNanobot", "autoBuyUpgrade", "autoBuyGarden", "autoReboot"];
 
   /** 函数 id → 中文名（吐司文案用） */
   var FN_NAME = {
@@ -640,18 +642,33 @@
     autoReward: "自动领奖励",
     autoNanobot: "自动机器人",
     autoBuyUpgrade: "自动购买 · 进化 / 技术",
-    autoBuyGarden: "自动购买 · 生命 / 文明"
+    autoBuyGarden: "自动购买 · 生命 / 文明",
+    autoReboot: "自动重启",
+    autoPredict: "自动现实引擎"
   };
 
   /** 各总开关的界面态（functions[] 缺席时按它兜底渲染） */
   var fnOn = {
     autoTap: false, autoReward: false, autoNanobot: false,
-    autoBuyUpgrade: false, autoBuyGarden: false
+    autoBuyUpgrade: false, autoBuyGarden: false, autoReboot: false,
+    autoPredict: false
   };
 
   /** 机器人补充方式：wait | pass | darwin | auto（与 setNanobotRecharge 的 value 一致） */
   var NANOBOT_RECHARGE = ["wait", "pass", "darwin", "auto"];
   var nanobotRecharge = "auto";
+
+  /** 购买顺序来源：代理下发的 rebootOrderSource → 界面文案 */
+  var REBOOT_ORDER_LABEL = {
+    "reboot-list": "游戏重购表",
+    "priority": "游戏优先表",
+    "cost": "价格从低到高",
+    "none": "—"
+  };
+
+  /** 重启条件：auto = 游戏判定 | time = 按时间 | fills = 按飞升罐（与 setRebootMode 的 value 一致） */
+  var REBOOT_MODES = ["auto", "time", "fills"];
+  var rebootMode = "auto";
 
   /** 最近一次 agentStatus 快照，切换视图时用来回填 */
   var lastAgentStatus = null;
@@ -676,10 +693,12 @@
     autoReward:     { toggle: "#quickToggleReward",     nav: "#subReward" },
     autoNanobot:    { toggle: "#quickToggleNanobot",    nav: "#subNanobot" },
     autoBuyUpgrade: { toggle: "#quickToggleBuyUpgrade", nav: "#subBuyUpgrade" },
-    autoBuyGarden:  { toggle: "#quickToggleGarden",     nav: "#subGarden" }
+    autoBuyGarden:  { toggle: "#quickToggleGarden",     nav: "#subGarden" },
+    autoReboot:     { toggle: "#quickToggleReboot",     nav: "#subReboot" },
+    autoPredict:    { toggle: "#quickTogglePredict",    nav: "#subPredict" }
   };
 
-  /** 一键启动按钮与标签状态点的统一刷新（5 个标签共用一条路径） */
+  /** 一键启动按钮与标签状态点的统一刷新（6 个标签共用一条路径） */
   function setQuickToggle(id, on, connected) {
     var tab = SUB_TAB[id];
     if (!tab) return;
@@ -724,6 +743,10 @@
         return !!s.autoUpgrade;
       case "autoBuyGarden":
         return !!s.autoGarden;
+      case "autoReboot":
+        return !!s.autoReboot;
+      case "autoPredict":
+        return !!s.predict_auto;
     }
     return false;
   }
@@ -743,6 +766,8 @@
       }
       case "autoNanobot":
         return s.nanobotNeedsRecharge ? "等待补充" : "运行中";
+      case "autoPredict":
+        return on ? "已开启" : "已关闭";
       default:
         return on ? "运行中" : "已停止";
     }
@@ -760,6 +785,10 @@
         return "已买 " + formatInt(s.gardenBought || 0) + " 个";
       case "autoBuyUpgrade":
         return "已买 " + formatInt(s.upgradeBought || 0) + " 项";
+      case "autoReboot":
+        return "已重启 " + formatInt(s.rebootCount || 0) + " 次";
+      case "autoPredict":
+        return predictSummary(s);
     }
     return "";
   }
@@ -798,7 +827,7 @@
   function applyAutoStatus(s) {
     lastAgentStatus = s;
 
-    // —— 五个总开关：以 functions[] 为准，缺席时按旧字段推导 ——
+    // —— 六个总开关：以 functions[] 为准，缺席时按旧字段推导 ——
     var list = (s.functions && s.functions.length) ? s.functions : [];
     var byId = {};
     list.forEach(function (f) { if (f && f.id) byId[f.id] = f; });
@@ -867,6 +896,10 @@
     var gb = $("#gardenBoughtText");
     if (gb) gb.textContent = formatInt(s.gardenBought || 0) + " 个";
     setGardenOrderUI(s.gardenOrderMode || (s.gardenAutoOrder ? "cost" : "manual"));
+    setSwitch("#gardenPushToggle", !!s.garden_push);
+    setSwitch("#gardenSyncToggle", s.garden_sync_auto !== false);
+    var gst = $("#gardenSyncText");
+    if (gst) gst.textContent = formatGardenSyncText(s);
     var la = $("#lastAutoAction");
     if (la) la.textContent = s.lastAutoAction || "—";
     var laR = $("#lastAutoActionReward");
@@ -877,6 +910,40 @@
       if (isFinite(iv) && iv > 0) ui.value = String(iv);
     }
 
+    // —— 自动重启：重启进度 / 现实升级币 / 自动买现实升级 / 买序来源 / 已买数 / 重启次数 ——
+    var rf = $("#rebootFillText");
+    if (rf) {
+      rf.textContent = "飞升罐 " + Math.round(s.rebootFills || 0) + " / " + Math.round(s.rebootFillsNeeded || 0);
+    }
+    var rc = $("#rebootCoinsText");
+    if (rc) {
+      rc.textContent = "熵比特 " + formatNumber(s.rebootEntrobits) + " · 想法比特 " + formatNumber(s.rebootIdeabits);
+    }
+    setSwitch("#rebootAutoBuyToggle", !!s.rebootAutoBuy);
+    var ro = $("#rebootOrderText");
+    if (ro) {
+      var orderSrc = String(s.rebootOrderSource || "none").toLowerCase();
+      ro.textContent = REBOOT_ORDER_LABEL[orderSrc] || "—";
+    }
+    var rb = $("#rebootBoughtText");
+    if (rb) rb.textContent = formatInt(s.realityBought || 0) + " 项";
+    var rn = $("#rebootCountText");
+    if (rn) rn.textContent = formatInt(s.rebootCount || 0) + " 次";
+    // 重启条件（auto / time / fills）+ 各自参数；输入框正在编辑时不回写，避免打断输入
+    setRebootModeUI(s.rebootMode);
+    var rtm = $("#rebootTimeMinutes");
+    if (rtm && document.activeElement !== rtm && s.rebootTimeMinutes !== undefined && s.rebootTimeMinutes !== null) {
+      var tmv = Number(s.rebootTimeMinutes);
+      if (isFinite(tmv) && tmv > 0) rtm.value = String(Math.round(tmv));
+    }
+    setRebootTimeLeftUI(s.rebootTimeLeftSeconds);
+    var rft = $("#rebootFillsTarget");
+    if (rft && document.activeElement !== rft && s.rebootFillsTarget !== undefined && s.rebootFillsTarget !== null) {
+      var ftv = Number(s.rebootFillsTarget);
+      if (isFinite(ftv) && ftv >= 0) rft.value = String(Math.round(ftv));
+    }
+    setRebootFillsProgressUI(s.rebootFills, s.rebootFillsTarget, s.rebootFillsNeeded);
+
     // 设置页里的两个全局项（干跑 / 达尔文护栏）仍由同一份状态驱动
     var dn = $("#darwinNow");
     if (dn) {
@@ -884,6 +951,102 @@
         ? "—" : formatInt(s.darwinium);
     }
     setSwitch("#dryRunToggle", !!s.dryRun);
+
+    // —— 自动现实引擎（Prediction Matrix）：predict_* 一组状态键 ——
+    applyPredictStatus(s);
+  }
+
+  /** predict_* 数值兜底：缺失 / 空串 / 非数字一律当 null（界面显示「—」，不显示 undefined / NaN） */
+  function predictNum(v) {
+    if (v === undefined || v === null || v === "") return null;
+    var n = Number(v);
+    return isFinite(n) ? n : null;
+  }
+
+  /** predict_unit 兜底：缺失 / 非字符串 / 全空白都算「没有目标」 */
+  function predictUnit(s) {
+    var u = (s && typeof s.predict_unit === "string") ? s.predict_unit.trim() : "";
+    return u;
+  }
+
+  /** 自动现实引擎的一句话摘要：「目标 熵增研究 Lv3/10 · 已完成 12 次升级」 */
+  function predictSummary(s) {
+    s = s || {};
+    var unit = predictUnit(s);
+    var lv = predictNum(s.predict_level);
+    var max = predictNum(s.predict_max);
+    var ups = predictNum(s.predict_upgrades);
+    return "目标 " + (unit || "—")
+      + " Lv" + (lv === null ? "—" : Math.round(lv))
+      + "/" + (max === null ? "—" : Math.round(max))
+      + " · 已完成 " + (ups === null ? "—" : formatInt(Math.round(ups))) + " 次升级";
+  }
+
+  /**
+   * 自动现实引擎的设置页：读 predict_auto / _linked / _unit / _level / _max /
+   * _promote_ready / _progress / _upgrades / _holders / _speed 十个键。
+   * 大按钮与侧栏一键启动走 syncFnToggle（与其它函数同一条同步路径），
+   * 区别只在点击时下发的命令是 setPredictAuto 而不是 setFunction。
+   */
+  function applyPredictStatus(s) {
+    s = s || {};
+    var connected = !!state.agent.connected;
+
+    // functions[] 里若已下发 autoPredict，就以它为准（on / state / detail 都能被代理覆盖）
+    var item = null;
+    if (s.functions && s.functions.length) {
+      for (var i = 0; i < s.functions.length; i++) {
+        if (s.functions[i] && s.functions[i].id === "autoPredict") { item = s.functions[i]; break; }
+      }
+    }
+    var on = item ? !!item.on : !!s.predict_auto;
+    fnOn.autoPredict = on;
+    syncFnToggle("autoPredict", on, connected, s, item);
+
+    var dt = $("#fnDetail-autoPredict");
+    if (dt) dt.textContent = (item && item.detail) ? item.detail : predictSummary(s);
+
+    // predict_linked 为假（或旧版代理没发）时提示未接管
+    var warn = $("#predictLinkWarn");
+    if (warn) warn.hidden = !!s.predict_linked;
+
+    var unit = predictUnit(s);
+    var ut = $("#predictUnitText");
+    if (ut) ut.textContent = unit || "等待游戏解锁";
+
+    var lv = predictNum(s.predict_level);
+    var max = predictNum(s.predict_max);
+    var lt = $("#predictLevelText");
+    if (lt) {
+      lt.textContent = (lv === null && max === null) ? "—"
+        : "Lv" + (lv === null ? "—" : Math.round(lv))
+          + " / " + (max === null ? "—" : Math.round(max));
+    }
+
+    var p = predictNum(s.predict_progress);
+    if (p !== null) {
+      if (p < 0) p = 0;
+      if (p > 1) p = 1;
+    }
+    var pf = $("#predictProgressFill");
+    if (pf) pf.style.width = (p === null ? 0 : p * 100) + "%";
+    var ptx = $("#predictProgressText");
+    if (ptx) ptx.textContent = p === null ? "—" : Math.round(p * 100) + "%";
+
+    var pr = $("#predictPromoteText");
+    if (pr) pr.textContent = s.predict_promote_ready ? "可升级（自动执行）" : "未满级";
+
+    var ups = predictNum(s.predict_upgrades);
+    var uTxt = $("#predictUpgradesText");
+    if (uTxt) uTxt.textContent = (ups === null ? "—" : formatInt(Math.round(ups))) + " 次";
+
+    var holders = predictNum(s.predict_holders);
+    var hTxt = $("#predictHoldersText");
+    if (hTxt) hTxt.textContent = (holders === null ? "—" : formatInt(Math.round(holders))) + " 个";
+
+    var sp = predictNum(s.predict_speed);
+    var sTxt = $("#predictSpeedText");
+    if (sTxt) sTxt.textContent = sp === null ? "—" : "x" + sp.toFixed(2);
   }
 
   /** 机器人补充方式的 4 段按钮：只切高亮，不改变本地选择 */
@@ -896,6 +1059,54 @@
       b.classList.toggle("is-active", on);
       b.setAttribute("aria-pressed", on ? "true" : "false");
     });
+  }
+
+  /** 重启条件三选一：切高亮 + 显隐对应的参数行（auto 时两行都藏起来） */
+  function setRebootModeUI(mode) {
+    var m = String(mode || "").toLowerCase();
+    if (REBOOT_MODES.indexOf(m) < 0) m = rebootMode;
+    rebootMode = m;
+    $$("#rebootModeSeg [data-reboot-mode]").forEach(function (b) {
+      var on = b.getAttribute("data-reboot-mode") === m;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    var tr = $("#rebootTimeRow");
+    if (tr) tr.hidden = m !== "time";
+    var fr = $("#rebootFillsRow");
+    if (fr) fr.hidden = m !== "fills";
+  }
+
+  /** 按时间模式的剩余时间：-1（或 ≤0）= 不适用/已满足，其余按秒拆成分与秒；字段缺失时留占位符 */
+  function setRebootTimeLeftUI(sec) {
+    var el = $("#rebootTimeLeftText");
+    if (!el) return;
+    // 旧版代理可能还没有这个字段：不能把「不知道」显示成「已满足」
+    if (sec === undefined || sec === null || sec === "") {
+      el.textContent = "—";
+      return;
+    }
+    var n = Number(sec);
+    if (!isFinite(n)) {
+      el.textContent = "—";
+      return;
+    }
+    if (n <= 0) {
+      el.textContent = "该模式不需要等待或已满足";
+      return;
+    }
+    var total = Math.round(n);
+    el.textContent = "还需 " + Math.floor(total / 60) + " 分 " + (total % 60) + " 秒";
+  }
+
+  /** 按飞升罐模式的目标进度：目标为 0（跟随游戏）时用游戏要求数当目标 */
+  function setRebootFillsProgressUI(fills, target, needed) {
+    var el = $("#rebootFillsProgressText");
+    if (!el) return;
+    var cur = Math.round(Number(fills) || 0);
+    var tgt = Math.round(Number(target) || 0);
+    if (tgt <= 0) tgt = Math.round(Number(needed) || 0);
+    el.textContent = "当前 " + cur + " / 目标 " + tgt;
   }
 
   /** 绑定一组模式段按钮（值 1..4，与游戏侧一致） */
@@ -946,6 +1157,52 @@
       send({ type: "agent", command: "setBoostFillUp", value: on ? "true" : "false" });
     });
 
+    $$("#rebootModeSeg [data-reboot-mode]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var m = btn.getAttribute("data-reboot-mode");
+        if (REBOOT_MODES.indexOf(m) < 0) return;
+        setRebootModeUI(m);
+        send({ type: "agent", command: "setRebootMode", value: m });
+      });
+    });
+
+    var rtm = $("#rebootTimeMinutes");
+    if (rtm) {
+      rtm.addEventListener("change", function () {
+        var v = Math.round(parseFloat(rtm.value));
+        if (!isFinite(v) || v < 1) v = 1;
+        if (v > 1440) v = 1440;
+        rtm.value = String(v);
+        send({ type: "agent", command: "setRebootTime", value: String(v) });
+      });
+    }
+
+    var rft = $("#rebootFillsTarget");
+    if (rft) {
+      rft.addEventListener("change", function () {
+        var v = Math.round(parseFloat(rft.value));
+        if (!isFinite(v) || v < 0) v = 0;
+        rft.value = String(v);
+        send({ type: "agent", command: "setRebootFillsTarget", value: String(v) });
+      });
+    }
+
+    bindSwitch("#gardenPushToggle", function (on) {
+      send({ type: "agent", command: "setGardenPush", value: on ? "true" : "false" });
+    });
+
+    bindSwitch("#gardenSyncToggle", function (on) {
+      send({ type: "agent", command: "setGardenSyncAuto", value: on ? "true" : "false" });
+    });
+
+    // 立即同步：后端是排队异步执行的，命令发出后立刻读列表只会拿到旧数据，
+    // 所以固定等 3 秒再走既有的 loadGardenList()，不复用任何第二套刷新/渲染逻辑。
+    bindGardenSyncNow();
+
+    bindSwitch("#rebootAutoBuyToggle", function (on) {
+      send({ type: "agent", command: "setRebootAutoBuy", value: on ? "true" : "false" });
+    });
+
     var ui = $("#upgradeInterval");
     if (ui) {
       ui.addEventListener("change", function () {
@@ -984,7 +1241,7 @@
       });
     }
 
-    // 五个次级标签右侧的一键启动按钮。
+    // 六个次级标签右侧的一键启动按钮。
     // 宿主 MainWindow 的 agent 通道只透传 command 与 value（见上方注释），
     // 所以 id/on 必须序列化进 value 字符串，这是已验证可行的唯一方式。
     FN_IDS.forEach(function (id) {
@@ -999,6 +1256,22 @@
         send({ type: "agent", command: "setFunction", value: JSON.stringify({ id: id, on: on }) });
         if (id === "autoTap" && IS_PREVIEW) previewAgentToggle(on);
         toast((on ? "已开启：" : "已关闭：") + FN_NAME[id]);
+      });
+    });
+
+    // 自动现实引擎：代理侧是独立命令 setPredictAuto（不进 setFunction 的六项表），
+    // 所以大按钮与侧栏一键启动各自绑一条，命令与其它函数不同、交互与它们一致。
+    ["#fnBigToggle-autoPredict", "#quickTogglePredict"].forEach(function (sel) {
+      var btn = $(sel);
+      if (!btn) return;
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();               // 侧栏按钮别冒泡到次级标签（否则顺带切视图）
+        if (btn.disabled) return;          // 未连接游戏时不可用
+        var on = !fnOn.autoPredict;
+        fnOn.autoPredict = on;
+        syncFnToggle("autoPredict", on, true, lastAgentStatus, null);
+        send({ type: "agent", command: "setPredictAuto", value: on ? "true" : "false" });
+        toast((on ? "已开启：" : "已关闭：") + FN_NAME.autoPredict);
       });
     });
 
@@ -1051,6 +1324,46 @@
       var on = parseInt(b.getAttribute("data-amount"), 10) === amt;
       b.classList.toggle("is-active", on);
       b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+  }
+
+  /** 「上次同步」文案：有记录显示时间与增删数，「已同步」/「无变化」之外把原因接在后面 */
+  function formatGardenSyncText(s) {
+    var last = s && s.garden_sync_last ? String(s.garden_sync_last) : "";
+    if (!last) return "尚未同步";
+
+    var text = last +
+      " · +" + formatInt(s.garden_sync_added || 0) +
+      " / -" + formatInt(s.garden_sync_removed || 0) +
+      " · 共 " + formatInt(s.garden_sync_total || 0) + " 项";
+
+    var reason = s.garden_sync_reason ? String(s.garden_sync_reason) : "";
+    if (reason && reason !== "已同步" && reason !== "无变化") text += " · " + reason;
+    return text;
+  }
+
+  /**
+   * 立即同步：先置「同步中…」，3 秒后恢复并用现有 loadGardenList() 重拉列表。
+   * 防重入用闭包标志而不是 btn.disabled —— setFnBodyEnabled() 每轮 status 都会把
+   * 参数区里的 button.disabled 一律清成 false，靠它拦不住连点。
+   */
+  function bindGardenSyncNow() {
+    var btn = $("#gardenSyncNow");
+    if (!btn) return;
+    var syncing = false;
+    btn.addEventListener("click", function () {
+      if (syncing) return;
+      syncing = true;
+      var old = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "同步中…";
+      send({ type: "agent", command: "syncGardenList", value: "" });
+      setTimeout(function () {
+        if (typeof loadGardenList === "function") loadGardenList();
+        btn.textContent = old;
+        btn.disabled = false;
+        syncing = false;
+      }, 3000);
     });
   }
 
@@ -1974,7 +2287,7 @@
       });
     });
 
-    /* —— 次级标签旁的一键启动按钮在 initAutoView() 里统一绑定（5 个标签共用一条路径） —— */
+    /* —— 次级标签旁的一键启动按钮在 initAutoView() 里统一绑定（6 个函数标签走 setFunction，自动现实引擎走 setPredictAuto） —— */
 
     /* —— 概览 —— */
     $('#ovReloadBtn').addEventListener('click', function () {

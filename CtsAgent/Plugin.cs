@@ -144,8 +144,18 @@ namespace CtsAgent
         private ConfigEntry<float> _cfgGardenInterval;
         private ConfigEntry<bool> _cfgGardenAutoOrder;
         private ConfigEntry<string> _cfgGardenOrderMode;
+        private ConfigEntry<bool> _cfgGardenPush;
         private ConfigEntry<string> _cfgGardenJson;
+        private ConfigEntry<bool> _cfgGardenSyncAuto;
         private ConfigEntry<float> _cfgUpgradeInterval;
+        private AutoReboot _autoReboot;
+        private ConfigEntry<bool> _cfgRebootEnabled;
+        private ConfigEntry<bool> _cfgRebootAutoBuy;
+        private ConfigEntry<string> _cfgRebootMode;
+        private ConfigEntry<int> _cfgRebootTimeMinutes;
+        private ConfigEntry<int> _cfgRebootFillsTarget;
+        private AutoPredict _autoPredict;
+        private ConfigEntry<bool> _cfgPredictEnabled;
 
         // ================= 生命周期 =================
 
@@ -213,14 +223,38 @@ namespace CtsAgent
                 "生命/文明的自动购买间隔（秒）。");
             _cfgGardenAutoOrder = Config.Bind("AutoBuy", "GardenAutoOrder", false,
                 "旧开关：true 等价于 GardenOrderMode = cost（保留兼容）。");
+            _cfgGardenPush = Config.Bind("AutoBuy", "GardenPush", false,
+                "推图模式：地图上还没有任何数量的生命/文明条目无视购买间隔、直接买到最大（解锁门仍遵守游戏规则）。");
             _cfgGardenOrderMode = Config.Bind("AutoBuy", "GardenOrderMode", "manual",
                 "生命/文明购买顺序：manual = 按逐项配置的「次序」；cost = 按成本从低到高；" +
                 "efficiency = 按性价比（每秒产量增量 ÷ 花费）从高到低。非 manual 时忽略「次序」，未配置的条目也参与购买。");
             _cfgGardenJson = Config.Bind("AutoBuy", "GardenConfigJson", "",
                 "逐项配置（JSON）：{\"type\":{\"a\":数量,\"c\":上限,\"s\":是否选中,\"o\":次序}}。" +
                 "由桌面程序写入，a=0 表示 max，c=0 表示无上限。");
+            _cfgGardenSyncAuto = Config.Bind("AutoBuy", "GardenSyncAuto", true,
+                "生命/文明逐项配置自动同步：开启后条目集合由游戏研究树上真实存在的生命/文明条目推导，" +
+                "新条目自动补默认值、消失的条目自动移除；已记录条目的数量/上限/次序/已选原样保留。" +
+                "开启函数时同步一次，之后每 10 分钟巡检一次。");
             _cfgUpgradeInterval = Config.Bind("AutoBuy", "UpgradeIntervalSeconds", 1.0f,
                 "进化 / 技术的扫描间隔（秒）。升级侧没有数量语义：每轮每项只买 1 级。");
+            _cfgRebootEnabled = Config.Bind("AutoReboot", "Enabled", false,
+                "自动重启总开关。默认 false。判定成立（游戏自己的推荐重启）时触发重启（跳过动画），" +
+                "重启完成后把熵比特 / 想法比特用来购买现实引擎（ASCENSION）升级。");
+            _cfgRebootAutoBuy = Config.Bind("AutoReboot", "AutoBuyReality", true,
+                "重启完成后是否自动购买现实引擎升级。默认 true。");
+            _cfgRebootMode = Config.Bind("AutoReboot", "Mode", "auto",
+                "自动重启的触发条件模式：auto = 游戏自己判定可重启就重启（默认，原行为）；" +
+                "time = 现实时间，从上一次重启完成后（从未重启过则从开关开启时刻）经过 TimeMinutes 分钟后再重启；" +
+                "fills = 飞升罐总填充数达到 FillsTarget（0 表示跟随游戏当前要求 GetFillsToReboot）后重启。" +
+                "time / fills 只是多加一道条件门，绝不绕过游戏自身的可重启合法性。");
+            _cfgRebootTimeMinutes = Config.Bind("AutoReboot", "TimeMinutes", 60,
+                "time 模式的等待分钟数（整数）。从上一次重启完成时刻起算；从未重启过则以开关开启时刻起算。");
+            _cfgRebootFillsTarget = Config.Bind("AutoReboot", "FillsTarget", 0,
+                "fills 模式的目标填充数（整数）。0 = 跟随游戏当前要求（GetFillsToReboot）；" +
+                "实际阈值为 max(本值, 游戏要求)。");
+            _cfgPredictEnabled = Config.Bind("AutoPredict", "Enabled", false,
+                "自动现实引擎。默认 false。打开后接管游戏自带的预测矩阵推荐算法：" +
+                "自动按系统推荐切换研究目标，并在可以升级（生产满了）时自动升级，顺带领取可领取的 Holder。");
 
             // ---- 运行时真值初始化 ----
             _running = _cfgEnabled.Value;
@@ -245,7 +279,16 @@ namespace CtsAgent
 
             // ---- 自动购买 ----
             _autoBuy = new AutoBuy(Log);
+            _autoBuy.OnGardenConfigChanged = PersistGardenConfig;
             ApplyAutoBuyConfig();
+
+            // ---- 自动重启（现实引擎）----
+            _autoReboot = new AutoReboot(Log);
+            ApplyAutoRebootConfig();
+
+            // ---- 自动现实引擎（预测矩阵自动研究 + 自动升级）----
+            _autoPredict = new AutoPredict(Log);
+            ApplyAutoPredictConfig();
 
             // ---- 命名管道服务端 ----
             try
@@ -272,6 +315,12 @@ namespace CtsAgent
         private int _forceIdlePopupMinutes;
 
         /// <summary>
+        /// 生命/文明逐项配置的同步请求：命令线程只置位，真正的探测与比对在 Update 的主线程里做
+        /// （Probe.GardenTypes → EvolutionTypes → Resources.FindObjectsOfTypeAll 只能主线程调用）。
+        /// </summary>
+        private bool _gardenSyncPending;
+
+        /// <summary>
         /// 每帧主循环。
         /// 与原 Plugin.cs:143-233 的差异：
         ///   - 删除全部热键处理与自动诊断 / 自动存档对比；
@@ -296,6 +345,14 @@ namespace CtsAgent
                 int forceMinutes = _forceIdlePopupMinutes;
                 _forceIdlePopupMinutes = 0;
                 Log.LogInfo("[CTS Agent] 【测试】" + AutoReward.ForceIdlePopup(forceMinutes));
+            }
+
+            // ★ 逐项配置同步同样只在这里做：命令线程只置位 _gardenSyncPending，
+            //   探测走 Probe.GardenTypes → Resources.FindObjectsOfTypeAll，必须主线程。
+            if (_gardenSyncPending)
+            {
+                _gardenSyncPending = false;
+                RunGardenSyncNow();
             }
 
             if (dt <= 0f)
@@ -370,6 +427,22 @@ namespace CtsAgent
             if (_autoBuy != null && _autoBuy.AnyEnabled)
             {
                 _autoBuy.Tick(dt);
+            }
+
+            // ---- 自动重启（现实引擎）----
+            // 关闭时 Tick 只刷新读数（前端要看到就绪进度），动作只在 Enabled 且非 DryRun 时发生。
+            // 全部在主线程执行：不新开线程，也不缓存会随场景销毁的 Unity 对象。
+            if (_autoReboot != null)
+            {
+                _autoReboot.Tick(dt);
+            }
+
+            // ---- 自动现实引擎（预测矩阵自动研究 + 自动升级）----
+            // 只负责把游戏自己的 TuningAutomation_PredictionMatrix 挂到常驻对象上并打开开关，
+            // 具体「按推荐切目标 / 满了升级 / 领 Holder」的判据全在游戏里跑。
+            if (_autoPredict != null)
+            {
+                _autoPredict.Tick(dt);
             }
 
             // ---- 自动点击（节流算法逐字移植自原 Plugin.cs:210-232）----
@@ -595,6 +668,91 @@ namespace CtsAgent
                     }
                     break;
 
+                case "setRebootAutoBuy":
+                    {
+                        bool v;
+                        // 契约：接受 1 / true / on 与 0 / false / off（TryGetBool 只认前两种写法，这里补 on/off）。
+                        string raw = (cmd.Value ?? "").Trim().ToLowerInvariant();
+                        if (raw == "on") v = true;
+                        else if (raw == "off") v = false;
+                        else if (!cmd.TryGetBool(out v)) { cmd.Error = "setRebootAutoBuy 缺少数值字段 value（1/true/on 或 0/false/off）"; break; }
+                        _cfgRebootAutoBuy.Value = v;
+                        ApplyAutoRebootConfig();
+                        MarkConfigDirty();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：重启后自动买现实升级 = {v}");
+                    }
+                    break;
+
+                case "setRebootMode":
+                    {
+                        if (string.IsNullOrEmpty(cmd.Value))
+                        {
+                            cmd.Error = "setRebootMode 缺少字段 value（auto / time / fills）";
+                            break;
+                        }
+                        string raw = cmd.Value.Trim().ToLowerInvariant();
+                        if (raw != "auto" && raw != "time" && raw != "fills")
+                        {
+                            cmd.Error = "setRebootMode 的取值非法: " + cmd.Value + "（可用 auto / time / fills）";
+                            break;
+                        }
+                        _cfgRebootMode.Value = raw;
+                        ApplyAutoRebootConfig();
+                        MarkConfigDirty();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：自动重启触发模式 = {raw}");
+                    }
+                    break;
+
+                case "setRebootTime":
+                    {
+                        double v;
+                        if (!cmd.TryGetDouble(out v))
+                        {
+                            cmd.Error = "setRebootTime 缺少数值字段 value（整数分钟）";
+                            break;
+                        }
+                        _cfgRebootTimeMinutes.Value = Mathf.Max(0, (int)Math.Round(v));
+                        ApplyAutoRebootConfig();
+                        MarkConfigDirty();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：时间模式 = {_cfgRebootTimeMinutes.Value} 分钟");
+                    }
+                    break;
+
+                case "setRebootFillsTarget":
+                    {
+                        double v;
+                        if (!cmd.TryGetDouble(out v))
+                        {
+                            cmd.Error = "setRebootFillsTarget 缺少数值字段 value（整数，0 = 跟随游戏）";
+                            break;
+                        }
+                        _cfgRebootFillsTarget.Value = Mathf.Max(0, (int)Math.Round(v));
+                        ApplyAutoRebootConfig();
+                        MarkConfigDirty();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：填充模式目标 = {_cfgRebootFillsTarget.Value}");
+                    }
+                    break;
+
+                case "setPredictAuto":
+                    {
+                        bool v;
+                        // 契约：接受 1 / true / on 与 0 / false / off（TryGetBool 只认前两种写法，这里补 on/off）。
+                        string raw = (cmd.Value ?? "").Trim().ToLowerInvariant();
+                        if (raw == "on") v = true;
+                        else if (raw == "off") v = false;
+                        else if (!cmd.TryGetBool(out v)) { cmd.Error = "setPredictAuto 缺少数值字段 value（1/true/on 或 0/false/off）"; break; }
+                        _cfgPredictEnabled.Value = v;
+                        ApplyAutoPredictConfig();
+                        MarkConfigDirty();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：自动现实引擎 = {(v ? "开" : "关")}");
+                    }
+                    break;
+
                 case "setDarwinFloor":
                     {
                         double v;
@@ -693,6 +851,8 @@ namespace CtsAgent
                         if (!cmd.TryGetBool(out v)) { cmd.Error = "setAutoGarden 缺少布尔字段 value"; break; }
                         _cfgBuyGarden.Value = v;
                         ApplyAutoBuyConfig();
+                        // 开启时立刻比对一次研究树，新条目不必再等前端「应用配置」。
+                        if (v) QueueGardenSync();
                         _statusDirty = true;
                         Log.LogInfo($"[CTS Agent] 桌面程序：自动购买生命/文明 = {v}");
                     }
@@ -762,6 +922,18 @@ namespace CtsAgent
                     }
                     break;
 
+                case "setGardenPush":
+                    {
+                        bool on;
+                        if (!cmd.TryGetBool(out on)) { cmd.Error = "setGardenPush 缺少布尔字段 value（true / false）"; break; }
+                        _cfgGardenPush.Value = on;
+                        ApplyAutoBuyConfig();
+                        MarkConfigDirty();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：推图模式 = {(on ? "开" : "关")}");
+                    }
+                    break;
+
                 case "setGardenConfig":
                     {
                         if (cmd.Value == null) { cmd.Error = "setGardenConfig 缺少字段 value"; break; }
@@ -769,6 +941,42 @@ namespace CtsAgent
                         ApplyAutoBuyConfig();
                         _statusDirty = true;
                         Log.LogInfo($"[CTS Agent] 桌面程序：生命/文明逐项配置已更新（{_autoBuy.GardenConfig.Count} 项）");
+                    }
+                    break;
+
+                case "setGardenSyncAuto":
+                    {
+                        // 接受 true / on / 1 与 false / off / 0（契约原文，TryGetBool 只认 true/false/1/0）
+                        bool on;
+                        string raw = cmd.Value == null ? "" : cmd.Value.Trim();
+                        if (string.Equals(raw, "on", StringComparison.OrdinalIgnoreCase)) cmd.Value = "true";
+                        else if (string.Equals(raw, "off", StringComparison.OrdinalIgnoreCase)) cmd.Value = "false";
+                        if (!cmd.TryGetBool(out on))
+                        {
+                            cmd.Error = "setGardenSyncAuto 的取值非法：" + (raw.Length == 0 ? "（空）" : raw) +
+                                        "（可用 true/on/1 或 false/off/0）";
+                            break;
+                        }
+                        if (_cfgGardenSyncAuto != null) _cfgGardenSyncAuto.Value = on;
+                        ApplyAutoBuyConfig();
+                        // 刚打开时立刻同步一次，前端下一次 status 轮询就能看到结果。
+                        if (on) QueueGardenSync();
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：逐项配置自动同步 = {(on ? "开" : "关")}");
+                    }
+                    break;
+
+                case "syncGardenList":
+                    {
+                        // 契约：只排队，实际执行在 Update 主线程；结果由下一次 status 轮询读取。
+                        if (_autoBuy == null)
+                        {
+                            cmd.Error = "自动购买模块尚未就绪，无法同步逐项配置";
+                            break;
+                        }
+                        QueueGardenSync();
+                        cmd.Data = "已排队";
+                        _statusDirty = true;
                     }
                     break;
 
@@ -786,11 +994,47 @@ namespace CtsAgent
                         catch (Exception e) { cmd.Error = "导出失败: " + e.Message; }
                     }
                     break;
+                case "debugPush":
+                    {
+                        // 【测试专用】说明推图模式此刻为什么买 / 不买。
+                        Log.LogInfo("[CTS Agent] " + _autoBuy.DiagnosePush());
+                    }
+                    break;
+                case "debugLogits":
+                    {
+                        // 【测试专用】读写「罗吉特 / Logits」（游戏把它存在 stat_doober.owned 上），改完立即存档。
+                        // 用法：value 空 = 查询；"set 719" = 设为 719；"add 500" / "+500" = 加 500。
+                        try { Log.LogInfo("[CTS Agent] " + AdjustLogits(cmd.Value)); }
+                        catch (Exception e) { cmd.Error = "罗吉特读写失败: " + e.Message; }
+                    }
+                    break;
                 case "debugItem":
                     {
                         // 【测试专用】逐条说明某个条目为什么买 / 不买。
                         if (cmd.Value == null) { cmd.Error = "debugItem 缺少字段 value（逗号分隔的 type）"; break; }
                         Log.LogInfo("[CTS Agent] 条目诊断：\n" + AutoBuy.Diagnose(cmd.Value));
+                    }
+                    break;
+                case "debugFields":
+                    {
+                        // 【测试专用】反射导出 ItemInfo 的字段 / 属性，用于确认数据驱动的过滤口径。
+                        string v = (cmd.Value ?? "").Trim();
+                        if (v.StartsWith("@types:", StringComparison.Ordinal))
+                        {
+                            Log.LogInfo("[CTS Agent] 类型清单：" + Probe.Types(v.Substring(7)));
+                        }
+                        else if (v == "@uieval")
+                        {
+                            Log.LogInfo("[CTS Agent] 进化列表：" + Probe.EvolutionItems());
+                        }
+                        else if (v.StartsWith("@objs:", StringComparison.Ordinal))
+                        {
+                            Log.LogInfo("[CTS Agent] 场景对象：" + Probe.Objects(v.Substring(6)));
+                        }
+                        else
+                        {
+                            Log.LogInfo("[CTS Agent] 字段诊断：\n" + Probe.Fields(v));
+                        }
                     }
                     break;
                 case "debugClearBoost":
@@ -914,6 +1158,36 @@ namespace CtsAgent
                     }
                     break;
 
+                case "debugReboot":
+                    {
+                        // 只读诊断：打印就绪判定各分项、当前现实币、优先表前 8 项、可负担条目数、来源。
+                        // 不触发重启、不花钱、不改任何游戏状态。
+                        if (_autoReboot == null) { cmd.Error = "自动重启未初始化"; break; }
+                        string dump = _autoReboot.Diagnose();
+                        foreach (string line in (dump ?? "").Split(new char[] { (char)10 }))
+                        {
+                            Log.LogInfo("[CTS Agent] " + line);
+                        }
+                        _statusDirty = true;
+                    }
+                    break;
+
+                case "debugBuyReality":
+                    // 手动买一轮现实升级（验证用，不触发重启）。
+                    Log.LogInfo("[CTS Agent] 自动重启 → " + _autoReboot.BuyRealityNow());
+                    _statusDirty = true;
+                    break;
+
+                case "debugPredict":
+                    {
+                        // 只读诊断：宿主是否就位、组件类型是否找到、目标 / 等级 / 可升级 / 升级数、游戏静态开关态。
+                        // 不触发研究、不升级、不改任何游戏状态。
+                        if (_autoPredict == null) { cmd.Error = "自动现实引擎未初始化"; break; }
+                        Log.LogInfo("[CTS Agent] " + _autoPredict.Diagnose());
+                        _statusDirty = true;
+                    }
+                    break;
+
                 case "debugSetPass":
                     {
                         // ⚠ 仅用于自动化测试：临时给/去掉通行证时长，验证四种模式的组合行为。
@@ -1019,6 +1293,8 @@ namespace CtsAgent
             _autoReward.BoostFillUp = _cfgBoostFillUp != null && _cfgBoostFillUp.Value;
             _autoReward.NanobotEnabled = _cfgNanobotEnabled != null && _cfgNanobotEnabled.Value;
             _autoReward.NanobotRecharge = ParseNanobotRecharge(_cfgNanobotRecharge?.Value);
+            // 干跑是全局语义（AutoReward/DryRun 是唯一真源），自动重启必须跟着一起变。
+            ApplyAutoRebootConfig();
         }
 
         private static string ModeToText(AutoMode m)
@@ -1060,6 +1336,27 @@ namespace CtsAgent
             }
         }
 
+        /// <summary>把自动重启配置同步到 AutoReboot 运行时对象。</summary>
+        private void ApplyAutoRebootConfig()
+        {
+            if (_autoReboot == null) return;
+            _autoReboot.Enabled = _cfgRebootEnabled != null && _cfgRebootEnabled.Value;
+            _autoReboot.AutoBuyReality = _cfgRebootAutoBuy == null || _cfgRebootAutoBuy.Value;
+            // 触发模式：Mode 在 AutoReboot 侧自带规范化，非法值回落 auto。
+            _autoReboot.Mode = _cfgRebootMode == null ? "auto" : _cfgRebootMode.Value;
+            _autoReboot.TimeMinutes = _cfgRebootTimeMinutes == null ? 60 : Mathf.Max(0, _cfgRebootTimeMinutes.Value);
+            _autoReboot.FillsTarget = _cfgRebootFillsTarget == null ? 0 : Mathf.Max(0, _cfgRebootFillsTarget.Value);
+            // 干跑真源唯一：AutoReward.DryRun（Config：AutoReward/DryRun）。
+            _autoReboot.DryRun = _autoReward == null || _autoReward.DryRun;
+        }
+
+        /// <summary>把自动现实引擎配置同步到 AutoPredict 运行时对象。</summary>
+        private void ApplyAutoPredictConfig()
+        {
+            if (_autoPredict == null) return;
+            _autoPredict.Enabled = _cfgPredictEnabled != null && _cfgPredictEnabled.Value;
+        }
+
         /// <summary>把自动购买配置同步到 AutoBuy 运行时对象。</summary>
         private void ApplyAutoBuyConfig()
         {
@@ -1074,6 +1371,8 @@ namespace CtsAgent
             if (orderMode == "manual" && _cfgGardenAutoOrder != null && _cfgGardenAutoOrder.Value) orderMode = "cost";
             _autoBuy.GardenOrderMode = orderMode;
             _autoBuy.GardenAutoOrder = orderMode != "manual";
+            _autoBuy.GardenPush = _cfgGardenPush != null && _cfgGardenPush.Value;
+            _autoBuy.GardenSyncAuto = _cfgGardenSyncAuto == null || _cfgGardenSyncAuto.Value;
             _autoBuy.UpgradeInterval = _cfgUpgradeInterval == null ? 1f : _cfgUpgradeInterval.Value;
 
             _autoBuy.GardenConfig.Clear();
@@ -1088,18 +1387,21 @@ namespace CtsAgent
         }
 
         // ================= 函数注册表（契约 3/4） =================
-        // 5 个函数 id 固定不变，status.functions 也按这个顺序输出。
+        // 7 个函数 id 固定不变，status.functions 也按这个顺序输出。
 
         private const string FunctionAutoTap = "autoTap";
         private const string FunctionAutoReward = "autoReward";
         private const string FunctionAutoNanobot = "autoNanobot";
         private const string FunctionAutoBuyUpgrade = "autoBuyUpgrade";
         private const string FunctionAutoBuyGarden = "autoBuyGarden";
+        private const string FunctionAutoReboot = "autoReboot";
+        private const string FunctionAutoPredict = "autoPredict";
 
         private static bool IsKnownFunction(string id)
         {
             return id == FunctionAutoTap || id == FunctionAutoReward || id == FunctionAutoNanobot ||
-                   id == FunctionAutoBuyUpgrade || id == FunctionAutoBuyGarden;
+                   id == FunctionAutoBuyUpgrade || id == FunctionAutoBuyGarden ||
+                id == FunctionAutoReboot || id == FunctionAutoPredict;
         }
 
         /// <summary>
@@ -1229,11 +1531,23 @@ namespace CtsAgent
                 case FunctionAutoBuyGarden:
                     _cfgBuyGarden.Value = on;
                     ApplyAutoBuyConfig();
+                    // 开启时立刻比对一次研究树，新条目不必再等前端「应用配置」。
+                    if (on) QueueGardenSync();
+                    return null;
+
+                case FunctionAutoReboot:
+                    _cfgRebootEnabled.Value = on;
+                    ApplyAutoRebootConfig();
+                    return null;
+
+                case FunctionAutoPredict:
+                    _cfgPredictEnabled.Value = on;
+                    ApplyAutoPredictConfig();
                     return null;
 
                 default:
                     return "未知函数 id: " + id +
-                           "（可用 autoTap / autoReward / autoNanobot / autoBuyUpgrade / autoBuyGarden）";
+                           "（可用 autoTap / autoReward / autoNanobot / autoBuyUpgrade / autoBuyGarden / autoReboot / autoPredict）";
             }
         }
 
@@ -1247,7 +1561,7 @@ namespace CtsAgent
             if (!IsKnownFunction(id))
             {
                 return "未知函数 id: " + id +
-                       "（可用 autoTap / autoReward / autoNanobot / autoBuyUpgrade / autoBuyGarden）";
+                       "（可用 autoTap / autoReward / autoNanobot / autoBuyUpgrade / autoBuyGarden / autoReboot / autoPredict）";
             }
 
             bool dryRun = _autoReward == null || _autoReward.DryRun;
@@ -1304,6 +1618,25 @@ namespace CtsAgent
                         return null;
                     }
                     Log.LogInfo("[CTS Agent] 立即购买生命/文明：" + _autoBuy.BuyGardenOnce() + " 项");
+                    return null;
+
+                case FunctionAutoReboot:
+                    if (_autoReboot == null)
+                    {
+                        return "自动重启未初始化";
+                    }
+                    // 干跑由 AutoReboot 自己判定（与 _autoReward.DryRun 同源），这里只负责把结果写进日志。
+                    Log.LogInfo("[CTS Agent] 立即自动重启：" + _autoReboot.RunOnce());
+                    return null;
+
+                case FunctionAutoPredict:
+                    if (_autoPredict == null)
+                    {
+                        return "自动现实引擎未初始化";
+                    }
+                    // 干跑与开关无关：这一步只是问游戏自己的推荐算法「现在该做什么」并执行一次，
+                    // 不花钱、不升级（升级只在游戏判定 Refine 时发生），所以不需要额外的干跑门。
+                    Log.LogInfo("[CTS Agent] 立即自动现实引擎：" + _autoPredict.RunOnce());
                     return null;
             }
             return null;
@@ -1403,6 +1736,81 @@ namespace CtsAgent
             _configTimer = 0f;
         }
 
+        // ================= 生命/文明逐项配置同步（主线程） =================
+
+        /// <summary>请求一次逐项配置同步；只置位，实际执行在 Update 的主线程。</summary>
+        private void QueueGardenSync()
+        {
+            _gardenSyncPending = true;
+        }
+
+        /// <summary>
+        /// 在主线程执行一次「记录的 vs 研究树探测到的」比对同步。
+        /// 同步本身不落盘，有真实变更时 AutoBuy 会回调 <see cref="PersistGardenConfig"/>。
+        /// </summary>
+        private void RunGardenSyncNow()
+        {
+            if (_autoBuy == null)
+            {
+                return;
+            }
+            try
+            {
+                _autoBuy.SyncGardenConfig();
+            }
+            catch (Exception e)
+            {
+                Log.LogWarning($"[CTS Agent] 逐项配置同步失败（忽略）: {e}");
+            }
+            _statusDirty = true;
+        }
+
+        /// <summary>
+        /// 把 AutoBuy.GardenConfig 序列化回 AutoBuy/GardenConfigJson 并立刻落盘。
+        /// JSON 形状必须与 <see cref="ParseGardenConfig"/> 的解析口径一致：
+        /// {"type":{"a":数量,"c":上限,"s":是否选中,"o":次序}}，条目体内不允许出现嵌套花括号
+        /// （解析器用 IndexOf('}') 截取条目体）。
+        /// </summary>
+        private void PersistGardenConfig()
+        {
+            if (_autoBuy == null || _cfgGardenJson == null)
+            {
+                return;
+            }
+            try
+            {
+                var sb = new System.Text.StringBuilder();
+                sb.Append('{');
+                bool first = true;
+                foreach (var kv in _autoBuy.GardenConfig)
+                {
+                    if (kv.Key == null || kv.Value == null) continue;
+                    if (!first) sb.Append(',');
+                    first = false;
+                    var cfg = kv.Value;
+                    sb.Append(MiniJson.Quote(kv.Key)).Append(':').Append('{')
+                      .Append("\"a\":").Append(cfg.Amount.ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append("\"c\":").Append(cfg.Cap.ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append("\"s\":").Append(cfg.Selected ? "true" : "false").Append(',')
+                      .Append("\"o\":").Append(cfg.Order.ToString(CultureInfo.InvariantCulture))
+                      .Append('}');
+                }
+                sb.Append('}');
+
+                string json = sb.ToString();
+                if (!string.Equals(_cfgGardenJson.Value, json, StringComparison.Ordinal))
+                {
+                    _cfgGardenJson.Value = json;
+                    Config.Save();
+                }
+                _statusDirty = true;
+            }
+            catch (Exception e)
+            {
+                Log.LogWarning($"[CTS Agent] 写入逐项配置失败（忽略）: {e.Message}");
+            }
+        }
+
         /// <summary>把运行时真值写回 BepInEx 配置（仅在值发生变化时写，避免无谓磁盘 I/O）。</summary>
         private void FlushConfig()
         {
@@ -1496,18 +1904,58 @@ namespace CtsAgent
                 status.UpgradeBought = _autoBuy.UpgradeBought;
                 status.GardenBought = _autoBuy.GardenBought;
                 status.GardenAutoOrder = _autoBuy.GardenAutoOrder;
+                status.GardenPush = _autoBuy.GardenPush;
                 status.GardenOrderMode = _autoBuy.OrderMode;
                 status.LastBuyAction = _autoBuy.LastBuyAction ?? "";
+                status.GardenSyncAuto = _autoBuy.GardenSyncAuto;
+                status.GardenSyncLast = _autoBuy.GardenSyncLast ?? "";
+                status.GardenSyncAdded = _autoBuy.GardenSyncAdded;
+                status.GardenSyncRemoved = _autoBuy.GardenSyncRemoved;
+                status.GardenSyncTotal = _autoBuy.GardenSyncTotal;
+                status.GardenSyncReason = _autoBuy.GardenSyncReason ?? "";
             }
 
             status.NanobotRecharge = _autoReward == null ? "auto" : RechargeModeToText(_autoReward.NanobotRecharge);
             status.UpgradeInterval = _autoBuy == null ? 1.0 : _autoBuy.UpgradeInterval;
+
+            if (_autoReboot != null)
+            {
+                status.RebootReady = _autoReboot.Ready;
+                status.RebootFills = _autoReboot.Fills;
+                status.RebootFillsNeeded = _autoReboot.FillsNeeded;
+                status.RebootEntrobits = _autoReboot.Entrobits;
+                status.RebootIdeabits = _autoReboot.Ideabits;
+                status.RebootCount = _autoReboot.RebootCount;
+                status.RealityBought = _autoReboot.RealityBought;
+                status.RebootOrderSource = _autoReboot.OrderSource ?? "none";
+                status.AutoReboot = _autoReboot.Enabled;
+                status.RebootAutoBuy = _autoReboot.AutoBuyReality;
+                status.RebootMode = _autoReboot.Mode;
+                status.RebootTimeMinutes = _autoReboot.TimeMinutes;
+                status.RebootTimeLeftSeconds = _autoReboot.TimeLeftSeconds;
+                status.RebootFillsTarget = _autoReboot.FillsTarget;
+            }
+
+            if (_autoPredict != null)
+            {
+                status.PredictAuto = _autoPredict.Enabled;
+                status.PredictLinked = _autoPredict.Linked;
+                status.PredictUnit = _autoPredict.Unit ?? "";
+                status.PredictLevel = _autoPredict.Level;
+                status.PredictMax = _autoPredict.MaxLevel;
+                status.PredictPromoteReady = _autoPredict.PromoteReady;
+                status.PredictProgress = _autoPredict.Progress;
+                status.PredictUpgrades = _autoPredict.Upgrades;
+                status.PredictHolders = _autoPredict.Holders;
+                status.PredictSpeed = _autoPredict.Speed;
+            }
+
             FillFunctions(status);
 
             server.Publish(status);
         }
 
-        // ================= status.functions（顺序固定 5 项） =================
+        // ================= status.functions（顺序固定 7 项） =================
 
         private static AgentStatus.AgentFunction Function(string id, string name, bool on, string state, string detail)
         {
@@ -1523,7 +1971,7 @@ namespace CtsAgent
 
         /// <summary>
         /// 组装 status.functions：顺序固定 autoTap / autoReward / autoNanobot /
-        /// autoBuyUpgrade / autoBuyGarden，State / Detail 一律是给人读的中文短句。
+        /// autoBuyUpgrade / autoBuyGarden / autoReboot / autoPredict，State / Detail 一律是给人读的中文短句。
         /// 只读运行时字段，不触发任何游戏调用。
         /// </summary>
         private void FillFunctions(AgentStatus status)
@@ -1556,9 +2004,106 @@ namespace CtsAgent
             double gardenInterval = _autoBuy == null ? 1.0 : _autoBuy.GardenInterval;
             int gardenAmount = _autoBuy == null ? 0 : _autoBuy.GardenDefaultAmount;
             string amountText = gardenAmount > 0 ? gardenAmount.ToString() : "最大";
+            bool gardenPush = gardenOn && _autoBuy != null && _autoBuy.GardenPush;
             list.Add(Function(FunctionAutoBuyGarden, "自动生命/文明", gardenOn,
-                gardenOn ? string.Format("每 {0:0.0} 秒 · 数量 {1}", gardenInterval, amountText) : "已关闭",
-                "已买 " + (_autoBuy == null ? "0" : _autoBuy.GardenBought.ToString()) + " 项（生命 / 文明）"));
+                gardenOn
+                    ? string.Format("每 {0:0.0} 秒 · 数量 {1}{2}", gardenInterval, amountText, gardenPush ? " · 推图" : "")
+                    : "已关闭",
+                (gardenPush ? "推图 · " : "")
+                    + "已买 " + (_autoBuy == null ? "0" : _autoBuy.GardenBought.ToString()) + " 项（生命 / 文明）"));
+
+            bool rebootOn = _autoReboot != null && _autoReboot.Enabled;
+            list.Add(Function(FunctionAutoReboot, "自动重启", rebootOn,
+                DescribeRebootState(rebootOn),
+                DescribeRebootDetail(rebootOn)));
+
+            bool predictOn = _autoPredict != null && _autoPredict.Enabled;
+            list.Add(Function(FunctionAutoPredict, "自动现实引擎", predictOn,
+                DescribePredictState(predictOn),
+                DescribePredictDetail()));
+        }
+
+        /// <summary>自动现实引擎的 State：开时追加「· 已接管」。契约只给它 开 / 关 两种主态。</summary>
+        private string DescribePredictState(bool on)
+        {
+            if (!on) return "已关闭";
+            bool linked = _autoPredict != null && _autoPredict.Linked;
+            return linked ? "运行中 · 已接管" : "运行中 · 等待接管";
+        }
+
+        /// <summary>自动现实引擎的 Detail：目标 / 等级；没有目标时说清在等什么。</summary>
+        private string DescribePredictDetail()
+        {
+            if (_autoPredict == null) return "等待游戏解锁";
+            string extra = " · 直接升级 " + _autoPredict.Promotions.ToString(CultureInfo.InvariantCulture) + " 次";
+            string unit = _autoPredict.Unit;
+            if (string.IsNullOrEmpty(unit)) return "等待游戏解锁" + extra;
+            return string.Format("目标 {0} · Lv{1}/{2}", unit,
+                _autoPredict.Level.ToString(CultureInfo.InvariantCulture),
+                _autoPredict.MaxLevel.ToString(CultureInfo.InvariantCulture)) + extra;
+        }
+
+        /// <summary>
+        /// 自动重启的 State：契约只定义「已关闭」/「运行中」/「等待就绪」三种，
+        /// 「重启收尾中」这种中间态放进 Detail，避免前端按两种 state 分支时对不上。
+        /// </summary>
+        private string DescribeRebootState(bool on)
+        {
+            if (!on) return "已关闭";
+            return _autoReboot.Ready ? "运行中" : "等待就绪";
+        }
+
+        /// <summary>自动重启的 Detail：就绪进度（飞升罐 3 / 2 · 熵比特 41），必要时追加已买项数。</summary>
+        private string DescribeRebootDetail(bool on)
+        {
+            if (_autoReboot == null) return "飞升罐 0 / 0";
+            string text = RebootModePrefix() + string.Format("飞升罐 {0} / {1} · 熵比特 {2}",
+                NumText(_autoReboot.Fills), NumText(_autoReboot.FillsNeeded), NumText(_autoReboot.Entrobits));
+            long bought = _autoReboot.RealityBought;
+            if (bought > 0)
+            {
+                text += " · 已买 " + bought.ToString() + " 项现实升级";
+            }
+            if (_autoReboot.PendingBuy)
+            {
+                text += " · 重启收尾中";
+            }
+            return text;
+        }
+
+        /// <summary>
+        /// 自动重启详情行的模式前缀：auto 返回空串（旧文案一字不改），
+        /// time 形如「按时间 · 还需 12 分 · 」，fills 形如「按填充 · 目标 40 · 」。
+        /// </summary>
+        private string RebootModePrefix()
+        {
+            if (_autoReboot == null) return "";
+            string mode = _autoReboot.Mode;
+            if (mode == "time")
+            {
+                int left = _autoReboot.TimeLeftSeconds;
+                if (left < 0)
+                {
+                    return "按时间 · 时间已到 · ";
+                }
+                string leftText = left >= 60 ? ((left + 59) / 60) + " 分" : left + " 秒";
+                return "按时间 · 还需 " + leftText + " · ";
+            }
+            if (mode == "fills")
+            {
+                return _autoReboot.FillsTarget > 0
+                    ? "按填充 · 目标 " + _autoReboot.FillsTarget.ToString(CultureInfo.InvariantCulture) + " · "
+                    : "按填充 · 跟随游戏 · ";
+            }
+            return _autoReboot.SuggestReady ? "按系统建议 · 已建议 · " : "按系统建议 · 等系统建议 · ";
+        }
+
+        /// <summary>读数格式化：整数不显示小数，大数用三位有效数字，避免详情行过长。</summary>
+        private static string NumText(double v)
+        {
+            if (double.IsNaN(v) || double.IsInfinity(v)) return "0";
+            if (v >= 1e6) return v.ToString("0.00e+0", CultureInfo.InvariantCulture);
+            return v.ToString("0.###", CultureInfo.InvariantCulture);
         }
 
         private string DescribeRewardState(bool fillUp, bool offlineOn)
@@ -2420,6 +2965,68 @@ namespace CtsAgent
             double mant = Math.Pow(10, log10v - exp);
             return mant.ToString("F2", CultureInfo.InvariantCulture) + "e" +
                    exp.ToString("F0", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>
+        /// 读写「罗吉特 / Logits」：游戏把它存在 stat_doober 的 owned 上，
+        /// 官方调试菜单 DooberAndLogitsDebugMenuController 提供 Get/SetLogitsCount，
+        /// 改完必须 SaveSystem.SaveGame()，否则退出前会被旧存档覆盖。
+        /// </summary>
+        private static string AdjustLogits(string value)
+        {
+            Type menuT = FindType("DooberAndLogitsDebugMenuController");
+            if (menuT == null) return "罗吉特：未找到 DooberAndLogitsDebugMenuController（游戏版本可能已改）";
+            MethodInfo getM = menuT.GetMethod("GetLogitsCount", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo setM = menuT.GetMethod("SetLogitsCount", BindingFlags.Public | BindingFlags.Static);
+            if (getM == null || setM == null) return "罗吉特：游戏缺少 GetLogitsCount / SetLogitsCount";
+
+            double cur;
+            try { cur = Convert.ToDouble(getM.Invoke(null, null), CultureInfo.InvariantCulture); }
+            catch (Exception e) { return "罗吉特：读取失败（" + e.Message + "）"; }
+
+            string raw = (value ?? "").Trim();
+            if (raw.Length == 0) return "罗吉特：当前 " + cur.ToString("0.###", CultureInfo.InvariantCulture);
+
+            // 支持 "set 719" / "set:719" / "add 500" / "add:500" / "+500" / "-500" 与裸数字
+            bool add = raw.StartsWith("+", StringComparison.Ordinal);
+            string lower = raw.ToLowerInvariant();
+            if (lower.StartsWith("add") && raw.Length > 3 && (raw[3] == ' ' || raw[3] == ':'))
+            {
+                add = true;
+                raw = raw.Substring(4).Trim();
+            }
+            else if (lower.StartsWith("set") && raw.Length > 3 && (raw[3] == ' ' || raw[3] == ':'))
+            {
+                add = false;
+                raw = raw.Substring(4).Trim();
+            }
+            else if (raw.StartsWith("-", StringComparison.Ordinal) && raw.Length > 1 && raw[1] != '-')
+            {
+                // 单独的 "-500" 视为扣减
+                add = true;
+            }
+
+            double n;
+            if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out n))
+                return "罗吉特：数值无法解析 '" + value + "'（用法：留空查询 / set 719 / add 500 / +500）";
+
+            double target = add ? cur + n : n;
+            if (target < 0) target = 0;
+            try { setM.Invoke(null, new object[] { target }); }
+            catch (Exception e) { return "罗吉特：写入失败（" + e.Message + "）"; }
+
+            string saved;
+            try
+            {
+                Type saveT = FindType("SaveSystem");
+                MethodInfo saveM = saveT == null ? null : saveT.GetMethod("SaveGame", BindingFlags.Public | BindingFlags.Static);
+                if (saveM != null) { saveM.Invoke(null, null); saved = "已存档"; }
+                else saved = "未找到 SaveSystem.SaveGame，尚未存档";
+            }
+            catch (Exception e) { saved = "存档异常（" + e.Message + "）"; }
+
+            return "罗吉特：" + cur.ToString("0.###", CultureInfo.InvariantCulture) + " → " +
+                   target.ToString("0.###", CultureInfo.InvariantCulture) + "（" + saved + "）";
         }
 
         // ================= 反射工具（移植自原 Plugin.cs:1020-1085） =================

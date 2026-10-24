@@ -51,7 +51,9 @@ namespace CtsAgent
         /// <summary>生命 / 文明 的 MetaTag 白名单。</summary>
         private static readonly HashSet<string> LifeTags = new HashSet<string>(StringComparer.Ordinal)
         {
-            "OCEAN_GARDEN", "LAND_GARDEN",
+            // PRIMORDIAL_SOUP = 主模拟最早那段（氨基酸 / DNA / 原核细胞 / 真核细胞），
+            // 之前漏掉了它，用户看到「自动购买里没有这四个生命」正是这个原因。
+            "PRIMORDIAL_SOUP", "OCEAN_GARDEN", "LAND_GARDEN",
         };
         private static readonly HashSet<string> CivTags = new HashSet<string>(StringComparer.Ordinal)
         {
@@ -80,6 +82,14 @@ namespace CtsAgent
         public string GardenOrderMode = "manual";
         /// <summary>旧开关：true 等价于 GardenOrderMode == "cost"，保留以兼容老配置与老前端。</summary>
         public bool GardenAutoOrder;
+        /// <summary>
+        /// 推图模式：地图上「一件都没有」的生命 / 文明条目无视购买间隔、也无视逐项「数量 / 上限 / 已选」，
+        /// 直接买到最大，用来让新冒出来的节点立刻落地、把研究树往前推。
+        /// 仍然只买「已解锁且买得起」的条目 —— 解锁门是游戏自己的规则，不能放宽（放宽会买到没连线的前置缺失条目）。
+        /// </summary>
+        public bool GardenPush;
+        /// <summary>推图模式的扫描间隔（秒）：远短于用户配置的间隔，但仍限频，避免每帧遍历 3000 条全表。</summary>
+        public float GardenPushInterval = 0.25f;
         /// <summary>逐项配置：type -> 配置。</summary>
         public readonly Dictionary<string, GardenItemCfg> GardenConfig =
             new Dictionary<string, GardenItemCfg>(StringComparer.Ordinal);
@@ -87,13 +97,49 @@ namespace CtsAgent
         private static readonly GardenItemCfg DefaultGardenCfg =
             new GardenItemCfg { Selected = true, Amount = 0, Cap = 0, Order = 0 };
 
+        // ---- 逐项配置的自动同步（研究树探测推导 + 记录比对）----
+        /// <summary>
+        /// 自动同步开关：开启后，GardenConfig 的条目集合由游戏研究树上真实存在的生命 / 文明条目推导，
+        /// 用户只需维护「数量 / 上限 / 次序 / 已选」，新条目自动补默认值、消失的条目自动移除。
+        /// </summary>
+        public bool GardenSyncAuto = true;
+        /// <summary>巡检间隔（秒）：默认 10 分钟。只在 GardenEnabled 且 GardenSyncAuto 时生效。</summary>
+        public float GardenSyncInterval = 600f;
+        /// <summary>同步产生了真实变更时触发，由 Plugin 接线做序列化 + Config.Save()。</summary>
+        public Action OnGardenConfigChanged;
+        /// <summary>上次同步的本地时间（yyyy-MM-dd HH:mm）；从未同步为空串。</summary>
+        public string GardenSyncLast = "";
+        public int GardenSyncAdded;
+        public int GardenSyncRemoved;
+        /// <summary>同步后 GardenConfig 的条目数。</summary>
+        public int GardenSyncTotal;
+        /// <summary>上次同步的人话结论：已同步 / 无变化 / 探测不足 N 项，本次跳过 / 尚未同步。</summary>
+        public string GardenSyncReason = "尚未同步";
+        /// <summary>
+        /// 安全阀：探测结果少于这个数目就视为探测失败（面板还没摆出来 / 场景未就绪），
+        /// 此时绝不删任何条目，否则一次场景未就绪就会把用户的逐项配置清空。
+        /// </summary>
+        private const int GardenSyncMinProbe = 20;
+        private float _gardenSyncTimer;
+        /// <summary>本次运行是否已经跑过一次同步（开启功能的第一个 tick 立刻比对一次）。</summary>
+        private bool _gardenSyncedThisRun;
+        /// <summary>上次同步是否因为「探测不足」被跳过：是的话下一次巡检提前重试，避免等满 10 分钟。</summary>
+        public bool GardenSyncSkipped;
+
         // ---- 运行时统计 ----
         public long UpgradeBought;
         public long GardenBought;
+        /// <summary>推图模式累计「由 0 买到最大」的条目数（只统计推图触发的那部分）。</summary>
+        public long GardenPushed;
         public string LastBuyAction = "";
 
         private float _upgradeTimer;
         private float _gardenTimer;
+        private float _pushTimer;
+        /// <summary>推图日志节流（按真实时间每 3 秒最多一条）。</summary>
+        private float _pushLogAt;
+        /// <summary>上一轮推图买到的条目摘要，同内容不重复写日志。</summary>
+        private string _pushSample = "";
         /// <summary>上一轮升级扫描的诊断摘要，同内容不重复写日志。</summary>
         private string _upgradeDiag = "";
         /// <summary>最近一轮买到的条目 type 摘要，用来在日志里证明买的是哪一类东西。</summary>
@@ -106,6 +152,8 @@ namespace CtsAgent
 
         /// <summary>单 tick 最多购买次数，避免主线程长时间卡住。</summary>
         private const int MaxBuysPerTick = 50;
+        /// <summary>推图单轮最多买多少条（每条约等于一次 MaxPlayerCanBuy，仍受此上限保护）。</summary>
+        private const int MaxPushBuysPerTick = 120;
 
         public AutoBuy(ManualLogSource log)
         {
@@ -142,6 +190,12 @@ namespace CtsAgent
 
         public void Tick(float dt)
         {
+            // 生命/文明功能关着的时候不巡检；重新开启后第一个 tick 立刻比对一次。
+            if (!GardenEnabled)
+            {
+                _gardenSyncedThisRun = false;
+                _gardenSyncTimer = 0f;
+            }
             if (UpgradeEnabled)
             {
                 _upgradeTimer += dt;
@@ -161,6 +215,42 @@ namespace CtsAgent
                 {
                     _gardenTimer = 0f;
                     BuyGardenOnce();
+                }
+
+                // 推图模式与常规购买并行：常规循环按用户配的间隔（最长 60 秒、每次受数量/上限/已选约束），
+                // 推图循环按自己的短间隔扫「一件都没有」的条目，直接买到最大。
+                if (GardenPush)
+                {
+                    _pushTimer += dt;
+                    if (_pushTimer >= Mathf.Max(0.1f, GardenPushInterval))
+                    {
+                        _pushTimer = 0f;
+                        PushGardenOnce();
+                    }
+                }
+
+                // 逐项配置巡检：每 GardenSyncInterval 秒比对一次「记录的 vs 研究树探测到的」。
+                // 同步只在主线程做（探测走 Resources.FindObjectsOfTypeAll），Tick 本身就在主线程。
+                if (GardenSyncAuto)
+                {
+                    // 开启功能的第一个 tick 先比对一次（插件加载时功能就已开启的情况也覆盖到）。
+                    if (!_gardenSyncedThisRun)
+                    {
+                        _gardenSyncTimer = 0f;
+                        SyncGardenConfig();
+                    }
+                    else
+                    {
+                        _gardenSyncTimer += dt;
+                        // 探测不足（面板还没摆出来）时提前重试，其余情况按 GardenSyncInterval 巡检。
+                        float wait = GardenSyncSkipped ? Mathf.Min(30f, Mathf.Max(1f, GardenSyncInterval))
+                                                       : Mathf.Max(1f, GardenSyncInterval);
+                        if (_gardenSyncTimer >= wait)
+                        {
+                            _gardenSyncTimer = 0f;
+                            SyncGardenConfig();
+                        }
+                    }
                 }
             }
         }
@@ -183,10 +273,9 @@ namespace CtsAgent
                 var affordM = calcType.GetMethod("CanPlayerAffordItem", All);
                 if (buyM == null || affordM == null) { Warn("Calculator.BuyItem / CanPlayerAffordItem 未找到"); return 0; }
 
-                int seen = 0, whitelisted = 0, inPanel = 0, ownedSkipped = 0, unlockedCnt = 0, affordable = 0;
+                int seen = 0, whitelisted = 0, inPanel = 0, ownedSkipped = 0, unlockedCnt = 0, affordable = 0, lockedSkipped = 0, scoreSkipped = 0;
                 var panelSample = new StringBuilder();
                 var readyList = new List<object>();
-                var lockedList = new List<object>();
 
                 foreach (var item in EnumerateItems())
                 {
@@ -219,26 +308,27 @@ namespace CtsAgent
                     if (!Afford(affordM, calc, item, 1)) continue;
                     affordable++;
 
-                    // 未解锁的也要收进候选：面板里那个「未解锁」按钮点下去就是购买本身
-                    // （Calculator.BuyItem 只看买不买得起，不看 locked），
-                    // 跳过它们等于面板上一堆条目永远不动。
-                    if (IsUnlocked(item)) { unlockedCnt++; readyList.Add(item); }
-                    else lockedList.Add(item);
+                    // 只买「已解锁」的条目。
+                    //
+                    // ⚠ 走过的弯路（现象：地图上凭空多出一堆没有连线的孤立节点，
+                    //   价格写「未解锁 / 需要研究等级 N」的条目照样被买掉）：
+                    //   这里曾经分两趟买 —— 先买已解锁的，再买未解锁的，理由是
+                    //   「Calculator.BuyItem 不看 locked，面板上点未解锁按钮就是购买本身」。
+                    //   实际上面板根本没让人买：UIEvolutionItem 有 isLocked + lockMarker，
+                    //   未解锁时 btnBuy 不可点（游戏自己的批量购买 AutomationManager
+                    //   也先过 !itemInfo.locked 再买）。绕过这一层买到的条目，前置节点没买，
+                    //   NodeBase.UpdateConnections 里 !AnyReqUnlocked → 连线直接不画，
+                    //   于是就变成地图上的孤立岛。
+                    if (!IsUnlocked(item)) { lockedSkipped++; continue; }
+                    // 分数锁（glitch 类要求模拟分数）同样不碰：游戏的批量购买也跳过它。
+                    if (IsScoreLocked(item)) { scoreSkipped++; continue; }
+                    unlockedCnt++; readyList.Add(item);
                 }
 
-                // 先买已解锁的，再买未解锁的：避免解锁件把本 tick 的名额吃光。
                 foreach (var item in readyList)
                 {
                     if (TryBuyUpgradeOne(item, buyM, calc)) bought++;
                     if (bought >= MaxBuysPerTick) break;
-                }
-                if (bought < MaxBuysPerTick)
-                {
-                    foreach (var item in lockedList)
-                    {
-                        if (TryBuyUpgradeOne(item, buyM, calc)) bought++;
-                        if (bought >= MaxBuysPerTick) break;
-                    }
                 }
 
                 if (bought > 0)
@@ -258,8 +348,8 @@ namespace CtsAgent
                 else
                 {
                     // 一个都没买时把漏斗写一次，便于判断是「分类没命中 / 面板规则没命中 / 已拥有 / 买不起」哪一层卡住。
-                    string diag = string.Format("全表 {0} · 面板分类 {1} · 面板内 {2} · 已拥有 {3} · 买得起 {4}（已解锁 {5} / 未解锁 {6}）· 面板样例 {7}",
-                        seen, whitelisted, inPanel, ownedSkipped, affordable, unlockedCnt, affordable - unlockedCnt, panelSample);
+                    string diag = string.Format("全表 {0} · 面板分类 {1} · 面板内 {2} · 已拥有 {3} · 买得起 {4}（已解锁 {5} / 未解锁跳过 {6} / 分数锁跳过 {7}）· 面板样例 {8}",
+                        seen, whitelisted, inPanel, ownedSkipped, affordable, unlockedCnt, lockedSkipped, scoreSkipped, panelSample);
                     if (diag != _upgradeDiag)
                     {
                         _upgradeDiag = diag;
@@ -290,6 +380,33 @@ namespace CtsAgent
                 string bank = ReadCry(calc, calcType, "bank") + " / " + ReadCry(calc, calcType, "_bank");
                 var itemType = TypeOf("ItemInfo");
                 var findM = itemType?.GetMethod("FindItem", All);
+
+                // 特殊值 "@orphans"：扫出「已买、但前置没买」的孤立节点 —— 也就是绕过 locked
+                // 直接买造成的地图上没有连线的那种条目。用来回看历史买坏的范围。
+                if ((csv ?? "").Trim() == "@orphans")
+                {
+                    int total = 0, orphan = 0;
+                    var sample = new StringBuilder();
+                    foreach (var item in EnumerateItems())
+                    {
+                        if (item == null) continue;
+                        var t = item.GetType();
+                        string cat = ReadEnumName(t, item, "category");
+                        if (cat != "RESEARCH" && cat != "RESEARCH_TECH" && cat != "TROPHY" && cat != "GLITCH") continue;
+                        if (ReadOwned(item) <= 0) continue;
+                        total++;
+                        string miss = MissingReq(item);
+                        if (miss.Length == 0) continue;
+                        orphan++;
+                        if (sample.Length < 900)
+                            sample.Append(ReadEnumName(t, item, "type")).Append("[").Append(miss).Append("] ");
+                    }
+                    sb.Append("孤立节点扫描：已买研究条目 ").Append(total).Append(" 项 · 前置未买 ")
+                      .Append(orphan).Append(" 项").Append("\n")
+                      .Append(sample).Append("\n");
+                    return sb.ToString();
+                }
+
                 foreach (var raw in (csv ?? "").Split(','))
                 {
                     string type = raw.Trim();
@@ -318,6 +435,8 @@ namespace CtsAgent
                       .Append(" | origin ").Append(ReadOrigin(item))
                       .Append(" | owned ").Append(ReadOwned(item).ToString("0.###"))
                       .Append(" | locked ").Append(IsUnlocked(item) ? "no" : "yes")
+                      .Append(" | nodeType ").Append(ReadEnumName(t, item, "nodeType"))
+                      .Append(" | tags ").Append(ReadTags(item))
                       .Append(" | 面板 ").Append(IsInResearchPanel(cat, type, item) ? "是" : "否")
                       .Append(" | FutureIgnore ").Append(FutureIgnore().Contains(type) ? "是" : "否")
                       .Append(" | cap ").Append(cap)
@@ -389,7 +508,7 @@ namespace CtsAgent
                 string tt = ReadStringField(it, item, "title");
                 _upgradeSample += (_upgradeSample.Length > 0 ? "、" : "")
                     + (tn.Length > 0 ? tn : "?")
-                    + (tt.Length > 0 ? "(" + tt + ")" : "") + (IsUnlocked(item) ? "" : "[锁]");
+                    + (tt.Length > 0 ? "(" + tt + ")" : "");
             }
             return true;
         }
@@ -418,21 +537,16 @@ namespace CtsAgent
                     string type = it.GetField("type", All)?.GetValue(item) as string;
                     if (string.IsNullOrEmpty(type)) continue;
 
-                    bool isLife = HasAnyTag(item, LifeTags);
-                    bool isCiv = HasAnyTag(item, CivTags);
-                    if (!isLife && !isCiv) continue;
-
-                    // 判定完全依赖 MetaTag（生命 = OCEAN/LAND，文明 = CIV/MODERN/FUTURE）。
+                    // 口径与「生命 / 文明」列表完全一致：category 分流（生命 = UPGRADE，文明 = UPGRADE_TECH），
+                    // type 必须在游戏自己的「进化 / 技术」名单里（见 Probe.IsGardenEntry）。
+                    // 这样 znew_ 残留、没被游戏摆出来的条目不会被买，游戏更新出新条目也自动跟上。
                     //
                     // 走过的弯路（记录以免重蹈）：
                     //  - 按 ItemInfo.origin 过滤当前模拟 → 文明整类变 0 项（文明条目的 origin 不是 MainSimulation）
                     //  - 按 type 前缀排除 tech_/t_/k_ → 文明整类变 0 项（tech_culture 等**正是**文明 Garden 条目）
-                    // 结论：Garden 分类只能靠 MetaTag 判断，具体买哪些交给用户在设置页勾选。
-
-                    // 分类闸门必须与「生命 / 文明」列表口径一致：生命 = UPGRADE，文明 = UPGRADE_TECH。
-                    // 带同一批 MetaTag 的进化 / 技术树节点（Wings、Mayfly、Pocket Watch）不在这里买。
+                    //  - 写死 MetaTag 白名单 → 漏掉 PRIMORDIAL_SOUP 的四个生命，还收进 znew_ 残留
                     string category = ReadEnumName(it, item, "category");
-                    if (!((isLife && category == "UPGRADE") || (isCiv && category == "UPGRADE_TECH"))) continue;
+                    if (!Probe.IsGardenEntry(item, type, category)) continue;
 
                     GardenItemCfg cfg = ResolveGardenCfg(type);
                     if (cfg == null || !cfg.Selected) continue;
@@ -522,7 +636,262 @@ namespace CtsAgent
             return bought;
         }
 
+        // ================= 推图模式 =================
+
+        /// <summary>
+        /// 推图：把「地图上一件都没有」的生命 / 文明条目直接买到最大。
+        ///
+        /// 与常规 BuyGardenOnce 的三点差别（都是用户明确要的）：
+        ///  1. 不看购买间隔 —— 由 Tick 用 GardenPushInterval（0.25 秒）单独驱动；
+        ///  2. 只看 owned == 0 的条目 —— 已经有一件的交回常规循环按用户的次序/数量/上限去涨；
+        ///  3. 不看逐项「已选 / 数量 / 上限」，一律按游戏自身 MaxPlayerCanBuy 求最大可买数。
+        ///
+        /// 保留的门：IsUnlocked（游戏自己的解锁规则）与买得起 —— 放宽解锁会买到前置未买的条目，
+        /// 那些节点在地图上画不出连线（NodeBase.UpdateConnections 里 !AnyReqUnlocked），是之前的线上事故。
+        /// </summary>
+        public int PushGardenOnce()
+        {
+            int bought = 0;
+            try
+            {
+                var calc = GetSingleton("Calculator");
+                if (calc == null) return 0;
+                var calcType = calc.GetType();
+                var buyM = calcType.GetMethod("BuyItem", All);
+                var affordM = calcType.GetMethod("CanPlayerAffordItem", All);
+                if (buyM == null || affordM == null) return 0;
+
+                var sample = new StringBuilder();
+                foreach (var item in EnumerateItems())
+                {
+                    if (item == null) continue;
+                    var it = item.GetType();
+                    string type = it.GetField("type", All)?.GetValue(item) as string;
+                    if (string.IsNullOrEmpty(type)) continue;
+                    string category = ReadEnumName(it, item, "category");
+                    if (!Probe.IsGardenEntry(item, type, category)) continue;
+                    if (!IsUnlocked(item)) continue;
+
+                    // 已经买过的条目不算推图对象：它们的成长由常规循环按用户配置负责。
+                    if (ReadOwned(item) > 0) continue;
+
+                    int want = MaxBuyAmount(item);
+                    if (want <= 0) continue;
+                    if (!Afford(affordM, calc, item, want))
+                    {
+                        want = 1;
+                        if (!Afford(affordM, calc, item, 1)) continue;
+                    }
+
+                    if (!DoBuy(buyM, calc, item, want)) continue;
+
+                    bought++;
+                    GardenPushed++;
+                    GardenBought++;
+                    LastBuyAction = "推图：新条目 " + type + " 买到 " + want + " 个";
+                    if (sample.Length < 160) sample.Append(type).Append('x').Append(want).Append(' ');
+                    if (bought >= MaxPushBuysPerTick) break;
+                }
+
+                if (bought > 0)
+                {
+                    string line = "推图：本次把 " + bought + " 个新条目买到最大 · " + sample.ToString().TrimEnd();
+                    float now = Time.realtimeSinceStartup;
+                    if (line != _pushSample || now - _pushLogAt >= 3f)
+                    {
+                        _pushSample = line;
+                        _pushLogAt = now;
+                        _log?.LogInfo("[CTS Agent] 自动购买 → " + line);
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Warn("推图异常: " + e.Message);
+            }
+            return bought;
+        }
+
+        /// <summary>推图诊断：说明「现在为什么买 / 不买」，供 debugPush 命令回读。</summary>
+        public string DiagnosePush()
+        {
+            var sb = new StringBuilder();
+            try
+            {
+                var calc = GetSingleton("Calculator");
+                if (calc == null) return "推图诊断：找不到 Calculator。";
+                var calcType = calc.GetType();
+                var affordM = calcType.GetMethod("CanPlayerAffordItem", All);
+                sb.Append("推图诊断：开关 ").Append(GardenPush ? "开" : "关")
+                  .Append(" · 自动生命/文明 ").Append(GardenEnabled ? "开" : "关")
+                  .Append(" · 本轮累计推图 ").Append(GardenPushed).Append(" 项\n");
+
+                int scanned = 0, newOnes = 0, unlocked = 0, affordable = 0;
+                var sample = new StringBuilder();
+                foreach (var item in EnumerateItems())
+                {
+                    if (item == null) continue;
+                    var it = item.GetType();
+                    string type = it.GetField("type", All)?.GetValue(item) as string;
+                    if (string.IsNullOrEmpty(type)) continue;
+                    if (!Probe.IsGardenEntry(item, type, ReadEnumName(it, item, "category"))) continue;
+                    scanned++;
+                    if (ReadOwned(item) > 0) continue;
+                    newOnes++;
+                    bool open = IsUnlocked(item);
+                    bool ok = open && affordM != null && Afford(affordM, calc, item, 1);
+                    if (open) unlocked++;
+                    if (ok) affordable++;
+                    if (sample.Length < 240)
+                    {
+                        sample.Append(type)
+                              .Append(open ? (ok ? "(买得起)" : "(买不起)") : "(未解锁)")
+                              .Append(' ');
+                    }
+                }
+                sb.Append("地图条目 ").Append(scanned)
+                  .Append(" · 数量为 0 的 ").Append(newOnes)
+                  .Append(" · 已解锁 ").Append(unlocked)
+                  .Append(" · 买得起 ").Append(affordable)
+                  .Append('\n').Append("样例：").Append(sample.ToString().TrimEnd());
+            }
+            catch (Exception e) { sb.Append("推图诊断异常: ").Append(e.Message); }
+            return sb.ToString();
+        }
+
         // ---- 自动排序：成本口径 ----
+
+        // ================= 逐项配置自动同步 =================
+
+        /// <summary>
+        /// 执行一次「已记录的 vs 研究树上探测到的」比对同步，返回人话摘要，
+        /// 同时写 GardenSyncLast / Added / Removed / Total / Reason。
+        /// 只做两件事：补上探测到但没记录的条目（默认值）、删掉记录里有但研究树上已经没有的条目；
+        /// **绝不改写已有条目的 数量 / 上限 / 次序 / 已选**。
+        /// 不负责持久化：有变更时触发 OnGardenConfigChanged，由 Plugin 序列化并 Config.Save()。
+        /// **必须在 Unity 主线程调用**（Probe.GardenTypes 内部走 Resources.FindObjectsOfTypeAll）。
+        /// </summary>
+        public string SyncGardenConfig()
+        {
+            // 无论谁触发（Tick 巡检 / Plugin 排队），都算本运行已经比对过一次：
+            // 避免 Plugin 刚同步完 Tick 又跑一次，把「已同步 N 项」的结果覆盖成「无变化」。
+            _gardenSyncedThisRun = true;
+            // 巡检计时从「本次同步」重新起算，队列触发与定时巡检不会互相叠加。
+            _gardenSyncTimer = 0f;
+            var probeSet = new HashSet<string>(StringComparer.Ordinal);
+            var probedOrder = new List<string>();
+            int evoCount;
+            try
+            {
+                CollectProbed(GardenTypesOf(true), probeSet, probedOrder);
+                CollectProbed(GardenTypesOf(false), probeSet, probedOrder);
+                evoCount = Probe.EvolutionTypeCount();
+            }
+            catch (Exception e)
+            {
+                GardenSyncAdded = 0;
+                GardenSyncRemoved = 0;
+                GardenSyncTotal = GardenConfig.Count;
+                GardenSyncReason = "探测异常：" + e.Message;
+                return GardenSyncReason;
+            }
+
+            // 安全阀：面板还没摆出来 / 场景没就绪时探测结果会非常少；游戏自己的研究树名单还没建起来
+            // （EvolutionTypes < 50）时 IsGardenEntry 会回落到 MetaTag 口径，那份名单含没连线的隐藏节点。
+            // 两种情况都不能增删用户的逐项配置 —— 一律跳过、只报告。
+            if (evoCount < 50 || probeSet.Count < GardenSyncMinProbe)
+            {
+                GardenSyncSkipped = true;
+                GardenSyncAdded = 0;
+                GardenSyncRemoved = 0;
+                GardenSyncTotal = GardenConfig.Count;
+                // 契约文案固定是「探测不足 N 项，本次跳过」；游戏自己的研究树名单还没建起来时
+                // （IsGardenEntry 走 MetaTag 回落）在括号里补一句原因，免得前端读起来莫名其妙。
+                GardenSyncReason = evoCount < 50
+                    ? string.Format("探测不足 {0} 项，本次跳过（研究树名单未就绪，当前 {1} 项）", probeSet.Count, evoCount)
+                    : string.Format("探测不足 {0} 项，本次跳过", probeSet.Count);
+                return GardenSyncReason;
+            }
+            GardenSyncSkipped = false;
+
+            int added = 0, removed = 0;
+
+            // 1) 删：记录里有、研究树上已经没有的条目（游戏删条目 / 折叠掉的研究分支）
+            var gone = new List<string>();
+            foreach (var kv in GardenConfig)
+            {
+                if (kv.Key != null && !probeSet.Contains(kv.Key)) gone.Add(kv.Key);
+            }
+            for (int i = 0; i < gone.Count; i++)
+            {
+                if (GardenConfig.Remove(gone[i])) removed++;
+            }
+
+            // 2) 加：探测到、但没有记录的条目。只在末尾追加默认值，不动任何已有条目。
+            int order = NextGardenOrder();
+            for (int i = 0; i < probedOrder.Count; i++)
+            {
+                string type = probedOrder[i];
+                if (string.IsNullOrEmpty(type) || GardenConfig.ContainsKey(type)) continue;
+                GardenConfig[type] = new GardenItemCfg { Selected = true, Amount = 0, Cap = 0, Order = order++ };
+                added++;
+            }
+
+            GardenSyncAdded = added;
+            GardenSyncRemoved = removed;
+            GardenSyncTotal = GardenConfig.Count;
+            // 上一次同步时间：探测成功就算同步过一次（「无变化」也是一次成功的同步）。
+            GardenSyncLast = DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+            if (added == 0 && removed == 0)
+            {
+                GardenSyncReason = "无变化";
+                return GardenSyncReason;
+            }
+
+            GardenSyncReason = "已同步";
+            LogSyncLine(string.Format("生命/文明逐项配置已同步：新增 {0} 项 · 移除 {1} 项 · 现有 {2} 项",
+                added, removed, GardenConfig.Count));
+
+            var cb = OnGardenConfigChanged;
+            if (cb != null)
+            {
+                try { cb(); }
+                catch (Exception e) { LogSyncLine("同步后落盘失败（忽略）：" + e.Message); }
+            }
+            return GardenSyncReason;
+        }
+
+        private static List<string> GardenTypesOf(bool life)
+        {
+            return Probe.GardenTypes(life) ?? new List<string>();
+        }
+
+        private static void CollectProbed(List<string> types, HashSet<string> set, List<string> ordered)
+        {
+            for (int i = 0; i < types.Count; i++)
+            {
+                string t = types[i];
+                if (string.IsNullOrEmpty(t)) continue;
+                if (set.Add(t)) ordered.Add(t);
+            }
+        }
+
+        /// <summary>新条目的次序：排在所有已有条目之后（用户调过的次序原样保留）。</summary>
+        private int NextGardenOrder()
+        {
+            int max = -1;
+            foreach (var kv in GardenConfig)
+            {
+                if (kv.Value != null && kv.Value.Order > max) max = kv.Value.Order;
+            }
+            return max + 1;
+        }
+
+        private void LogSyncLine(string text)
+        {
+            if (_log != null) _log.LogInfo("[CTS Agent] " + text);
+        }
 
         /// <summary>取逐项配置；自动排序模式下没配置过的条目回落到默认（已选、跟随全局数量、无上限）。</summary>
         private GardenItemCfg ResolveGardenCfg(string type)
@@ -869,6 +1238,62 @@ namespace CtsAgent
         }
 
         /// <summary>
+        /// 是否被「模拟分数」锁住（glitch 类要求先攒到某个分数才开放）。
+        /// 游戏自己的批量购买（AutomationManager）遍历时也带 !IsSimScoreLocked() 这一条。
+        /// </summary>
+        private static bool IsScoreLocked(object item)
+        {
+            try
+            {
+                var m = item.GetType().GetMethod("IsSimScoreLocked", All);
+                if (m != null && m.GetParameters().Length == 0)
+                {
+                    object r = m.Invoke(item, null);
+                    if (r is bool) return (bool)r;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>
+        /// 返回第一条「没满足」的前置条件（与游戏 ItemInfo.locked 的判定同口径：
+        /// reqConnectionType 为 SPECIAL 的跳过，reqInfo.owned &lt;= reqNeed 即未满足）。
+        /// 全部满足返回空串。
+        /// </summary>
+        private static string MissingReq(object item)
+        {
+            try
+            {
+                var t = item.GetType();
+                object reqs = t.GetField("reqInfos", All)?.GetValue(item)
+                           ?? t.GetProperty("reqInfos", All)?.GetValue(item, null);
+                if (reqs == null) return "";
+                var list = reqs as System.Collections.IEnumerable;
+                if (list == null) return "";
+                foreach (var req in list)
+                {
+                    if (req == null) continue;
+                    var rt = req.GetType();
+                    string conn = ReadEnumName(rt, req, "reqConnectionType");
+                    if (conn == "SPECIAL" || conn == "NONE") continue;
+                    object reqInfo = rt.GetField("reqInfo", All)?.GetValue(req);
+                    if (reqInfo == null) continue;
+                    double need = ReadDouble(rt, req, "reqNeed");
+                    double have = ReadOwned(reqInfo);
+                    if (have <= need)
+                    {
+                        string tn = ReadEnumName(reqInfo.GetType(), reqInfo, "type");
+                        return "缺 " + (tn.Length > 0 ? tn : "?") + "(" + have.ToString("0.###")
+                            + "/" + need.ToString("0.###") + ")";
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        /// <summary>
         /// 是否是游戏「进化 / 技术」面板里的条目 —— 逐条对照 GameController.PreloadResearchStore()：
         /// RESEARCH / RESEARCH_TECH / TROPHY / GLITCH，前两者与 GLITCH 还要求 origin == MainSimulation。
         /// </summary>
@@ -960,6 +1385,25 @@ namespace CtsAgent
                 if (m == null || m.GetParameters().Length != 1) return "";
                 object r = m.Invoke(null, new object[] { item });
                 return r?.ToString() ?? "";
+            }
+            catch { return ""; }
+        }
+
+        /// <summary>把条目的 tags 字段拼成逗号串（诊断用）。</summary>
+        private static string ReadTags(object item)
+        {
+            try
+            {
+                var tags = item.GetType().GetField("tags", All)?.GetValue(item) as IEnumerable;
+                if (tags == null) return "";
+                var sb = new StringBuilder();
+                foreach (var tg in tags)
+                {
+                    if (tg == null) continue;
+                    if (sb.Length > 0) sb.Append(',');
+                    sb.Append(tg.ToString());
+                }
+                return sb.ToString();
             }
             catch { return ""; }
         }

@@ -405,6 +405,20 @@ namespace CtsStudio.Core
             obj["functions"] = new JsonArray();
             obj["nanobotRecharge"] = "auto";
             obj["upgradeInterval"] = 1.0;
+            obj["rebootReady"] = false;
+            obj["rebootFills"] = 0;
+            obj["rebootFillsNeeded"] = 0;
+            obj["rebootEntrobits"] = 0;
+            obj["rebootIdeabits"] = 0;
+            obj["rebootCount"] = 0;
+            obj["realityBought"] = 0;
+            obj["rebootOrderSource"] = "none";
+            obj["autoReboot"] = false;
+            obj["rebootAutoBuy"] = true;
+            obj["rebootMode"] = "auto";
+            obj["rebootTimeMinutes"] = 60;
+            obj["rebootTimeLeftSeconds"] = -1;
+            obj["rebootFillsTarget"] = 0;
 
             JsonObject src = null;
             if (!string.IsNullOrWhiteSpace(responseLine))
@@ -459,9 +473,44 @@ namespace CtsStudio.Core
                 Copy(src, obj, "autoGarden");
                 Copy(src, obj, "gardenAutoOrder");
                 Copy(src, obj, "gardenOrderMode");
+                Copy(src, obj, "garden_push");
+                Copy(src, obj, "garden_sync_auto");
+                Copy(src, obj, "garden_sync_last");
+                Copy(src, obj, "garden_sync_added");
+                Copy(src, obj, "garden_sync_removed");
+                Copy(src, obj, "garden_sync_total");
+                Copy(src, obj, "garden_sync_reason");
                 Copy(src, obj, "upgradeBought");
                 Copy(src, obj, "gardenBought");
                 Copy(src, obj, "lastBuyAction");
+
+                // 自动重启（现实引擎）
+                Copy(src, obj, "rebootReady");
+                Copy(src, obj, "rebootFills");
+                Copy(src, obj, "rebootFillsNeeded");
+                Copy(src, obj, "rebootEntrobits");
+                Copy(src, obj, "rebootIdeabits");
+                Copy(src, obj, "rebootCount");
+                Copy(src, obj, "realityBought");
+                Copy(src, obj, "rebootOrderSource");
+                Copy(src, obj, "autoReboot");
+                Copy(src, obj, "rebootAutoBuy");
+                Copy(src, obj, "rebootMode");
+                Copy(src, obj, "rebootTimeMinutes");
+                Copy(src, obj, "rebootTimeLeftSeconds");
+                Copy(src, obj, "rebootFillsTarget");
+
+                // 自动现实引擎（预测矩阵自动研究 + 自动升级）
+                Copy(src, obj, "predict_auto");
+                Copy(src, obj, "predict_linked");
+                Copy(src, obj, "predict_unit");
+                Copy(src, obj, "predict_level");
+                Copy(src, obj, "predict_max");
+                Copy(src, obj, "predict_promote_ready");
+                Copy(src, obj, "predict_progress");
+                Copy(src, obj, "predict_upgrades");
+                Copy(src, obj, "predict_holders");
+                Copy(src, obj, "predict_speed");
 
                 // 函数注册表 + 新增标量：按插件回传原样覆盖（旧插件不回传时保留上面的默认值）
                 Copy(src, obj, "functions");
@@ -518,9 +567,44 @@ namespace CtsStudio.Core
                 ["autoGarden"] = false,
                 ["gardenAutoOrder"] = false,
                 ["gardenOrderMode"] = "manual",
+                ["garden_push"] = false,
+                ["garden_sync_auto"] = true,
+                ["garden_sync_last"] = "",
+                ["garden_sync_added"] = 0,
+                ["garden_sync_removed"] = 0,
+                ["garden_sync_total"] = 0,
+                ["garden_sync_reason"] = "尚未同步",
                 ["upgradeBought"] = 0,
                 ["gardenBought"] = 0,
                 ["lastBuyAction"] = "",
+
+                // 自动重启：断开时归零 / 关闭
+                ["rebootReady"] = false,
+                ["rebootFills"] = 0,
+                ["rebootFillsNeeded"] = 0,
+                ["rebootEntrobits"] = 0,
+                ["rebootIdeabits"] = 0,
+                ["rebootCount"] = 0,
+                ["realityBought"] = 0,
+                ["rebootOrderSource"] = "none",
+                ["autoReboot"] = false,
+                ["rebootAutoBuy"] = true,
+                ["rebootMode"] = "auto",
+                ["rebootTimeMinutes"] = 60,
+                ["rebootTimeLeftSeconds"] = -1,
+                ["rebootFillsTarget"] = 0,
+
+                // 自动现实引擎：断开时归零 / 关闭
+                ["predict_auto"] = false,
+                ["predict_linked"] = false,
+                ["predict_unit"] = "",
+                ["predict_level"] = 0,
+                ["predict_max"] = 0,
+                ["predict_promote_ready"] = false,
+                ["predict_progress"] = 0,
+                ["predict_upgrades"] = 0,
+                ["predict_holders"] = 0,
+                ["predict_speed"] = 0,
 
                 // 函数注册表（未连接时给空数组，前端按「未知」渲染）+ 新增标量默认值
                 ["functions"] = new JsonArray(),

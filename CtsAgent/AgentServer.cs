@@ -171,14 +171,80 @@ namespace CtsAgent
         public bool AutoUpgrade;
         public bool AutoGarden;
         public bool GardenAutoOrder;
+        public bool GardenPush;
         public string GardenOrderMode = "manual";
+        /// <summary>逐项配置自动同步开关。</summary>
+        public bool GardenSyncAuto = true;
+        /// <summary>上次同步的本地时间（yyyy-MM-dd HH:mm）；从未同步为空串。</summary>
+        public string GardenSyncLast = "";
+        /// <summary>上次同步新增的条目数。</summary>
+        public int GardenSyncAdded;
+        /// <summary>上次同步移除的条目数。</summary>
+        public int GardenSyncRemoved;
+        /// <summary>上次同步后逐项配置的条目总数。</summary>
+        public int GardenSyncTotal;
+        /// <summary>上次同步的人话结论：已同步 / 无变化 / 探测不足 N 项，本次跳过 / 尚未同步。</summary>
+        public string GardenSyncReason = "尚未同步";
         public long UpgradeBought;
         public long GardenBought;
         public string LastBuyAction = "";
 
+        // ---- 自动重启（现实引擎）----
+        /// <summary>游戏自己的「推荐重启」判定是否成立。</summary>
+        public bool RebootReady;
+        /// <summary>飞升罐合并填充数（AscensionCanisters.GetCombinedFillCount）。</summary>
+        public double RebootFills;
+        /// <summary>重启所需填充数（AscensionCanisters.GetFillsToReboot）。</summary>
+        public double RebootFillsNeeded;
+        /// <summary>重启可得熵比特（GetEntroBitsOnReboot）。</summary>
+        public double RebootEntrobits;
+        /// <summary>重启可得想法比特（GetIdeaBitsOnReboot）。</summary>
+        public double RebootIdeabits;
+        /// <summary>已重启次数（Calculator.GetMainSimPrestigeCount）。</summary>
+        public int RebootCount;
+        /// <summary>本会话已买现实引擎升级次数。</summary>
+        public long RealityBought;
+        /// <summary>现实升级优先表来源：reboot-list / priority / cost / none。</summary>
+        public string RebootOrderSource = "none";
+        /// <summary>自动重启总开关。</summary>
+        public bool AutoReboot;
+        /// <summary>重启后是否自动购买现实引擎升级。</summary>
+        public bool RebootAutoBuy = true;
+        /// <summary>触发条件模式：auto / time / fills。</summary>
+        public string RebootMode = "auto";
+        /// <summary>time 模式的等待分钟数（玩家设定值）。</summary>
+        public int RebootTimeMinutes = 60;
+        /// <summary>time 模式剩余秒数；-1 = 该模式不适用或已满足。</summary>
+        public int RebootTimeLeftSeconds = -1;
+        /// <summary>fills 模式的玩家阈值；0 = 跟随游戏当前要求。</summary>
+        public int RebootFillsTarget;
+
+        // ---- 自动现实引擎（预测矩阵自动研究 + 自动升级）----
+        /// <summary>自动现实引擎总开关。</summary>
+        public bool PredictAuto;
+        /// <summary>游戏自带的自动化组件是否已就位（接管成功）。</summary>
+        public bool PredictLinked;
+        /// <summary>当前研究目标（中文名，空 = 还没有可研究的目标）。</summary>
+        public string PredictUnit = "";
+        /// <summary>当前研究目标等级。</summary>
+        public int PredictLevel;
+        /// <summary>当前研究目标等级上限。</summary>
+        public int PredictMax;
+        /// <summary>当前研究目标是否可以升级（生产满了）。</summary>
+        public bool PredictPromoteReady;
+        /// <summary>当前研究目标到满级的进度（0..1）。</summary>
+        public double PredictProgress;
+        /// <summary>预测矩阵累计完成的升级次数。</summary>
+        public int PredictUpgrades;
+        /// <summary>已解锁的 Holder 数量。</summary>
+        public int PredictHolders;
+        /// <summary>预测速度倍率。</summary>
+        public double PredictSpeed;
+
         // ---- 函数注册表（顺序固定，前端按 id 索引）----
         /// <summary>
-        /// 函数注册表：固定 5 项，顺序 autoTap / autoReward / autoNanobot / autoBuyUpgrade / autoBuyGarden。
+        /// 函数注册表：固定 7 项，顺序 autoTap / autoReward / autoNanobot / autoBuyUpgrade /
+        /// autoBuyGarden / autoReboot / autoPredict。
         /// State / Detail 是给人读的中文短句，前端不必再做拼接。
         /// </summary>
         public List<AgentFunction> Functions = new List<AgentFunction>();
@@ -235,10 +301,41 @@ namespace CtsAgent
             c.AutoUpgrade = AutoUpgrade;
             c.AutoGarden = AutoGarden;
             c.GardenAutoOrder = GardenAutoOrder;
+            c.GardenPush = GardenPush;
             c.GardenOrderMode = GardenOrderMode;
+            c.GardenSyncAuto = GardenSyncAuto;
+            c.GardenSyncLast = GardenSyncLast;
+            c.GardenSyncAdded = GardenSyncAdded;
+            c.GardenSyncRemoved = GardenSyncRemoved;
+            c.GardenSyncTotal = GardenSyncTotal;
+            c.GardenSyncReason = GardenSyncReason;
             c.UpgradeBought = UpgradeBought;
             c.GardenBought = GardenBought;
             c.LastBuyAction = LastBuyAction;
+            c.RebootReady = RebootReady;
+            c.RebootFills = RebootFills;
+            c.RebootFillsNeeded = RebootFillsNeeded;
+            c.RebootEntrobits = RebootEntrobits;
+            c.RebootIdeabits = RebootIdeabits;
+            c.RebootCount = RebootCount;
+            c.RealityBought = RealityBought;
+            c.RebootOrderSource = RebootOrderSource;
+            c.AutoReboot = AutoReboot;
+            c.RebootAutoBuy = RebootAutoBuy;
+            c.RebootMode = RebootMode;
+            c.RebootTimeMinutes = RebootTimeMinutes;
+            c.RebootTimeLeftSeconds = RebootTimeLeftSeconds;
+            c.RebootFillsTarget = RebootFillsTarget;
+            c.PredictAuto = PredictAuto;
+            c.PredictLinked = PredictLinked;
+            c.PredictUnit = PredictUnit;
+            c.PredictLevel = PredictLevel;
+            c.PredictMax = PredictMax;
+            c.PredictPromoteReady = PredictPromoteReady;
+            c.PredictProgress = PredictProgress;
+            c.PredictUpgrades = PredictUpgrades;
+            c.PredictHolders = PredictHolders;
+            c.PredictSpeed = PredictSpeed;
             c.NanobotRecharge = NanobotRecharge;
             c.UpgradeInterval = UpgradeInterval;
             // 列表是引用类型，必须逐项复制，否则后台线程会和主线程共享同一个 List
@@ -677,12 +774,43 @@ namespace CtsAgent
             sb.Append(",\"autoUpgrade\":").Append(s.AutoUpgrade ? "true" : "false");
             sb.Append(",\"autoGarden\":").Append(s.AutoGarden ? "true" : "false");
             sb.Append(",\"gardenAutoOrder\":").Append(s.GardenAutoOrder ? "true" : "false");
+            sb.Append(",\"garden_push\":").Append(s.GardenPush ? "true" : "false");
             sb.Append(",\"gardenOrderMode\":").Append(MiniJson.Quote(s.GardenOrderMode ?? "manual"));
+            sb.Append(",\"garden_sync_auto\":").Append(s.GardenSyncAuto ? "true" : "false");
+            sb.Append(",\"garden_sync_last\":").Append(MiniJson.Quote(s.GardenSyncLast ?? ""));
+            sb.Append(",\"garden_sync_added\":").Append(s.GardenSyncAdded.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"garden_sync_removed\":").Append(s.GardenSyncRemoved.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"garden_sync_total\":").Append(s.GardenSyncTotal.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"garden_sync_reason\":").Append(MiniJson.Quote(s.GardenSyncReason ?? ""));
             sb.Append(",\"upgradeBought\":").Append(s.UpgradeBought.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"gardenBought\":").Append(s.GardenBought.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"lastBuyAction\":").Append(MiniJson.Quote(s.LastBuyAction ?? ""));
             sb.Append(",\"nanobotRecharge\":").Append(MiniJson.Quote(s.NanobotRecharge ?? "auto"));
             sb.Append(",\"upgradeInterval\":").Append(NumD(s.UpgradeInterval));
+            sb.Append(",\"rebootReady\":").Append(s.RebootReady ? "true" : "false");
+            sb.Append(",\"rebootFills\":").Append(NumD(s.RebootFills));
+            sb.Append(",\"rebootFillsNeeded\":").Append(NumD(s.RebootFillsNeeded));
+            sb.Append(",\"rebootEntrobits\":").Append(NumD(s.RebootEntrobits));
+            sb.Append(",\"rebootIdeabits\":").Append(NumD(s.RebootIdeabits));
+            sb.Append(",\"rebootCount\":").Append(s.RebootCount.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"realityBought\":").Append(s.RealityBought.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"rebootOrderSource\":").Append(MiniJson.Quote(s.RebootOrderSource ?? "none"));
+            sb.Append(",\"autoReboot\":").Append(s.AutoReboot ? "true" : "false");
+            sb.Append(",\"rebootAutoBuy\":").Append(s.RebootAutoBuy ? "true" : "false");
+            sb.Append(",\"rebootMode\":").Append(MiniJson.Quote(s.RebootMode ?? "auto"));
+            sb.Append(",\"rebootTimeMinutes\":").Append(s.RebootTimeMinutes.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"rebootTimeLeftSeconds\":").Append(s.RebootTimeLeftSeconds.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"rebootFillsTarget\":").Append(s.RebootFillsTarget.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"predict_auto\":").Append(s.PredictAuto ? "true" : "false");
+            sb.Append(",\"predict_linked\":").Append(s.PredictLinked ? "true" : "false");
+            sb.Append(",\"predict_unit\":").Append(MiniJson.Quote(s.PredictUnit ?? ""));
+            sb.Append(",\"predict_level\":").Append(s.PredictLevel.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"predict_max\":").Append(s.PredictMax.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"predict_promote_ready\":").Append(s.PredictPromoteReady ? "true" : "false");
+            sb.Append(",\"predict_progress\":").Append(NumD(s.PredictProgress));
+            sb.Append(",\"predict_upgrades\":").Append(s.PredictUpgrades.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"predict_holders\":").Append(s.PredictHolders.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"predict_speed\":").Append(NumD(s.PredictSpeed));
             AppendFunctions(sb, s.Functions);
             if (!ok)
             {
