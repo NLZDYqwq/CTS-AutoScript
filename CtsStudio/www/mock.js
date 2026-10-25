@@ -146,6 +146,14 @@
     simType: 'main',
     simSkips: 0,
     bankALog10: '1.66e166',
+    /* ---- 货币口径（后端契约，小驼峰）：宿主下发的显示名 / 适用表 / 货币数量 ---- */
+    currencyNames: 'evo=熵,idea=想法,sci=突变,dino=化石',
+    currencyApplicable: 'evo,idea',
+    currencyCount: 2,
+    /* 活动场景示例（演示用，不要启用）：货币名与适用表都跟随活动自己的游戏数据
+       currencyNames: 'evo=星尘,idea=能量,sci=暗物质,dino=—',
+       currencyApplicable: 'evo,idea,sci',
+       currencyCount: 3 */
     /* ---- 货币存量（后端契约：分号分隔，每段「中文名 空格 数量级」） ---- */
     banks: '熵 1.61e168;想法 2.57e152;研究 3.14e40;恐龙 8.40e39',
     logits: 719,

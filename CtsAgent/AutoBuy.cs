@@ -464,34 +464,30 @@ namespace CtsAgent
             return 0;
         }
 
-        /// <summary>把 Cry（双币种价格）读成 "熵/想法" 文本；读不到返回 "?"。</summary>
+        /// <summary>
+        /// 把 Cry（多槽位价格 / 统计）读成 "熵(a) 1.6e168 想法(b) 2.5e152" 文本；读不到返回 "?"。
+        /// 八个槽位全扫（BigDouble 的 a/b 与 double 的 c..h 都走 CrySortPart），
+        /// 这样恐龙/超越/事件下不会因为价格不在 a/b 而打印成空白。
+        /// </summary>
         private static string ReadCry(object owner, Type ownerType, string member)
         {
             try
             {
                 if (ownerType == null || owner == null) return "?";
-                object cry = null;
-                var f = ownerType.GetField(member, All);
-                if (f != null) cry = f.GetValue(owner);
-                else
-                {
-                    var p = ownerType.GetProperty(member, All);
-                    if (p != null) cry = p.GetValue(owner, null);
-                }
+                object cry = ReadMember(ownerType, owner, member);
                 if (cry == null) return "?";
                 var ct = cry.GetType();
-                return ReadCryPart(ct, cry, "a") + "/" + ReadCryPart(ct, cry, "b");
-            }
-            catch { return "?"; }
-        }
-
-        private static string ReadCryPart(Type ct, object cry, string name)
-        {
-            try
-            {
-                var f = ct.GetField(name, All);
-                object v = f != null ? f.GetValue(cry) : null;
-                return v == null ? "?" : v.ToString();
+                var sb = new StringBuilder();
+                for (int i = 0; i < CostSideOrder.Length; i++)
+                {
+                    double v = CrySortPart(ct, cry, CostSideOrder[i]);
+                    if (v <= 0) continue;
+                    if (sb.Length > 0) sb.Append(' ');
+                    sb.Append(CurrencyTable.DisplayName(TargetOfSlot(CostSideOrder[i])))
+                      .Append('(').Append(CostSideOrder[i]).Append(") ")
+                      .Append(v.ToString("0.0", CultureInfo.InvariantCulture));
+                }
+                return sb.Length > 0 ? sb.ToString() : "?";
             }
             catch { return "?"; }
         }
@@ -938,7 +934,10 @@ namespace CtsAgent
             return _automationSort;
         }
 
-        /// <summary>兜底：直接读 item.cost 的两个币种（a = 熵，b = 想法），按指数与尾数合成价格键。</summary>
+        /// <summary>
+        /// 兜底：读 item.cost 里**实际用来付款的那个槽位**（由 <see cref="CostSide"/> 决定，不再死绑 a/b），
+        /// 按指数与尾数合成价格键。
+        /// </summary>
         private static double CostSortKey(object item)
         {
             try
@@ -947,20 +946,31 @@ namespace CtsAgent
                 object cry = ReadMember(it, item, "cost");
                 if (cry == null) return 0;
                 var ct = cry.GetType();
-                double idea = CrySortPart(ct, cry, "b");
-                double entropy = CrySortPart(ct, cry, "a");
-                if (idea > 0) return idea;
-                if (entropy > 0) return entropy;
+                return CrySortPart(ct, cry, CostSide(item));
             }
             catch { }
             return 0;
         }
 
+        /// <summary>
+        /// 单个槽位的「量级键」，用于同币种内比大小：
+        ///  - 槽位是 BigDouble（有 Exponent + Mantissa）→ Exponent*100 + Mantissa（原有公式）
+        ///  - 槽位是 double/float/整数 → v &gt; 0 ? 100*log10(v) : 0
+        /// Cry 里 a/b 是 BigDouble 属性，c/d/e/f/g/h 是普通 double 字段（恐龙/超越/事件的 e/f 走这条），
+        /// 两种刻度近似一致（exp+尾数≈对数），而且排序只在同一槽位内比较，不跨槽位比大小。
+        /// </summary>
         private static double CrySortPart(Type ct, object cry, string name)
         {
             object bd = ReadMember(ct, cry, name);
             if (bd == null) return 0;
             var bt = bd.GetType();
+            if (bt.IsPrimitive || bd is decimal)
+            {
+                double raw;
+                try { raw = Convert.ToDouble(bd, CultureInfo.InvariantCulture); }
+                catch { return 0; }
+                return raw > 0 ? 100.0 * Math.Log10(raw) : 0;
+            }
             return ReadNumber(bt, bd, "Exponent") * 100 + ReadNumber(bt, bd, "Mantissa");
         }
 
@@ -990,7 +1000,7 @@ namespace CtsAgent
             return income > 0 ? income + bonus : bonus;
         }
 
-        /// <summary>读 ItemInfo._baseIncomeRate 里与价格同币种的一侧（熵 = a / 想法 = b）。</summary>
+        /// <summary>读 ItemInfo._baseIncomeRate 里与价格同槽位的一侧（槽位由 CostSide 决定：主模拟 a/b、恐龙 e/f、超越 a/b/e）。</summary>
         private static double IncomeSortKey(object item)
         {
             try
@@ -1003,7 +1013,13 @@ namespace CtsAgent
             catch { return 0; }
         }
 
-        /// <summary>价格用的是哪个币种：想法价格在 Cry.b，熵价格在 Cry.a。</summary>
+        /// <summary>
+        /// 价格用的是哪个币种槽位。**全槽位扫描**而不是只认 a/b：
+        ///   主进化 a(熵)/b(想法)、恐龙 f(化石)/e(突变)、超越 a(星尘)/b(能量)/e(暗物质)、
+        ///   事件 a/b（游戏只回填前两槽）。
+        /// 按 a, b, e, f, c, d, g, h 的顺序取第一个有值的槽位；全为 0 时回落 "a"。
+        /// 槽位口径与 TapEmptySpace.DoCurrencyHelper / Calculator.UpdateStat 一致（EVO→a/IDEA→b/SCI→e/DINO→f）。
+        /// </summary>
         private static string CostSide(object item)
         {
             try
@@ -1011,10 +1027,20 @@ namespace CtsAgent
                 object cry = ReadMember(item.GetType(), item, "cost");
                 if (cry == null) return "a";
                 var ct = cry.GetType();
-                return CrySortPart(ct, cry, "b") > 0 ? "b" : "a";
+                for (int i = 0; i < CostSideOrder.Length; i++)
+                {
+                    if (CrySortPart(ct, cry, CostSideOrder[i]) > 0)
+                    {
+                        return CostSideOrder[i];
+                    }
+                }
             }
-            catch { return "a"; }
+            catch { }
+            return "a";
         }
+
+        /// <summary>价格槽位扫描顺序：先四个「主货币」槽，再剩余槽位兜底。</summary>
+        private static readonly string[] CostSideOrder = { "a", "b", "e", "f", "c", "d", "g", "h" };
 
         private static object ReadMember(Type t, object owner, string name)
         {
@@ -1080,7 +1106,19 @@ namespace CtsAgent
             return sb.ToString();
         }
 
-        /// <summary>诊断用：Cry 成员的文本（熵 / 想法 两个币种的数量级），只用于人工核对。</summary>
+        /// <summary>槽位 → 点击目标（反向映射，诊断打印用）。</summary>
+        private static string TargetOfSlot(string slot)
+        {
+            switch (slot)
+            {
+                case "b": return "idea";
+                case "e": return "sci";
+                case "f": return "dino";
+                default: return "evo";
+            }
+        }
+
+        /// <summary>诊断用：item 的 _baseIncomeRate / cost 各槽位数量级，只用于人工核对。</summary>
         private static string ReadCostText(object item)
         {
             try
@@ -1101,11 +1139,17 @@ namespace CtsAgent
                 object cry = ReadMember(item.GetType(), item, "cost");
                 if (cry == null) return "";
                 var ct = cry.GetType();
-                double a = CrySortPart(ct, cry, "a");
-                double b = CrySortPart(ct, cry, "b");
+                // 诊断打印：八个槽位全扫，避免恐龙/超越/事件下非 a/b 币种一片空白。
                 var sb = new StringBuilder();
-                if (a > 0) sb.Append("熵 ").Append(a.ToString("0.0", CultureInfo.InvariantCulture));
-                if (b > 0) sb.Append(sb.Length > 0 ? " " : "").Append("想法 ").Append(b.ToString("0.0", CultureInfo.InvariantCulture));
+                for (int i = 0; i < CostSideOrder.Length; i++)
+                {
+                    double v = CrySortPart(ct, cry, CostSideOrder[i]);
+                    if (v <= 0) continue;
+                    if (sb.Length > 0) sb.Append(' ');
+                    sb.Append(CurrencyTable.DisplayName(TargetOfSlot(CostSideOrder[i])))
+                      .Append('(').Append(CostSideOrder[i]).Append(") ")
+                      .Append(v.ToString("0.0", CultureInfo.InvariantCulture));
+                }
                 return sb.ToString();
             }
             catch { return ""; }

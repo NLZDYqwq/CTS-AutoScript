@@ -76,7 +76,13 @@
       simSkips: 0,
       bankALog10: '',
       // 各目标货币量级，形如 "evo:1.61e168,idea:2.57e152"（多选时逐个显示用）
-      bankLog10: ''
+      bankLog10: '',
+      // 宿主下发的货币显示名，形如 "evo=熵,idea=想法,sci=突变,dino=化石"（活动场景是活动自己的币名）
+      currencyNames: '',
+      // 当前模拟适用的货币 key，逗号分隔，如 "evo,idea"；空串表示没有下发（回落到 TARGET_SIMS）
+      currencyApplicable: '',
+      // 当前模拟的货币数量（活动场景来自游戏数据，1..4）
+      currencyCount: 0
     },
 
     // 计时器
@@ -126,6 +132,9 @@
     dino: { main: false, dino: true,  beyond: false, event: false }
   };
 
+  /** #targetHint 的默认说明：「所选目标全部不适用当前仿真」时换成别的文案，这里存原文，避免两处写死 */
+  var TARGET_HINT_DEFAULT = '可同时选中多个货币，自动点击会按顺序轮流点击它们。不属于当前模拟的货币会变灰并自动跳过；货币名称随当前模拟变化。';
+
   /** 该货币是否适用于当前仿真（仿真未知时一律视为适用，避免误灰） */
   function targetApplies(target) {
     var sim = state.agent.simType;
@@ -133,6 +142,45 @@
     var row = TARGET_SIMS[target];
     if (!row) return true;
     return row[sim] === true;
+  }
+
+  /**
+   * 解析宿主下发的货币名串 "evo=熵,idea=想法" → {evo:'熵', idea:'想法'}。
+   * 按第一个 = 拆，名字里可能有英文/中文/空格，只去两端空白；缺名字的段直接丢弃。
+   */
+  function parseCurrencyNames(raw) {
+    var out = {};
+    var parts = String(raw === undefined || raw === null ? '' : raw).split(',');
+    for (var i = 0; i < parts.length; i++) {
+      var seg = parts[i];
+      var eq = seg.indexOf('=');
+      if (eq <= 0) continue;
+      var key = seg.slice(0, eq).trim().toLowerCase();
+      var name = seg.slice(eq + 1).trim();
+      if (key && name) out[key] = name;
+    }
+    return out;
+  }
+
+  /** 货币的显示名：宿主下发的优先，旧版代理没这个字段时回落到写死的表 */
+  function currencyName(target) {
+    var n = parseCurrencyNames(state.agent.currencyNames)[target];
+    return n || TARGET_LABEL[target] || '';
+  }
+
+  /** 界面上用的短名：兜底表里是「熵 / 星尘」这种双名写法，chip 与状态栏只留第一个 */
+  function currencyShortName(target) {
+    return String(currencyName(target)).split('/')[0].trim();
+  }
+
+  /**
+   * 该货币是否适用于当前模拟。宿主下发了 currencyApplicable 就以它为准
+   * （活动场景的适用表由游戏数据决定），否则回落到 TARGET_SIMS 静态表（旧版代理）。
+   */
+  function currencyApplies(target) {
+    var raw = state.agent.currencyApplicable;
+    if (raw && String(raw).trim()) return parseTargets(raw).indexOf(target) >= 0;
+    return targetApplies(target);
   }
 
   /** 把代理回报的逗号分隔串拆成合法 key 数组（去重、保序、未知值丢弃） */
@@ -2207,6 +2255,9 @@
     if (s.simSkips !== undefined) a.simSkips = Number(s.simSkips) || 0;
     if (s.bankALog10 !== undefined) a.bankALog10 = String(s.bankALog10 || '');
     if (s.bankLog10 !== undefined) a.bankLog10 = String(s.bankLog10 || '');
+    if (s.currencyNames !== undefined) a.currencyNames = String(s.currencyNames || '');
+    if (s.currencyApplicable !== undefined) a.currencyApplicable = String(s.currencyApplicable || '');
+    if (s.currencyCount !== undefined) a.currencyCount = Number(s.currencyCount) || 0;
 
     renderAgent();
     renderConnUI();
@@ -2253,35 +2304,65 @@
       // 所以这里用 is-na 类而不是 disabled（disabled 会拦掉点击）。
       c.disabled = !connected;
       c.classList.toggle('is-active', on);
-      c.classList.toggle('is-na', !targetApplies(key));
+      c.classList.toggle('is-na', !currencyApplies(key));
       c.setAttribute('aria-pressed', on ? 'true' : 'false');
+      // 货币名随当前模拟变化（活动场景是活动自己的币名）；先比较再写，避免每帧重排
+      var nameEl = c.querySelector('.chip-name');
+      if (nameEl) {
+        var nameText = currencyShortName(key) + ' ' + key.toUpperCase();
+        if (nameEl.textContent !== nameText) nameEl.textContent = nameText;
+      }
       var tag = c.querySelector('.chip-tag');
-      if (tag) tag.textContent = targetApplies(key) ? '' : '非当前仿真';
+      if (tag) {
+        var tagText = currencyApplies(key) ? '' : '非当前仿真';
+        if (tag.textContent !== tagText) tag.textContent = tagText;
+      }
     });
+
+    // 所选目标全部不适用当前仿真时，代理会自动改点「第一个适用货币」（不改用户配置）。
+    // 这里如实告知，否则用户只看到一片灰 chip，会以为功能坏了。
+    var hintEl = $('#targetHint');
+    if (hintEl) {
+      var applicable = String(a.currencyApplicable || '').toLowerCase().split(',')
+        .map(function (k) { return k.trim(); })
+        .filter(function (k) { return k && TARGET_KEYS.indexOf(k) >= 0; });
+      var noneApplies = applicable.length > 0 && selected.length > 0 &&
+        selected.filter(function (t) { return applicable.indexOf(t) >= 0; }).length === 0;
+      var hintText = noneApplies
+        ? ('所选货币都不属于当前仿真，自动点击将改点「' + currencyShortName(applicable[0]) + '」，保存的目标不变。')
+        : TARGET_HINT_DEFAULT;
+      // 先比较再写：这段每 0.5 秒都会跑，避免无意义的文本重排
+      if (hintEl.textContent !== hintText) hintEl.textContent = hintText;
+    }
 
     // 仿真徽标
     var simName = a.simType;
     var badge = $('#simBadge');
     if (badge) {
-      badge.setAttribute('data-sim', simName || '');
-      badge.textContent = '仿真 ' + (SIM_LABEL[simName] || '未知');
-      badge.setAttribute('data-tip', connected
+      var simText = '仿真 ' + (SIM_LABEL[simName] || '未知');
+      var simTip = connected
         ? ('当前仿真：' + (SIM_LABEL[simName] || '未知') + '；不属于该仿真的货币会自动跳过')
-        : '未连接游戏，无法读取当前仿真');
+        : '未连接游戏，无法读取当前仿真';
+      if (connected && a.currencyCount > 0) simTip += '；当前 ' + a.currencyCount + ' 种货币';
+      if (badge.getAttribute('data-sim') !== (simName || '')) badge.setAttribute('data-sim', simName || '');
+      if (badge.textContent !== simText) badge.textContent = simText;
+      if (badge.getAttribute('data-tip') !== simTip) badge.setAttribute('data-tip', simTip);
     }
 
     // 当前量级：多选时逐个列出各货币自己的量级（代理按目标分别上报 bankLog10）
     var bankMap = parseBankMap(a.bankLog10);
-    if (!connected) {
-      $('#targetBank').textContent = '—';
-    } else {
+    var bankText = '—';
+    if (connected) {
       var bankParts = selected.map(function (k) {
         // 旧版代理只发单值 bankALog10，作为兜底（仅对轮转到的那个目标准确）
         var v = bankMap[k] || (selected.length === 1 ? a.bankALog10 : '');
-        return TARGET_BANK_LABEL[k] + ' ' + (v || '—');
+        // 前缀写货币名（活动场景是活动自己的币名），取不到才用 EVO/IDEA 这类静态缩写
+        return (currencyShortName(k) || TARGET_BANK_LABEL[k]) + ' ' + (v || '—');
       });
-      $('#targetBank').textContent = bankParts.length ? bankParts.join(' / ') : '—';
+      bankText = bankParts.length ? bankParts.join(' / ') : '—';
     }
+    var bankEl = $('#targetBank');
+    if (bankEl.textContent !== bankText) bankEl.textContent = bankText;
 
     // 统计
     $('#mTapCount').textContent = formatInt(a.tapCount);
@@ -3275,7 +3356,7 @@
     }
     state.agent.tapTargets = joined;
     send({ type: 'agent', command: 'setTapTargets', value: joined });
-    var names = parseTargets(joined).map(function (k) { return TARGET_LABEL[k]; }).join('、');
+    var names = parseTargets(joined).map(function (k) { return currencyName(k); }).join('、');
     log('INFO', '设置点击目标：' + names + '（' + joined + '）' + (hint || ''));
     renderAgent();
     renderConnUI();
@@ -3297,7 +3378,7 @@
       list.splice(idx, 1);
     } else {
       list.push(target);
-      if (!targetApplies(target)) hint = '（该货币不属于当前仿真，会自动跳过）';
+      if (!currencyApplies(target)) hint = '（该货币不属于当前仿真，会自动跳过）';
     }
     setTapTargets(list, hint);
   }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
+using System.Text;
 using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Logging;
@@ -71,6 +72,12 @@ namespace CtsAgent
         private string _tapTargets = "evo";
         // 多选轮转游标：每次 DoTap 后前进一格
         private int _targetCursor;
+        // 「所选目标都不适用 → 自动改点兜底货币」日志的节流状态：
+        // 同一仿真 + 同一兜底目标在 FallbackLogIntervalMs 内只打一次，换仿真或换目标立刻可再打。
+        private const int FallbackLogIntervalMs = 60000;
+        private string _fallbackLogSim = "";
+        private string _fallbackLogTarget = "";
+        private int _fallbackLogTick;
         // 游戏当前仿真类型缓存（main / dino / beyond / event / invalid）
         private string _simType = "";
         // 主模拟守卫：因切到非主模拟而被「暂存暂停」的函数 id。
@@ -425,6 +432,7 @@ namespace CtsAgent
             {
                 _simTimer = 0f;
                 _simType = _simTypeOverride ?? ReadSimType();
+                CurrencyTable.SetSimHint(_simType);
                 UpdateSimGuard();
             }
 
@@ -680,7 +688,8 @@ namespace CtsAgent
                             _cacheAge = 999f;
                             _bankTimer = 1f;
                             MarkConfigDirty();
-                            Log.LogInfo($"[CTS Agent] 桌面程序：点击目标切换为 {_tapTargets}");
+                            Log.LogInfo($"[CTS Agent] 桌面程序：点击目标切换为 {_tapTargets}" +
+                                        $"（{DescribeTargets(_tapTargets)}，仿真 {DescribeSim(_simType)}）");
                         }
                         _statusDirty = true;
                     }
@@ -1297,7 +1306,45 @@ namespace CtsAgent
                         }
                         _simTimer = 0f;
                         _simType = _simTypeOverride ?? ReadSimType();
+                        CurrencyTable.SetSimHint(_simType);
                         UpdateSimGuard();
+                        _statusDirty = true;
+                    }
+                    break;
+
+                case "debugCurrency":
+                    {
+                        // 只读诊断：打印当前模拟推导出的货币口径（数量 / 适用目标 / 每个目标的槽位与名字 / 量级）。
+                        // 不改任何游戏状态，参数可为空。
+                        CurrencyTable.SetSimHint(_simType);
+                        foreach (string line in DiagnoseCurrency().Split(new char[] { (char)10 }))
+                        {
+                            Log.LogInfo("[CTS Agent] " + line);
+                        }
+                        _statusDirty = true;
+                    }
+                    break;
+
+                case "debugEventData":
+                    {
+                        // 只读诊断：打印活动数据（LTEData）样例与货币名的翻译命中情况，
+                        // 用来给「活动模拟的货币名」取真证据。
+                        // 不切场景、不改存档、不写 ConfigEntry。
+                        // value 可为空；给数字则作为样例条数（1..32，默认 8）。
+                        int limit = 8;
+                        string raw = (cmd.Value ?? "").Trim();
+                        if (raw.Length > 0)
+                        {
+                            int want;
+                            if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out want))
+                            {
+                                limit = Math.Max(1, Math.Min(want, 32));
+                            }
+                        }
+                        foreach (string line in DiagnoseEventData(limit).Split(new char[] { (char)10 }))
+                        {
+                            Log.LogInfo("[CTS Agent] " + line);
+                        }
                         _statusDirty = true;
                     }
                     break;
@@ -2125,6 +2172,10 @@ namespace CtsAgent
             status.TapTargets = _tapTargets ?? "evo";
             status.SimType = _simType ?? "";
             status.SimSkips = _simSkips;
+            // 货币口径：名字 / 适用集合 / 个数全部按当前模拟推导（见 CurrencyTable）。
+            status.CurrencyNames = CurrencyTable.NamesCsv();
+            status.CurrencyApplicable = CurrencyTable.ApplicableTargetsCsv();
+            status.CurrencyCount = CurrencyTable.CurrentCount();
             status.Version = PluginVersion;
 
             if (_autoReward != null)
@@ -2913,31 +2964,28 @@ namespace CtsAgent
             return false;
         }
 
-        /// <summary>当前会话是否存在事件场景（决定 SCI/DINO 落在 e 还是 f 槽位）。</summary>
-        private static bool IsEventScene()
-        {
-            try
-            {
-                return GetSingletonInstance("EventController") != null;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        /// <summary>某个点击目标所对应的 bank 槽位字母（用于状态回报里显示「该货币当前量级」）。</summary>
+        /// <summary>
+        /// 某个点击目标所对应的 bank 槽位字母（用于状态回报里显示「该货币当前量级」）。
+        /// 槽位由 TapEmptySpace.DoCurrencyHelper 决定，**不随模拟变化**：EVO→a / IDEA→b / SCI→e / DINO→f。
+        /// 旧实现在事件场景把 sci/dino 对调成 f/e，与游戏不符，已按 <see cref="CurrencyTable"/> 口径修正。
+        /// </summary>
         private static string BankSlotOfTarget(string target)
         {
-            bool ev = IsEventScene();
+            string slot;
+            string name;
+            if (CurrencyTable.TryGet(target, out slot, out name))
+            {
+                return slot;
+            }
+            // 兜底：CurrencyTable 只读反射失败时仍给出恒定槽位。
             switch (target)
             {
                 case "idea":
                     return "b";
                 case "sci":
-                    return ev ? "f" : "e";
+                    return "e";
                 case "dino":
-                    return ev ? "e" : "f";
+                    return "f";
                 default:
                     return "a";
             }
@@ -2947,13 +2995,20 @@ namespace CtsAgent
         /// 采样「每个已选目标」当前的货币量级，拼成 "evo:1.61e168,idea:2.57e152"。
         /// 多选时前端要逐个显示各货币量级；只上报轮转到的那个槽位会全部显示成同一个数。
         /// 取不到值的目标直接省略（前端会显示 —）。
+        /// 与 <see cref="BuildBanks"/> 口径一致：先按当前模拟过滤，不适用该模拟的目标不报量级
+        /// （否则恐龙模拟下 evo/idea 槽位里残留的旧数字会被前端当成「熵 / 想法」渲染出来）。
         /// </summary>
         private string BuildBankLog10Map()
         {
+            CurrencyTable.SetSimHint(_simType);
             string[] targets = SplitTargets(_tapTargets);
             var parts = new List<string>(targets.Length);
             for (int i = 0; i < targets.Length; i++)
             {
+                if (!CurrencyTable.AppliesFor(targets[i], _simType))
+                {
+                    continue;
+                }
                 string text = FormatLog10(ReadBankSlotLog10(BankSlotOfTarget(targets[i])));
                 if (text.Length > 0)
                 {
@@ -2964,28 +3019,481 @@ namespace CtsAgent
         }
 
         /// <summary>
-        /// 拼装「当前模拟的货币及数量」，形如 "熵 1.61e168;想法 2.57e152;研究 3.14e40;恐龙 8.40e39"。
-        /// 名称由后端决定（前端只做分号切分，不再自己判断模拟类型）：
-        /// a=熵、b=想法，e/f 的含义随事件场景互换（与 <see cref="BankSlotOfTarget"/> 同一套规则）。
-        /// 取不到值的槽位整段省略；四槽全取不到时返回空串。
+        /// 拼装「当前模拟的货币及数量」，只输出**当前模拟适用**的货币：
+        ///   主进化 "熵 1.61e168;想法 2.57e152"
+        ///   恐龙   "突变 3.14e40;化石 8.40e39"
+        ///   超越   "星尘 …;能量 …;暗物质 …"
+        ///   事件   "币一 …;币二 …"（名字取活动数据的本地化译名）
+        /// 名称与适用集合全部由 <see cref="CurrencyTable"/> 从当前模拟推导（前端只按 ; 与最后一个空格切分）。
+        /// 取不到值的货币整段省略；全取不到返回空串。
         /// 输出只含名称、空格、数字与分号，绝不含引号/反斜杠/换行，故不会破坏 MiniJson 协议。
         /// </summary>
-        private static string BuildBanks()
+        private string BuildBanks()
         {
-            bool ev = IsEventScene();
-            // 顺序必须与 BankKeys = { "a", "b", "e", "f" } 一致。
-            string[] names = { "熵", "想法", ev ? "恐龙" : "研究", ev ? "研究" : "恐龙" };
-            var parts = new List<string>(names.Length);
-            for (int i = 0; i < BankKeys.Length; i++)
+            CurrencyTable.SetSimHint(_simType);
+            var parts = new List<string>(4);
+            for (int i = 0; i < AllTapTargets.Length; i++)
             {
-                string text = FormatLog10(ReadBankSlotLog10(BankKeys[i]));
+                string target = AllTapTargets[i];
+                string slot;
+                string name;
+                if (!CurrencyTable.TryGet(target, out slot, out name) || name.Length == 0)
+                {
+                    continue;
+                }
+                string text = FormatLog10(ReadBankSlotLog10(slot));
                 if (text.Length == 0)
                 {
                     continue;
                 }
-                parts.Add(names[i] + " " + text);
+                parts.Add(name + " " + text);
             }
             return string.Join(";", parts.ToArray());
+        }
+
+        /// <summary>把多选串翻成中文货币名（日志用），如 "evo,idea" → "熵/想法"。</summary>
+        private static string DescribeTargets(string csv)
+        {
+            if (string.IsNullOrEmpty(csv))
+            {
+                return "";
+            }
+            var parts = new List<string>(4);
+            foreach (string token in csv.Split(','))
+            {
+                string t = token.Trim().ToLowerInvariant();
+                if (t.Length == 0)
+                {
+                    continue;
+                }
+                string name = CurrencyTable.DisplayName(t);
+                parts.Add(name.Length > 0 ? name : t);
+            }
+            return string.Join("/", parts.ToArray());
+        }
+
+        /// <summary>
+        /// debugCurrency 的输出（只读）：一行诊断，形如
+        /// 货币诊断：仿真 主进化(main) · 数量 2 · 适用 evo,idea · evo=熵(a,1.61e168) idea=想法(b,2.57e152) sci=—(e,—) dino=—(f,—)
+        /// 取不到量级写 —，不适用的目标名写 —。
+        /// </summary>
+        private string DiagnoseCurrency()
+        {
+            string sim = _simType ?? "";
+            string applicable = CurrencyTable.ApplicableTargetsCsv();
+            var sb = new StringBuilder(256);
+            sb.Append("货币诊断：仿真 ").Append(DescribeSim(sim))
+              .Append('(').Append(sim.Length > 0 ? sim : "?").Append(')')
+              .Append(" · 数量 ").Append(CurrencyTable.CurrentCount().ToString(CultureInfo.InvariantCulture))
+              .Append(" · 适用 ").Append(applicable.Length > 0 ? applicable : "—")
+              .Append(" · ");
+            for (int i = 0; i < AllTapTargets.Length; i++)
+            {
+                string target = AllTapTargets[i];
+                string slot;
+                string name;
+                bool ok = CurrencyTable.TryGet(target, out slot, out name);
+                if (slot.Length == 0)
+                {
+                    slot = BankSlotOfTarget(target);
+                }
+                string level = FormatLog10(ReadBankSlotLog10(slot));
+                sb.Append(target).Append('=').Append(ok ? name : "—")
+                  .Append('(').Append(slot).Append(',')
+                  .Append(level.Length > 0 ? level : "—").Append(") ");
+            }
+            // 本次实际会点的目标：兜底（所选目标都不适用）时能一眼看出来点了哪个货币。
+            sb.Append("· 本次点击 → ").Append(CurrentTapTarget());
+            return sb.ToString().TrimEnd();
+        }
+
+        /// <summary>
+        /// 只读反射把一条活动数据打印所需的信息一次读齐（样例行与资产概况行共用，避免重复反射）。
+        /// 任何成员取不到都退化成空串/0/false/「未知」，绝不抛。
+        /// </summary>
+        private static EventDataSample ReadEventDataSample(object data, System.Collections.IList prefabs)
+        {
+            var snap = new EventDataSample();
+            snap.Name = DebugReadText(data, "LTE_Name").Trim();
+            snap.CurrencyCount = DebugReadInt(data, "currencyCount");
+            for (int k = 0; k < EventCurrencyKeyNames.Length; k++)
+            {
+                snap.Keys[k] = DebugReadText(data, EventCurrencyKeyNames[k]).Trim();
+                if (snap.Keys[k].Length > 0)
+                {
+                    snap.HasAnyKey = true;
+                }
+            }
+            for (int k = 0; k < EventSpriteMemberNames.Length; k++)
+            {
+                snap.Sprites[k] = DebugReadMember(data, EventSpriteMemberNames[k]) != null;
+                if (snap.Sprites[k])
+                {
+                    snap.HasAnySprite = true;
+                }
+            }
+            snap.HasTitle = DebugReadText(data, "titleTxt").Trim().Length > 0;
+            snap.HasSubject = DebugReadText(data, "subjectTxt").Trim().Length > 0;
+            snap.Prefab = PrefabStateOf(prefabs, snap.Name);
+            return snap;
+        }
+
+        /// <summary>四枚 Sprite 字段的有无串，形如「有有有无」（顺序同 EventSpriteMemberNames）。</summary>
+        private static string SpriteFlagsOf(EventDataSample snap)
+        {
+            var sb = new StringBuilder(snap.Sprites.Length);
+            for (int k = 0; k < snap.Sprites.Length; k++)
+            {
+                sb.Append(snap.Sprites[k] ? '有' : '无');
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// 图元（ltePrefabData）匹配：列表取不到为「图元未知」，取到但无 lteName 匹配为「图元无」。
+        /// 只读遍历，绝不抛。
+        /// </summary>
+        private static string PrefabStateOf(System.Collections.IList prefabs, string lteName)
+        {
+            if (prefabs == null)
+            {
+                return "图元未知";
+            }
+            if (lteName.Length == 0)
+            {
+                return "图元无";
+            }
+            try
+            {
+                for (int i = 0; i < prefabs.Count; i++)
+                {
+                    object p = prefabs[i];
+                    if (p == null)
+                    {
+                        continue;
+                    }
+                    if (string.Equals(DebugReadText(p, "lteName").Trim(), lteName, StringComparison.Ordinal))
+                    {
+                        return "图元有";
+                    }
+                }
+            }
+            catch
+            {
+                // 诊断用：遍历失败按「未知」处理
+                return "图元未知";
+            }
+            return "图元无";
+        }
+
+        /// <summary>活动数据里的货币 key 字段名，下标即第几号币（0 基）。</summary>
+        private static readonly string[] EventCurrencyKeyNames =
+            { "currencyOneKey", "currencyTwoKey", "currencyThreeKey", "currencyFourKey" };
+
+        /// <summary>活动数据样例里的币序中文标签（与 EventCurrencyKeyNames 对位）。</summary>
+        private static readonly string[] EventCurrencyLabels = { "一", "二", "三", "四" };
+
+        /// <summary>活动数据里四个币图标（Sprite）字段名，下标与 EventCurrencyKeyNames 对位。</summary>
+        private static readonly string[] EventSpriteMemberNames =
+            { "currencyOne", "currencyTwo", "currencyThree", "currencyFour" };
+
+        /// <summary>翻译链自检用的三个已知键（Calculator 与 TimeManager.ShowIdlePopup 都有调用点）。</summary>
+        private static readonly string[] TranslationSelfCheckKeys = { "d_entropy", "d_ideas", "w_welcome_back" };
+
+        /// <summary>
+        /// debugEventData 的输出（只读）：活动数据的真证据，用来核对「活动模拟货币名」的口径。
+        /// 每行形如：
+        /// 活动数据：共 137 个 · 当前 loadedData=有（3 种）
+        /// 活动数据样例：SummerEvent 币数 3 · 一 evt_currency_1 → 夏日贝壳（命中） · 二 evt_currency_2 → 珍珠（命中）
+        /// 翻译为空或等于 key 记为「未命中」；masterLteData / lteData 取不到只打印一行不可用。
+        /// 末尾固定追加「翻译链自检」一行（不可用分支同样打印），给 I2.Loc 反射链留实机证据。
+        /// 全部反射读取并包在 try/catch 里，绝不抛异常；不切场景、不改存档、不写 ConfigEntry。
+        /// </summary>
+        /// <summary>debugEventData 单条活动的只读快照：一次反射读齐，供样例行与资产概况行复用（不重复反射）。</summary>
+        private sealed class EventDataSample
+        {
+            public string Name = "";
+            public int CurrencyCount;
+            public string[] Keys = new string[EventCurrencyKeyNames.Length];
+            public bool[] Sprites = new bool[EventSpriteMemberNames.Length];
+            public bool HasAnyKey;
+            public bool HasAnySprite;
+            public bool HasTitle;
+            public bool HasSubject;
+            public string Prefab = "图元未知";
+        }
+
+        private static string DiagnoseEventData(int maxSamples)
+        {
+            var lines = new List<string>(maxSamples + 2);
+            try
+            {
+                object server = GetSingletonInstance("LteServer");
+                object master = DebugReadMember(server, "masterLteData");
+                if (master == null)
+                {
+                    lines.Add("活动数据：不可用（masterLteData=null）");
+                    AppendTranslationSelfCheck(lines);
+                    return string.Join(((char)10).ToString(), lines.ToArray());
+                }
+
+                // lteData 是 List<LTEData>（不是数组）：先按 IList 取，取不到再回落 Array。
+                System.Collections.IList all = DebugReadList(master, "lteData");
+                if (all == null)
+                {
+                    lines.Add("活动数据：不可用（lteData=null）");
+                    AppendTranslationSelfCheck(lines);
+                    return string.Join(((char)10).ToString(), lines.ToArray());
+                }
+
+                // ltePrefabData 在循环外取一次复用；取不到为 null，图元状态一律打「未知」。
+                System.Collections.IList prefabs = DebugReadList(master, "ltePrefabData");
+
+                var samples = new List<EventDataSample>(maxSamples);
+                int named = 0;
+                int withCurrency = 0;
+                int keylessButSprite = 0;
+                for (int i = 0; i < all.Count; i++)
+                {
+                    object data = all[i];
+                    if (data == null)
+                    {
+                        continue;
+                    }
+                    EventDataSample snap = ReadEventDataSample(data, prefabs);
+                    if (snap.Name.Length == 0)
+                    {
+                        continue;
+                    }
+                    named++;
+                    if (snap.CurrencyCount > 0)
+                    {
+                        withCurrency++;
+                    }
+                    if (snap.CurrencyCount <= 0 && !snap.HasAnyKey && snap.HasAnySprite)
+                    {
+                        keylessButSprite++;
+                    }
+                    if (samples.Count < maxSamples)
+                    {
+                        samples.Add(snap);
+                    }
+                }
+
+                object loaded = DebugReadMember(server, "loadedData");
+                var head = new StringBuilder(96);
+                head.Append("活动数据：共 ").Append(named.ToString(CultureInfo.InvariantCulture)).Append(" 个 · 当前 loadedData=");
+                if (loaded == null)
+                {
+                    head.Append("无");
+                }
+                else
+                {
+                    int count = DebugReadInt(loaded, "currencyCount");
+                    if (count <= 0)
+                    {
+                        count = CountEventCurrencies(loaded);
+                    }
+                    head.Append("有（").Append(count.ToString(CultureInfo.InvariantCulture)).Append(" 种）");
+                }
+                lines.Add(head.ToString());
+
+                for (int i = 0; i < samples.Count; i++)
+                {
+                    EventDataSample snap = samples[i];
+                    var sb = new StringBuilder(260);
+                    sb.Append("活动数据样例：").Append(snap.Name)
+                      .Append(" 币数 ").Append(snap.CurrencyCount.ToString(CultureInfo.InvariantCulture));
+                    bool any = false;
+                    for (int k = 0; k < snap.Keys.Length; k++)
+                    {
+                        string key = snap.Keys[k];
+                        if (key.Length == 0)
+                        {
+                            continue;
+                        }
+                        string name = CurrencyTable.TranslateKeyForDiagnostics(key);
+                        sb.Append(" · ").Append(EventCurrencyLabels[k]).Append(' ').Append(key)
+                          .Append(" → ").Append(name.Length > 0 ? name : "—")
+                          .Append(name.Length > 0 ? "（命中）" : "（未命中）");
+                        any = true;
+                    }
+                    if (!any)
+                    {
+                        sb.Append(" · 四枚货币 key 全为空");
+                    }
+                    sb.Append(" · sprite ").Append(SpriteFlagsOf(snap));
+                    sb.Append(" · 标题").Append(snap.HasTitle ? "有" : "无")
+                      .Append("/内容").Append(snap.HasSubject ? "有" : "无");
+                    sb.Append(" · ").Append(snap.Prefab);
+                    lines.Add(sb.ToString());
+                }
+
+                if (samples.Count == 0)
+                {
+                    lines.Add("活动数据样例：无（LTE_Name 全为空）");
+                }
+
+                var sum = new StringBuilder(160);
+                sum.Append("活动资产概况：条目 ").Append(named.ToString(CultureInfo.InvariantCulture))
+                   .Append(" · currencyCount>0 的 ").Append(withCurrency.ToString(CultureInfo.InvariantCulture))
+                   .Append(" · 四枚 key 全空但 sprite 非空的 ").Append(keylessButSprite.ToString(CultureInfo.InvariantCulture))
+                   .Append(" · ltePrefabData 条目 ")
+                   .Append(prefabs == null ? "—" : prefabs.Count.ToString(CultureInfo.InvariantCulture));
+                lines.Add(sum.ToString());
+            }
+            catch (Exception e)
+            {
+                lines.Add("活动数据：不可用（" + (e.InnerException?.Message ?? e.Message) + "）");
+            }
+            AppendTranslationSelfCheck(lines);
+            return string.Join(((char)10).ToString(), lines.ToArray());
+        }
+
+        /// <summary>
+        /// 翻译链自检：用 CurrencyTable 的 GetTranslation 反射链翻三个已知键，判断活动分支之外那条
+        /// I2.Loc 反射链是否真的通。无论什么情况都只追加 1~2 行，绝不抛。
+        /// 形如：翻译链自检：d_entropy → 熵（命中） · d_ideas → 想法（命中） · w_welcome_back → 欢迎回来（命中）
+        /// </summary>
+        private static void AppendTranslationSelfCheck(List<string> lines)
+        {
+            if (lines == null)
+            {
+                return;
+            }
+            try
+            {
+                var sb = new StringBuilder(160);
+                sb.Append("翻译链自检：");
+                int hit = 0;
+                for (int i = 0; i < TranslationSelfCheckKeys.Length; i++)
+                {
+                    string key = TranslationSelfCheckKeys[i];
+                    string name = (CurrencyTable.TranslateKeyForDiagnostics(key) ?? "").Trim();
+                    bool ok = name.Length > 0 && !string.Equals(name, key, StringComparison.Ordinal);
+                    if (ok)
+                    {
+                        hit++;
+                    }
+                    if (i > 0)
+                    {
+                        sb.Append(" · ");
+                    }
+                    sb.Append(key).Append(" → ").Append(name.Length > 0 ? name : "—")
+                      .Append(ok ? "（命中）" : "（未命中）");
+                }
+                lines.Add(sb.ToString());
+                if (hit == 0)
+                {
+                    lines.Add("翻译链自检：I2.Loc 反射未命中（CurrencyTable 的 GetTranslation 反射失败）");
+                }
+            }
+            catch (Exception e)
+            {
+                lines.Add("翻译链自检：不可用（" + (e.InnerException?.Message ?? e.Message) + "）");
+            }
+        }
+
+        /// <summary>
+        /// 只读反射取列表成员：List&lt;T&gt; 等直接按 IList 用；非 IList 的数组兜底拷成 List&lt;object&gt;。
+        /// 取不到返回 null（诊断用，绝不抛）。
+        /// </summary>
+        private static System.Collections.IList DebugReadList(object owner, string name)
+        {
+            object v = DebugReadMember(owner, name);
+            if (v == null)
+            {
+                return null;
+            }
+            System.Collections.IList list = v as System.Collections.IList;
+            if (list != null)
+            {
+                return list;
+            }
+            Array arr = v as Array;
+            if (arr == null)
+            {
+                return null;
+            }
+            var copy = new List<object>(arr.Length);
+            for (int i = 0; i < arr.Length; i++)
+            {
+                copy.Add(arr.GetValue(i));
+            }
+            return copy;
+        }
+
+        /// <summary>活动数据的货币 key 有几个非空（currencyCount 取不到时的兜底）。</summary>
+        private static int CountEventCurrencies(object data)
+        {
+            int n = 0;
+            for (int k = 0; k < EventCurrencyKeyNames.Length; k++)
+            {
+                if (DebugReadText(data, EventCurrencyKeyNames[k]).Trim().Length > 0)
+                {
+                    n++;
+                }
+            }
+            return n;
+        }
+
+        /// <summary>只读反射取成员：沿继承链先字段后属性，取不到返回 null（诊断用，绝不抛）。</summary>
+        private static object DebugReadMember(object owner, string name)
+        {
+            if (owner == null || string.IsNullOrEmpty(name))
+            {
+                return null;
+            }
+            try
+            {
+                var t = owner.GetType();
+                while (t != null && t != typeof(object))
+                {
+                    var f = t.GetField(name, BindingFlags.Public | BindingFlags.NonPublic |
+                        BindingFlags.Instance | BindingFlags.DeclaredOnly);
+                    if (f != null)
+                    {
+                        return f.GetValue(owner);
+                    }
+                    var p = t.GetProperty(name, BindingFlags.Public | BindingFlags.NonPublic |
+                        BindingFlags.Instance | BindingFlags.DeclaredOnly);
+                    if (p != null)
+                    {
+                        return p.GetValue(owner, null);
+                    }
+                    t = t.BaseType;
+                }
+            }
+            catch
+            {
+                // 诊断用：取不到就当没有
+            }
+            return null;
+        }
+
+        /// <summary>诊断读字符串成员；取不到返回空串。</summary>
+        private static string DebugReadText(object owner, string name)
+        {
+            object v = DebugReadMember(owner, name);
+            return v as string ?? "";
+        }
+
+        /// <summary>诊断读整型成员；取不到返回 0。</summary>
+        private static int DebugReadInt(object owner, string name)
+        {
+            object v = DebugReadMember(owner, name);
+            if (v == null)
+            {
+                return 0;
+            }
+            try
+            {
+                return Convert.ToInt32(v, CultureInfo.InvariantCulture);
+            }
+            catch
+            {
+                return 0;
+            }
         }
 
         /// <summary>可选的点击目标全集（顺序即界面顺序，也是轮转顺序）。</summary>
@@ -3076,7 +3584,8 @@ namespace CtsAgent
         /// <summary>
         /// 取「本次要点击的目标」：多选轮转 + 按当前仿真过滤非适用货币。
         /// 游标在每次调用时前进一格，保证多选时各货币被均匀点击。
-        /// 若所选目标全部不适用于当前仿真，返回 null（调用方跳过本次点击）。
+        /// 若所选目标全部不适用于当前仿真，兜底改点「当前仿真第一个适用的货币」
+        /// （不改用户选择、不推进游标，只节流记一条日志）；连兜底都取不到时才返回 null（调用方跳过本次点击）。
         /// </summary>
         private string NextValidTarget()
         {
@@ -3096,7 +3605,44 @@ namespace CtsAgent
                     return cand;
                 }
             }
-            return null;
+
+            // 循环里一个都没匹配上：兜底到当前仿真第一个适用的货币。
+            // 用户的点击目标与游标都不动（换回适用仿真后自然恢复原选择），只临时改点。
+            string fb = CurrencyTable.FirstApplicable(sim);
+            if (fb.Length == 0)
+            {
+                return null;
+            }
+            LogFallbackTap(sim, fb);
+            return fb;
+        }
+
+        /// <summary>
+        /// 「所选目标都不适用于当前仿真，已自动改点」的节流日志。
+        /// 同一仿真 + 同一兜底目标在 <see cref="FallbackLogIntervalMs"/> 内只打一次；
+        /// 换仿真或换目标立刻可以再打，0.5s 采样里频繁走到兜底也不会刷屏。
+        /// </summary>
+        private void LogFallbackTap(string sim, string fb)
+        {
+            int now = Environment.TickCount;
+            uint elapsed = unchecked((uint)(now - _fallbackLogTick));
+            if (string.Equals(_fallbackLogSim, sim, StringComparison.Ordinal) &&
+                string.Equals(_fallbackLogTarget, fb, StringComparison.Ordinal) &&
+                elapsed < (uint)FallbackLogIntervalMs)
+            {
+                return;
+            }
+            _fallbackLogSim = sim;
+            _fallbackLogTarget = fb;
+            _fallbackLogTick = now;
+
+            string name = CurrencyTable.DisplayName(fb);
+            if (string.IsNullOrEmpty(name))
+            {
+                name = fb;
+            }
+            Log.LogInfo("[CTS Agent] 自动点击 → 所选目标（" + _tapTargets + "）都不适用于当前仿真 " +
+                        DescribeSim(sim) + "(" + sim + ")，改点 " + name);
         }
 
         /// <summary>「当前该点的目标」（只读，不推进游标），供状态回报显示量级。</summary>
@@ -3115,33 +3661,20 @@ namespace CtsAgent
                     return cand;
                 }
             }
-            return all[0];
+            // 兜底：所选目标全都不适用时，显示量级也跟随「当前仿真第一个适用的货币」（只读，不推进游标）。
+            string fb = CurrencyTable.FirstApplicable(sim);
+            return fb.Length > 0 ? fb : all[0];
         }
 
         /// <summary>
-        /// 某目标货币是否适用于给定仿真类型。依据 Calculator.UpdateStat()
-        /// （recon/Calculator.cs:1424-1456）——游戏自己也只在对应仿真下把该槽位算进统计：
-        ///   主进化：a(熵) / b(理念)
-        ///   恐龙  ：f(化石) / e(突变)
-        ///   超越  ：a(星尘) / b(能量) / e(暗物质)
-        ///   事件  ：a / b
-        /// 注意 evo 在三种非事件仿真下都有效（主进化=熵、恐龙/超越下 a 槽另有用途）。
+        /// 某目标货币是否适用于给定仿真类型。口径全部来自 <see cref="CurrencyTable"/>（依据
+        /// Calculator.UpdateStat()：main a/b、dino e/f、beyond a/b/e、event 前 N 个活动币）。
+        /// 未知 / invalid 仿真一律 true（不过滤）——NextValidTarget() / CurrentTapTarget() 依赖这一点
+        /// 避免开局几帧完全点不动。
         /// </summary>
         internal static bool TargetAppliesToSim(string target, string sim)
         {
-            switch (sim)
-            {
-                case "main":
-                    return target == "evo" || target == "idea";
-                case "dino":
-                    return target == "sci" || target == "dino";
-                case "beyond":
-                    return target == "evo" || target == "idea" || target == "sci";
-                case "event":
-                    return target == "evo" || target == "idea";
-                default:
-                    return true; // invalid / 未知：不过滤
-            }
+            return CurrencyTable.AppliesFor(target, sim);
         }
 
         /// <summary>仿真类型的可读名（日志用）。</summary>

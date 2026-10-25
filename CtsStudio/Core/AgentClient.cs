@@ -422,6 +422,10 @@ namespace CtsStudio.Core
             // 「统计」页要用的两个字段：同样先给默认值，解析失败时前端也不必判空。
             obj["banks"] = "";
             obj["logits"] = 0;
+            // 货币口径（名字 / 适用集合 / 个数）：同样先给默认值，插件侧取不到也不会让前端判空。
+            obj["currencyNames"] = "";
+            obj["currencyApplicable"] = "";
+            obj["currencyCount"] = 0;
 
             JsonObject src = null;
             if (!string.IsNullOrWhiteSpace(responseLine))
@@ -455,6 +459,9 @@ namespace CtsStudio.Core
                 Copy(src, obj, "tapTargets");
                 Copy(src, obj, "simType");
                 Copy(src, obj, "simSkips");
+                Copy(src, obj, "currencyNames");
+                Copy(src, obj, "currencyApplicable");
+                Copy(src, obj, "currencyCount");
                 Copy(src, obj, "version");
 
                 // 自动领奖励（加速 / 机器人 / 离线奖励）
@@ -553,6 +560,10 @@ namespace CtsStudio.Core
                 // 「统计」页：断开时清空货币/罗吉特，避免显示上一次连接的残留数值
                 ["banks"] = "",
                 ["logits"] = 0,
+                // 断开时货币口径同样清空
+                ["currencyNames"] = "",
+                ["currencyApplicable"] = "",
+                ["currencyCount"] = 0,
 
                 // 自动奖励：断开时全部归零/关闭，前端据此显示「未知」而不是残留旧值
                 ["autoBoost"] = "off",

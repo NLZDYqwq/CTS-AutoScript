@@ -150,6 +150,19 @@ namespace CtsAgent
         public string SimType = "";
         /// <summary>因「所选目标全部不属于当前仿真」而跳过的点击次数。</summary>
         public long SimSkips;
+        /// <summary>
+        /// 当前模拟下四个点击目标各自对应的货币名（**永远四个键都在**），形如
+        /// "evo=熵,idea=想法,sci=突变,dino=化石"；不适用的目标也给当前模拟下该槽位的名字，
+        /// 取不到时回落静态中文默认值。前端只做切分，不自己判断模拟类型。
+        /// </summary>
+        public string CurrencyNames = "";
+        /// <summary>
+        /// 当前模拟适用的点击目标集合（逗号分隔）：main→"evo,idea"，dino→"sci,dino"，
+        /// beyond→"evo,idea,sci"，event→前 N 个活动币，未知→空串。
+        /// </summary>
+        public string CurrencyApplicable = "";
+        /// <summary>当前模拟的货币种数：main=2 / dino=2 / beyond=3 / event=1..4 / 取不到=0。</summary>
+        public int CurrencyCount;
         public string Version = "1.0.0";
 
         // ---- 自动领奖励（加速 / 机器人 / 离线奖励）----
@@ -291,6 +304,9 @@ namespace CtsAgent
             c.TapTargets = TapTargets;
             c.SimType = SimType;
             c.SimSkips = SimSkips;
+            c.CurrencyNames = CurrencyNames;
+            c.CurrencyApplicable = CurrencyApplicable;
+            c.CurrencyCount = CurrencyCount;
             c.Version = Version;
             c.AutoBoost = AutoBoost;
             c.AutoNanobot = AutoNanobot;
@@ -766,6 +782,9 @@ namespace CtsAgent
             sb.Append(",\"tapTargets\":").Append(MiniJson.Quote(s.TapTargets ?? "evo"));
             sb.Append(",\"simType\":").Append(MiniJson.Quote(s.SimType ?? ""));
             sb.Append(",\"simSkips\":").Append(s.SimSkips.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"currencyNames\":").Append(MiniJson.Quote(s.CurrencyNames ?? ""));
+            sb.Append(",\"currencyApplicable\":").Append(MiniJson.Quote(s.CurrencyApplicable ?? ""));
+            sb.Append(",\"currencyCount\":").Append(s.CurrencyCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"version\":").Append(MiniJson.Quote(_version));
             sb.Append(",\"autoBoost\":").Append(MiniJson.Quote(s.AutoBoost ?? "off"));
             sb.Append(",\"autoNanobot\":").Append(MiniJson.Quote(s.AutoNanobot ?? "off"));
