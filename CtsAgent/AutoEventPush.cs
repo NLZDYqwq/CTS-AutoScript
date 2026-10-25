@@ -23,6 +23,9 @@ namespace CtsAgent
         private const float WarnLogSeconds = 60f;
         private const int MaxCandidateRollouts = 24;
         private const int MaxBuysPerTick = 1;
+        private const int MaxGeneratorBuys = 50;          // 每个生成器（物品）单次推演最多买 50 次
+        private const int MaxGeneratorCandidates = 24;    // 决策时最多评估 24 个生成器（按回本时间升序取）
+        private const float ItemLogSeconds = 5f;          // 同一物品的购买日志节流
         private const double TimeCap = 1e12;
         private const double RolloutUnreachable = 1e11;
         private const double NegInf = -1e9;          // -inf 哨兵（log10 空间）
@@ -44,6 +47,10 @@ namespace CtsAgent
             public string IncomeSrc = "none";   // 产量来源（output / base×mult / …），只用于诊断
             public bool Locked;
             public bool InGoal;
+            public bool TargetEligible;         // 属于面板目标口径（只有它进清空进度的分母）
+            public bool Repeatable;             // 生成器：可反复购买
+            public int RepeatLeft;              // 生成器剩余可买次数（快照值，单个推演内最多 MaxGeneratorBuys）
+            public double PaybackLog = double.PositiveInfinity;  // 回本时间 log10(秒) = costLog - UnitIncomeLog
         }
 
         /// <summary>
@@ -53,8 +60,10 @@ namespace CtsAgent
         internal struct RolloutResult
         {
             public double Seconds;   // 清空全部剩余目标的秒数；TimeCap = 不可估算
-            public int Bought;       // 本次推演实际买下的步数
+            public int Bought;       // 本次推演买下的「目标节点」数（生成器购买不推进度，单独记在 GenBuys）
             public int Left;         // 推演结束时仍未清空的项数
+            public int GenBuys;      // 本次推演买下的生成器（物品）次数
+            public double Baseline;  // 回本收手的门槛：不买任何生成器、纯等收入买完目标的推演用时（秒）
             public bool Estimable { get { return Seconds < TimeCap; } }
         }
 
@@ -71,6 +80,17 @@ namespace CtsAgent
             public double[] UnitIncome = new double[0];  // 每买 1 件增加的每秒收入（log10）
             public int[][] SlotNodes = new int[][] { new int[0], new int[0], new int[0], new int[0] };
             public double[] ScratchCost = new double[0];
+            public int[] RepeatInit = new int[0];        // 每节点可反复购买次数（生成器 = MaxGeneratorBuys，其余 0）
+            public int[] Repeat = new int[0];            // 推演内剩余次数（scratch，每次 Rollout 从 RepeatInit 重置）
+            // 基准推演（不买生成器）用的 scratch 副本：算「剩余待完成总时长」时不能污染调用方传进来的数组
+            public readonly double[] BaseBanks = new double[4];
+            public readonly double[] BaseIncome = new double[4];
+            public bool[] BaseRemain = new bool[0];
+
+            public void EnsureBaselineScratch(int n)
+            {
+                if (BaseRemain.Length < n) BaseRemain = new bool[n];
+            }
             public readonly int[] BestIdx = new int[4];
             public readonly double[] BestLog = new double[4];
         }
@@ -115,6 +135,16 @@ namespace CtsAgent
         private readonly List<int> _candIdx = new List<int>();
         private readonly List<double> _candTime = new List<double>();
         private readonly List<int> _candOrder = new List<int>();
+
+        // ---- 生成器（物品）----
+        private int _genCount;                 // 快照里的生成器条数（诊断用）
+        private double _genWindowSeconds = double.NaN;  // 本轮回本收手门槛：剩余待完成总时长
+        private int _decisionTargetCount;      // 本轮决策里的目标候选数
+        private int _decisionGenCount;         // 本轮决策里的生成器候选数
+        private readonly List<int> _genCandIdx = new List<int>();
+        private readonly List<double> _genCandPayback = new List<double>();
+        private readonly Dictionary<string, float> _itemLogAt = new Dictionary<string, float>();
+        public int ItemBuys;                   // 本次开启以来买下的物品次数（诊断/日志计数）
 
         private float _decisionTimer;
         private float _buyLogTimer = BuyLogSeconds;
@@ -250,6 +280,10 @@ namespace CtsAgent
             _decisionWait = wait.Seconds;
             _decisionWaitBought = wait.Bought;
             _decisionWaitLeft = wait.Left;
+            // 回本收手门槛：本轮所有候选共用同一个「剩余待完成总时长」
+            // = 基准推演（一件生成器都不买、纯等收入买完目标）的用时。
+            _genWindowSeconds = wait.Baseline;
+            if (double.IsNaN(_genWindowSeconds)) _genWindowSeconds = wait.Seconds;
 
             // 候选 = 属于 goal（已锁节点在快照里就被剔除）&& 现在够钱买
             _candIdx.Clear();
@@ -281,6 +315,10 @@ namespace CtsAgent
                 _candIdx.Clear();
                 _candIdx.AddRange(keep);
             }
+
+            // 目标候选排在前面，生成器（物品）候选追加在后面：两类的推演结果在同一个循环里比较
+            _decisionTargetCount = _candIdx.Count;
+            AppendGeneratorCandidates(_genWindowSeconds);
 
             for (int k = 0; k < _candIdx.Count; k++)
             {
@@ -320,7 +358,10 @@ namespace CtsAgent
             if (buyNow && _decisionIndex >= 0)
             {
                 Node node = _nodes[_decisionIndex];
-                Plan = (_decisionFallback ? "买它（兜底·推演不可估算）：" : "买它：") + node.Id + "(" + node.Name + ")";
+                if (node.InGoal)
+                    Plan = (_decisionFallback ? "买它（兜底·推演不可估算）：" : "买它：") + node.Id + "(" + node.Name + ")";
+                else
+                    Plan = "买物品（回本 " + FormatPayback(node.PaybackLog) + " 秒）：" + node.Id + "(" + node.Name + ")";
             }
             else
             {
@@ -345,9 +386,15 @@ namespace CtsAgent
             if (!allowBuy || _decisionIndex < 0) return;
 
             Node target = _nodes[_decisionIndex];
+            bool isGenerator = !target.InGoal;   // 不是待完成目标 → 这一买只是提速的生成器
             if (DryRun)
             {
-                if (_buyLogTimer >= BuyLogSeconds)
+                if (isGenerator)
+                {
+                    Log("干跑：本会买物品 " + target.Id + "(" + target.Name + ") · 回本 " + FormatPayback(target.PaybackLog) +
+                        " 秒 · 剩 " + _goalCount + " 项目标 · 预计 " + Eta);
+                }
+                else if (_buyLogTimer >= BuyLogSeconds)
                 {
                     _buyLogTimer = 0f;
                     Log("干跑：本会买 " + target.Id + "(" + target.Name + ") · 剩 " + _goalCount + " 项 · 预计 " + Eta);
@@ -357,14 +404,77 @@ namespace CtsAgent
 
             if (Buy(target))
             {
-                if (_goalCount > 0) _goalCount--;
-                Bought = Total - _goalCount;
-                if (_buyLogTimer >= BuyLogSeconds)
+                if (isGenerator)
                 {
-                    _buyLogTimer = 0f;
-                    Log("活动推图 → 买下 " + target.Id + "(" + target.Name + ") · 剩 " + _goalCount + " 项 · 预计 " + Eta);
+                    // 物品不推进度：_goalCount / Bought / Total 一个都不动
+                    ItemBuys++;
+                    if (ItemLogAllowed(target.Id, _runSeconds))
+                        Log("活动推图 → 买物品：" + target.Id + "(" + target.Name + ") · 回本 " + FormatPayback(target.PaybackLog) +
+                            " 秒 · 剩 " + _goalCount + " 项目标");
+                }
+                else
+                {
+                    if (_goalCount > 0) _goalCount--;
+                    Bought = Total - _goalCount;
+                    if (_buyLogTimer >= BuyLogSeconds)
+                    {
+                        _buyLogTimer = 0f;
+                        Log("活动推图 → 买下 " + target.Id + "(" + target.Name + ") · 剩 " + _goalCount + " 项 · 预计 " + Eta);
+                    }
                 }
             }
+        }
+
+        // 生成器候选（物品）：够钱 && 可重复 && 回本时间短于剩余总时长 && 单次推演还剩次数，
+        // 按回本时间升序最多取 MaxGeneratorCandidates 个（控制单 tick 耗时）。
+        // 已经是待完成目标的条目在这里跳过：它先按目标买 1 次，买完之后（InGoal=false）才以生成器身份出现。
+        private void AppendGeneratorCandidates(double windowSeconds)
+        {
+            _genCandIdx.Clear();
+            _genCandPayback.Clear();
+            _decisionGenCount = 0;
+            if (_genCount <= 0) return;
+
+            // 回本收手：门槛 =「剩余待完成总时长」的 log10 秒；回本秒数 = 10^(costLog - unitIncLog)
+            double windowLog = GenLimitLog(windowSeconds, 0);
+            for (int i = 0; i < _nodes.Length; i++)
+            {
+                Node node = _nodes[i];
+                if (!node.Repeatable || node.Locked || node.InGoal) continue;
+                if (!(node.PaybackLog < windowLog)) continue;
+                if (_banks[node.SlotIdx] < node.CostLog) continue;
+                _genCandIdx.Add(i);
+                _genCandPayback.Add(node.PaybackLog);
+            }
+            _decisionGenCount = _genCandIdx.Count;
+            if (_decisionGenCount <= 0) return;
+
+            int take = _decisionGenCount < MaxGeneratorCandidates ? _decisionGenCount : MaxGeneratorCandidates;
+            _candOrder.Clear();
+            for (int k = 0; k < _genCandIdx.Count; k++) _candOrder.Add(k);
+            if (_candOrder.Count > 1) _candOrder.Sort((x, y) => _genCandPayback[x].CompareTo(_genCandPayback[y]));
+            for (int k = 0; k < take; k++) _candIdx.Add(_genCandIdx[_candOrder[k]]);
+        }
+
+        /// <summary>回本时间（log10 秒）→ 人读的秒数文本。</summary>
+        internal static string FormatPayback(double paybackLog)
+        {
+            if (double.IsNaN(paybackLog)) return "?";
+            if (paybackLog > 12.0) return "∞";
+            double sec = Math.Pow(10, paybackLog);
+            if (sec >= 1e6) return sec.ToString("0.0e+0", CultureInfo.InvariantCulture);
+            if (sec >= 100) return sec.ToString("0", CultureInfo.InvariantCulture);
+            if (sec >= 10) return sec.ToString("0.0", CultureInfo.InvariantCulture);
+            return sec.ToString("0.00", CultureInfo.InvariantCulture);
+        }
+
+        // 同一物品的日志节流：ItemLogSeconds 内最多一条
+        private bool ItemLogAllowed(string id, double now)
+        {
+            float last;
+            if (id != null && _itemLogAt.TryGetValue(id, out last) && now - last < ItemLogSeconds) return false;
+            if (id != null) _itemLogAt[id] = (float)now;
+            return true;
         }
 
         private int NextGoalByArrival()
@@ -452,10 +562,8 @@ namespace CtsAgent
                     }
                 }
 
-                // 候选目标口径与 EventResearchStore 面板一致
-                if (category == "STAT") continue;
-                if (nodeType != "BASE") continue;
-                if (category != "RESEARCH" && category != "TROPHY") continue;
+                // 目标口径与 EventResearchStore 面板一致：BASE 且 category ∈ {RESEARCH,TROPHY}
+                bool targetEligible = IsTargetNode(nodeType, category);
 
                 // 已锁节点永远买不到。若把它们留在目标域里，Rollout 的 remaining 就永远清不空：
                 // 推演会在 TimeCap 上返回、_decisionWait 与所有 RolloutAfterBuy 都变成 TimeCap、
@@ -465,7 +573,7 @@ namespace CtsAgent
                 bool locked = ReadLocked(itemType, item);
                 if (locked)
                 {
-                    if (owned < 0.5) _lockedExcluded++;
+                    if (owned < 0.5 && targetEligible) _lockedExcluded++;
                     continue;
                 }
 
@@ -480,6 +588,12 @@ namespace CtsAgent
                     if (l > costLog) { costLog = l; slotIdx = s; }
                 }
 
+                // 生成器（物品）口径：cost 落在 a/b/e/f 某一槽 且 类别不是被排除的那几类。
+                // 生成器允许与面板节点重叠（活动里的生成器本身就是 RESEARCH 面板节点）：
+                // 这种条目先作为目标买 1 次，之后仍然作为生成器反复买。
+                bool genCandidate = costLog > NegInf && GeneratorCategoryAllowed(category);
+                if (!targetEligible && !genCandidate) continue;
+
                 var node = new Node();
                 node.Item = item;
                 node.Id = key;
@@ -488,19 +602,35 @@ namespace CtsAgent
                 node.NodeType = nodeType;
                 node.SlotIdx = slotIdx;
                 node.CostLog = costLog;
+                node.Locked = locked;
+                node.TargetEligible = targetEligible;
+                node.InGoal = targetEligible && IncludeInGoal(locked, owned);
                 double mult = ReadNumber(itemType, item, "multiplier");
                 node.Mult = mult > 1.0 ? mult : 1.15;
-                node.Locked = locked;
-                node.InGoal = IncludeInGoal(locked, owned);
                 node.UnitIncomeLog = UnitIncomeLog(itemType, item, slotIdx, owned, out node.IncomeSrc);
+                // 生成器必须能算出「每买 1 件增加多少收入」，否则没法算回本时间，只当普通目标
+                node.Repeatable = genCandidate && node.UnitIncomeLog > NegInf;
+                node.RepeatLeft = node.Repeatable ? MaxGeneratorBuys : 0;
+                node.PaybackLog = node.UnitIncomeLog > NegInf
+                    ? node.CostLog - node.UnitIncomeLog
+                    : double.PositiveInfinity;
 
                 _nodeList.Add(node);
                 if (node.InGoal) _goalCount++;
             }
 
-            // Total = 当前「未锁」的候选节点总数（清空进度的分母），Bought = Total - _goalCount。
+            // Total = 当前「未锁」的候选目标节点总数（清空进度的分母），Bought = Total - _goalCount。
+            // 生成器（物品）只提速、不增进度，所以绝不能计入分母。
             // 进度会随解锁而增长，这是口径上可接受的（Diagnose 里单独打印被锁排除的项数）。
-            Total = _nodeList.Count;
+            int total = 0;
+            _genCount = 0;
+            for (int i = 0; i < _nodeList.Count; i++)
+            {
+                Node nd = _nodeList[i];
+                if (nd.TargetEligible) total++;
+                if (nd.Repeatable) _genCount++;
+            }
+            Total = total;
             _nodes = _nodeList.ToArray();
             EnsureScratch(_nodes.Length);
 
@@ -526,6 +656,33 @@ namespace CtsAgent
             return !locked && owned < 0.5;
         }
 
+        /// <summary>目标口径（清空进度只算这些）：BASE 节点，且 category ∈ {RESEARCH, TROPHY}。</summary>
+        internal static bool IsTargetNode(string nodeType, string category)
+        {
+            if (nodeType != "BASE") return false;
+            return category == "RESEARCH" || category == "TROPHY";
+        }
+
+        /// <summary>
+        /// 生成器（物品）类别白名单的反面：这些类别要么不是货币产出条目，要么没有可重复购买的语义，
+        /// 一律当不了生成器。其余类别（含 RESEARCH/TROPHY 面板节点）都可以。
+        /// </summary>
+        internal static bool GeneratorCategoryAllowed(string category)
+        {
+            if (string.IsNullOrEmpty(category)) return false;
+            switch (category.ToUpperInvariant())
+            {
+                case "ASCENSION":
+                case "NONE":
+                case "STAT":
+                case "ACHIEVEMENT":
+                case "GAME_STATE":
+                case "STORE":
+                    return false;
+            }
+            return true;
+        }
+
         private void EnsureScratch(int n)
         {
             if (_remain.Length < n) _remain = new bool[n];
@@ -546,6 +703,11 @@ namespace CtsAgent
                 m.SlotOf = new int[n];
                 m.ScratchCost = new double[n];
             }
+            if (m.RepeatInit.Length < n)
+            {
+                m.RepeatInit = new int[n];
+                m.Repeat = new int[n];
+            }
             var bySlot = new List<int>[4];
             for (int s = 0; s < 4; s++) bySlot[s] = new List<int>();
             for (int i = 0; i < n; i++)
@@ -555,6 +717,7 @@ namespace CtsAgent
                 m.SlotOf[i] = node.SlotIdx;
                 m.MultLog[i] = Math.Log10(node.Mult > 1.0 ? node.Mult : 1.15);
                 m.UnitIncome[i] = node.UnitIncomeLog;
+                m.RepeatInit[i] = node.Repeatable ? MaxGeneratorBuys : 0;
                 bySlot[node.SlotIdx].Add(i);
             }
             for (int s = 0; s < 4; s++) m.SlotNodes[s] = bySlot[s].ToArray();
@@ -736,9 +899,12 @@ namespace CtsAgent
             Array.Copy(_banks, _banksScratch, 4);
             Array.Copy(_income, _incomeScratch, 4);
             Array.Copy(_remain, _remainScratch, n);
-            return Rollout(_model, _banksScratch, _incomeScratch, _remainScratch, _goalCount);
+            // 传 NaN：让 Rollout 自己先算一次「不买生成器」的基准推演，把它的用时当作回本收手的门槛
+            return Rollout(_model, _banksScratch, _incomeScratch, _remainScratch, _goalCount, -1, double.NaN);
         }
 
+        // 候选推演：把「现在买下 cand」这一动作落进去，再推演剩余部分。
+        // cand 是目标节点 → 进度 -1、remaining=false；cand 只是生成器 → 进度不变、可买次数 -1。
         private RolloutResult RolloutAfterBuy(int cand)
         {
             int n = _nodes.Length;
@@ -750,34 +916,124 @@ namespace CtsAgent
             int s = node.SlotIdx;
             _banksScratch[s] = LogSub(_banksScratch[s], node.CostLog);
             _incomeScratch[s] = LogAdd(_incomeScratch[s], node.UnitIncomeLog);
-            _remainScratch[cand] = false;
 
-            int left = _goalCount - 1;
-            if (left <= 0) { RolloutResult done; done.Seconds = 0; done.Bought = 1; done.Left = 0; return done; }
-            return Rollout(_model, _banksScratch, _incomeScratch, _remainScratch, left);
-        }
-
-        // 重扫某一个槽位的「最早到达」节点（对数比较，胜者稍后才算一次 TimeToReach）。
-        private static void ScanSlot(RolloutModel m, int s, double[] banks, double[] income, bool[] remaining)
-        {
-            int[] idx = m.SlotNodes[s];
-            int best = -1;
-            double bestLog = double.PositiveInfinity;
-            if (idx != null)
+            int preGen = -1;          // 已作为生成器买过 1 次 → 推演里它的可买次数要少 1
+            int left = _goalCount;
+            if (node.InGoal)
             {
-                double b = banks[s];
-                double inc = income[s];
-                double[] cost = m.ScratchCost;
-                for (int k = 0; k < idx.Length; k++)
+                _remainScratch[cand] = false;
+                left = _goalCount - 1;
+                if (left <= 0)
                 {
-                    int i = idx[k];
-                    if (!remaining[i]) continue;
-                    double d = TimeToReachLog(b, inc, cost[i]);
-                    if (d < bestLog) { bestLog = d; best = i; }
+                    RolloutResult done;
+                    done.Seconds = 0; done.Bought = 1; done.Left = 0; done.GenBuys = 0; done.Baseline = 0;
+                    return done;
                 }
             }
-            m.BestIdx[s] = best;
-            m.BestLog[s] = bestLog;
+            else if (node.Repeatable)
+            {
+                preGen = cand;
+            }
+            // 复用本轮决策算好的门槛（_genWindowSeconds）：近似口径，省掉每个候选重算一次基准推演
+            return Rollout(_model, _banksScratch, _incomeScratch, _remainScratch, left, preGen, _genWindowSeconds);
+        }
+
+        /// <summary>
+        /// 回本收手的门槛（log10 秒）：只有「回本时间 &lt; 剩余待完成总时长」才继续买生成器。
+        /// 剩余总时长 = 基准推演用时 - 本次推演已用时间（近似的剩余量，随推演推进单调收缩）。
+        /// </summary>
+        internal static double GenLimitLog(double genWindowSeconds, double elapsed)
+        {
+            if (double.IsNaN(genWindowSeconds) || double.IsInfinity(genWindowSeconds)) return double.PositiveInfinity;
+            double win = genWindowSeconds - elapsed;
+            if (win <= 1.0) return double.NegativeInfinity;   // 只剩不到 1 秒，再怎么买也回不了本
+            return Math.Log10(win);
+        }
+
+        /// <summary>生成器给推演追加的步数预算（没有生成器时返回 0 → 推演与改动前完全一致）。</summary>
+        private static int GenStepAllowance(RolloutModel m, int n)
+        {
+            int[] init = m.RepeatInit;
+            if (init == null || init.Length == 0) return 0;
+            int len = init.Length < n ? init.Length : n;
+            int total = 0;
+            for (int i = 0; i < len; i++) total += init[i];
+            if (total <= 0) return 0;
+            return total < RolloutMaxSteps ? total : RolloutMaxSteps;
+        }
+
+        /// <summary>
+        /// 在一个槽位里挑「最早到达」的一条（gen=false 挑剩余目标，gen=true 挑值得买的生成器）。
+        /// 到达时间对 costLog 严格单调递增（同一槽位内 bank/income 固定），所以不必逐条算对数：
+        ///   · 已经够钱的（costLog &lt;= bank）到达时间为 -inf，扫描序第一个就是胜者（与原逐条比较一致）；
+        ///   · 否则 costLog 最小的那条最早（并列取下标小的，与原实现一致）。
+        /// 只有结果撞上 TimeCap 封顶（&gt;= 12）时才回退到逐条精确比较 —— 也就是「全都不可估算」的极少数场景。
+        /// </summary>
+        private static int PickEarliest(RolloutModel m, int[] idx, bool[] remaining, int[] repeat, bool gen,
+                                        double bankLog, double incomeLog, double genLimitLog, out double timeLog)
+        {
+            timeLog = double.PositiveInfinity;
+            if (idx == null) return -1;
+            double[] cost = m.ScratchCost;
+            int affordable = -1;      // 扫描序第一个「已经够钱」的
+            int cheapest = -1;
+            double cheapestCost = double.PositiveInfinity;
+            double[] unit = gen ? m.UnitIncome : null;
+            for (int k = 0; k < idx.Length; k++)
+            {
+                int i = idx[k];
+                if (gen)
+                {
+                    if (remaining[i]) continue;
+                    if (repeat == null || repeat[i] <= 0) continue;
+                    // 回本收手：回本秒数 = 10^(costLog - unitIncLog)，全程用 log 形式比较，避免 10^x 溢出
+                    if (cost[i] - unit[i] >= genLimitLog) continue;
+                }
+                else if (!remaining[i]) continue;
+                double c = cost[i];
+                if (affordable < 0 && c <= bankLog) affordable = i;
+                if (c < cheapestCost) { cheapestCost = c; cheapest = i; }
+            }
+
+            int win = affordable >= 0 ? affordable : cheapest;
+            if (win < 0) return -1;
+            if (affordable >= 0) { timeLog = double.NegativeInfinity; return win; }
+
+            timeLog = TimeToReachLog(bankLog, incomeLog, cheapestCost);
+            if (timeLog < 12.0) return win;
+
+            // 被封顶：退回逐条精确比较，保证与「每步都算 TimeToReachLog」的老实现完全一致
+            int best = -1;
+            double bestLog = double.PositiveInfinity;
+            for (int k = 0; k < idx.Length; k++)
+            {
+                int i = idx[k];
+                if (gen)
+                {
+                    if (remaining[i]) continue;
+                    if (repeat == null || repeat[i] <= 0) continue;
+                    if (cost[i] - unit[i] >= genLimitLog) continue;
+                }
+                else if (!remaining[i]) continue;
+                double d = TimeToReachLog(bankLog, incomeLog, cost[i]);
+                if (d < bestLog) { bestLog = d; best = i; }
+            }
+            timeLog = bestLog;
+            return best;
+        }
+
+        // 重扫某一个槽位的「最早到达」动作（胜者算一次 TimeToReachLog 即可）。
+        // 动作池 = 剩余目标 ∪ 值得买的生成器：目标优先（并列时先推进度），生成器必须严格更早到达才顶掉目标。
+        private static void ScanSlot(RolloutModel m, int s, double[] banks, double[] income, bool[] remaining, int[] repeat, double genLimitLog)
+        {
+            int[] idx = m.SlotNodes[s];
+            double bankLog = banks[s];
+            double incomeLog = income[s];
+            double targetLog, genLog;
+            int target = PickEarliest(m, idx, remaining, repeat, false, bankLog, incomeLog, genLimitLog, out targetLog);
+            int gen = PickEarliest(m, idx, remaining, repeat, true, bankLog, incomeLog, genLimitLog, out genLog);
+            if (gen >= 0 && genLog < targetLog) { m.BestIdx[s] = gen; m.BestLog[s] = genLog; }
+            else { m.BestIdx[s] = target; m.BestLog[s] = targetLog; }
         }
 
         /// <summary>
@@ -797,6 +1053,8 @@ namespace CtsAgent
             r.Seconds = TimeCap;
             r.Bought = bought;
             r.Left = left;
+            r.GenBuys = 0;
+            r.Baseline = 0;
             return r;
         }
 
@@ -832,21 +1090,89 @@ namespace CtsAgent
             return best;
         }
 
-        // 前向推演：纯计算，不碰游戏状态。banks/income/remaining 就地修改（调用方传副本）。
-        // 返回 RolloutResult：Seconds==TimeCap 表示不可估算，但 Bought/Left 仍然说明「最远推到第几步、还剩几项」，
-        // 上层据此区分「推演不下去」与「只是很慢」，并在两个分支都不可估算时走兜底购买。
+        /// <summary>
+        /// 前向推演（不买生成器的简化入口，行为与加入生成器之前完全一致）。
+        /// </summary>
         internal static RolloutResult Rollout(RolloutModel m, double[] banks, double[] income, bool[] remaining, int count)
         {
+            return Rollout(m, banks, income, remaining, count, -1, double.NaN);
+        }
+
+        /// <summary>带「已先买过一次生成器 preBoughtGen」的推演入口。</summary>
+        internal static RolloutResult Rollout(RolloutModel m, double[] banks, double[] income, bool[] remaining, int count, int preBoughtGen)
+        {
+            return Rollout(m, banks, income, remaining, count, preBoughtGen, double.NaN);
+        }
+
+        /// <summary>
+        /// 前向推演：纯计算，不碰游戏状态。banks/income/remaining 就地修改（调用方传副本）。
+        /// 返回 RolloutResult：Seconds==TimeCap 表示不可估算，但 Bought/Left/GenBuys 仍然说明「最远推到第几步、
+        /// 还剩几项、买了几次生成器」，上层据此区分「推演不下去」与「只是很慢」，并在两支都不可估算时走兜底购买。
+        /// genWindowSeconds：回本收手的门槛（剩余待完成总时长）。NaN = 这里自己先跑一次「不买任何生成器」
+        /// 的基准推演拿它的用时；&gt;0 = 复用调用方已经算好的值（同一轮决策的候选共用，省掉一次全量推演）。
+        /// </summary>
+        internal static RolloutResult Rollout(RolloutModel m, double[] banks, double[] income, bool[] remaining, int count, int preBoughtGen, double genWindowSeconds)
+        {
             int n = m.Count;
-            int budget = count < RolloutMaxSteps ? count : RolloutMaxSteps;
+            int genSteps = GenStepAllowance(m, n);
+            if (genSteps <= 0)
+            {
+                // 没有生成器：一步都不多走，结果与改动前逐位一致（回归基线）
+                RolloutResult bare = RolloutCore(m, banks, income, remaining, count, preBoughtGen, false, 0);
+                bare.Baseline = bare.Seconds;
+                return bare;
+            }
+
+            double window = genWindowSeconds;
+            if (double.IsNaN(window))
+            {
+                // 基准 = 「不买任何生成器、纯等收入买完目标」的用时；用副本跑，不能污染调用方的数组
+                m.EnsureBaselineScratch(n);
+                Array.Copy(banks, m.BaseBanks, 4);
+                Array.Copy(income, m.BaseIncome, 4);
+                Array.Copy(remaining, m.BaseRemain, n);
+                RolloutResult baseline = RolloutCore(m, m.BaseBanks, m.BaseIncome, m.BaseRemain, count, preBoughtGen, false, 0);
+                window = baseline.Seconds;
+            }
+
+            RolloutResult r = RolloutCore(m, banks, income, remaining, count, preBoughtGen, true, window);
+            r.Baseline = window;
+            return r;
+        }
+
+        private static RolloutResult RolloutCore(RolloutModel m, double[] banks, double[] income, bool[] remaining, int count,
+                                                 int preBoughtGen, bool allowGen, double genWindowSeconds)
+        {
+            int n = m.Count;
+            int[] repeat = null;
+            if (allowGen)
+            {
+                if (m.Repeat.Length < n) m.Repeat = new int[n];
+                repeat = m.Repeat;
+                int[] init = m.RepeatInit;
+                int len = init == null ? 0 : init.Length;
+                for (int i = 0; i < n; i++)
+                {
+                    int v = i < len ? init[i] : 0;
+                    // 单次推演里同一物品最多买 MaxGeneratorBuys 次（不管调用方给了多少）
+                    repeat[i] = v > MaxGeneratorBuys ? MaxGeneratorBuys : (v > 0 ? v : 0);
+                }
+                if (preBoughtGen >= 0 && preBoughtGen < n && repeat[preBoughtGen] > 0) repeat[preBoughtGen]--;
+            }
+
+            int budget = count + (allowGen ? GenStepAllowance(m, n) : 0);
+            if (budget > RolloutMaxSteps) budget = RolloutMaxSteps;
+
             double[] cost = m.ScratchCost;
             for (int i = 0; i < n; i++) cost[i] = m.CostLog[i];
 
-            // 每个槽位的「最早到达」缓存：一趟扫描按槽位分组，买掉某槽的节点后只重扫该槽。
-            for (int s0 = 0; s0 < 4; s0++) ScanSlot(m, s0, banks, income, remaining);
+            // 每个槽位的「最早到达」动作缓存：一趟扫描按槽位分组，买掉某个动作后只重扫该槽。
+            double genLimitLog = allowGen ? GenLimitLog(genWindowSeconds, 0) : double.NegativeInfinity;
+            for (int s0 = 0; s0 < 4; s0++) ScanSlot(m, s0, banks, income, remaining, repeat, genLimitLog);
 
             double t = 0;
             int bought = 0;
+            int genBuys = 0;
             for (int step = 0; step < budget; step++)
             {
                 int best = -1;
@@ -873,11 +1199,22 @@ namespace CtsAgent
                 banks[s] = LogSub(banks[s], cost[best]);
                 income[s] = LogAdd(income[s], m.UnitIncome[best]);
                 cost[best] += m.MultLog[best];
-                remaining[best] = false;
-                count--;
-                bought++;
+                if (remaining[best])
+                {
+                    // 目标节点：买一次即清空（remaining=false），推进进度
+                    remaining[best] = false;
+                    count--;
+                    bought++;
+                }
+                else if (repeat != null && repeat[best] > 0)
+                {
+                    // 生成器：只提速，不推进度、不碰 remaining，可买次数 -1
+                    repeat[best]--;
+                    genBuys++;
+                }
                 if (count <= 0) break;
-                ScanSlot(m, s, banks, income, remaining);
+                if (allowGen) genLimitLog = GenLimitLog(genWindowSeconds, t);
+                ScanSlot(m, s, banks, income, remaining, repeat, genLimitLog);
             }
 
             if (count > 0) return Unreachable(t, bought, count);
@@ -885,6 +1222,8 @@ namespace CtsAgent
             done.Seconds = t;
             done.Bought = bought;
             done.Left = 0;
+            done.GenBuys = genBuys;
+            done.Baseline = 0;
             return done;
         }
 
@@ -966,6 +1305,7 @@ namespace CtsAgent
             // 进度分母只统计「未锁」节点；被锁的单独报数（解锁后它会进入分母，进度会增长，这是口径上接受的）
             lines.Add("候选节点数=" + Total + " · goal 数=" + _goalCount + " · 已买=" + (Total - _goalCount) +
                       " · 已锁不在目标内 " + _lockedExcluded + " 项");
+            lines.Add(DescribeTopGenerators(5));
 
             var bankSb = new StringBuilder();
             var incomeSb = new StringBuilder();
@@ -1010,12 +1350,41 @@ namespace CtsAgent
             lines.Add("推演细节：不买分支推进 " + _decisionWaitBought + " 步/剩 " + _decisionWaitLeft + " 项" +
                       " · 最优买分支剩 " + _decisionBestLeft + " 项" +
                       " · 兜底购买=" + (_decisionFallback ? "是" : "否"));
+            lines.Add("本次决策候选=目标 " + _decisionTargetCount + " + 生成器 " + _decisionGenCount +
+                      " · 回本门槛=" + FormatPayback(GenLimitLog(_genWindowSeconds, 0)) + "s");
+            lines.Add("已买物品次数=" + ItemBuys);
             lines.Add("预计清空用时=" + (string.IsNullOrEmpty(Eta) ? "(无)" : Eta) + " · 预计完成时刻=" + (FormatEta().Length == 0 ? "(无)" : FormatEta()));
 
             sw.Stop();
             lines.Add("快照+决策耗时=" + sw.Elapsed.TotalMilliseconds.ToString("0.000", CultureInfo.InvariantCulture) +
                       " ms · 本轮候选推演次数=" + _candIdx.Count);
             return lines;
+        }
+
+        // 生成器的概览：总条数 + 回本最短的前 N 个（回本 = 10^(costLog-unitIncLog) 秒）
+        private string DescribeTopGenerators(int top)
+        {
+            if (_genCount <= 0) return "生成器候选=0（本场景没有可反复购买的物品）";
+            var gens = new List<Node>();
+            for (int i = 0; i < _nodes.Length; i++)
+            {
+                Node nd = _nodes[i];
+                if (!nd.Repeatable || nd.Locked) continue;
+                gens.Add(nd);
+            }
+            gens.Sort((x, y) => x.PaybackLog.CompareTo(y.PaybackLog));
+            int taken = gens.Count < top ? gens.Count : top;
+            var sb = new StringBuilder("生成器候选=" + _genCount + "（按回本排序前 " + taken + "：");
+            for (int k = 0; k < taken; k++)
+            {
+                Node nd = gens[k];
+                if (k > 0) sb.Append("，");
+                sb.Append(nd.Id).Append(" 回本=").Append(FormatPayback(nd.PaybackLog)).Append("s")
+                  .Append(" costLog=").Append(FormatLog(nd.CostLog))
+                  .Append(" unitIncLog=").Append(FormatLog(nd.UnitIncomeLog));
+            }
+            sb.Append('）');
+            return sb.ToString();
         }
 
         // 只读探针：把某个条目「单位产量 unitIncomeLog」的每一步读出来，定位到底是哪一环断了。
