@@ -133,7 +133,7 @@
   };
 
   /** #targetHint 的默认说明：「所选目标全部不适用当前仿真」时换成别的文案，这里存原文，避免两处写死 */
-  var TARGET_HINT_DEFAULT = '可同时选中多个货币，自动点击会按顺序轮流点击它们。不属于当前模拟的货币会变灰并自动跳过；货币名称随当前模拟变化。';
+  var TARGET_HINT_DEFAULT = '可同时选中多个货币，自动点击会按顺序轮流点击它们。不属于当前模拟的货币会隐藏，名称随当前模拟变化。';
 
   /** 该货币是否适用于当前仿真（仿真未知时一律视为适用，避免误灰） */
   function targetApplies(target) {
@@ -2324,16 +2324,25 @@
     rl.disabled = !connected;
     rl.checked = a.respectLimit;
 
-    // 点击目标货币（多选）：选中态 = 在 tapTargets 里；非当前仿真的货币变灰但**仍可点选**
+    // 点击目标货币（多选）：选中态 = 在 tapTargets 里。
+    // 按钮数量跟随当前模拟的货币种数（活动里可能是 1~4 种）：不适用的货币整块隐藏，
+    // 但**选中状态保留在 tapTargets 里**，切回对应模拟时按钮和选中态一起回来。
     var selected = parseTargets(a.tapTargets);
+    var applicableNow = parseTargets(a.currencyApplicable);
+    // 适用表为空（旧版代理 / 活动数据还没到）时不过滤，四个按钮照常显示
+    var canFilterChips = connected && applicableNow.length > 0;
     $$('#targetRow .chip').forEach(function (c) {
       var key = c.getAttribute('data-target');
       var on = selected.indexOf(key) >= 0;
-      // 断连时才真禁用；「非当前仿真」只变灰，必须仍可点选，
+      var applies = currencyApplies(key);
+      // 断连时才真禁用；「非当前仿真」的货币不再变灰，而是直接隐藏，
       // 所以这里用 is-na 类而不是 disabled（disabled 会拦掉点击）。
       c.disabled = !connected;
       c.classList.toggle('is-active', on);
-      c.classList.toggle('is-na', !currencyApplies(key));
+      c.classList.toggle('is-na', !applies);
+      // 用行内 display 而不是 hidden 属性：.chip 自己的 display 会盖掉 [hidden]
+      var hide = canFilterChips && !applies;
+      if (c.style.display !== (hide ? 'none' : '')) c.style.display = hide ? 'none' : '';
       c.setAttribute('aria-pressed', on ? 'true' : 'false');
       // 货币名随当前模拟变化（活动场景是活动自己的币名）；先比较再写，避免每帧重排
       var nameEl = c.querySelector('.chip-name');
@@ -2343,7 +2352,8 @@
       }
       var tag = c.querySelector('.chip-tag');
       if (tag) {
-        var tagText = currencyApplies(key) ? '' : '非当前仿真';
+        // 不适用的货币已经把按钮隐藏了，标签只留「当前仿真」这一种状态
+        var tagText = applies ? '当前仿真' : '';
         if (tag.textContent !== tagText) tag.textContent = tagText;
       }
     });
@@ -2352,9 +2362,7 @@
     // 这里如实告知，否则用户只看到一片灰 chip，会以为功能坏了。
     var hintEl = $('#targetHint');
     if (hintEl) {
-      var applicable = String(a.currencyApplicable || '').toLowerCase().split(',')
-        .map(function (k) { return k.trim(); })
-        .filter(function (k) { return k && TARGET_KEYS.indexOf(k) >= 0; });
+      var applicable = applicableNow;
       var noneApplies = applicable.length > 0 && selected.length > 0 &&
         selected.filter(function (t) { return applicable.indexOf(t) >= 0; }).length === 0;
       var hintText = noneApplies
