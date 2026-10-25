@@ -1217,9 +1217,9 @@
         <div class="toolbar">
           <div class="toolbar-left">
             <span class="meta-text" id="logCount">0 条</span>
-            <div class="segmented" id="logLevelSeg">
-              <button data-log="normal" class="is-active">普通</button>
-              <button data-log="detail">详细</button>
+            <div class="segmented" id="logLevelSeg" role="group" aria-label="日志档位">
+              <button class="segment is-active" data-log="normal" aria-pressed="true">普通</button>
+              <button class="segment" data-log="detail" aria-pressed="false">详细</button>
             </div>
           </div>
           <div class="toolbar-right">

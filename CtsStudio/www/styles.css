@@ -1493,6 +1493,20 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .5; }
 
 .hint-inline { font-size: 11.5px; color: var(--text-3); }
 
+/* 数字输入去掉原生上下箭头（与全站自绘控件一致），并统一成右对齐的等宽数字 */
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+  font-variant-numeric: tabular-nums;
+}
+
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  appearance: none;
+  margin: 0;
+}
+
 .auto-log {
   display: flex;
   align-items: center;
