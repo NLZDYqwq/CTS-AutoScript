@@ -52,6 +52,11 @@ CTS AutoScript 把原 BepInEx 插件 `CtsAuto` 的功能重做成一个**独立�
 
 **环境要求**：Windows 10/11、.NET 8 SDK（或更高）、游戏本体
 
+```bash
+git clone https://github.com/NLZDYqwq/CTS-AutoScript.git
+cd CTS-AutoScript
+```
+
 ```powershell
 # 打包（会自动编译两个工程，产出 build\CTS-AutoScript-v<版本>-win-x64.zip）
 powershell -NoProfile -ExecutionPolicy Bypass -File build\build-release.ps1
@@ -134,7 +139,7 @@ dotnet build CtsAgent -c Release -p:GameDir="D:\Steam\steamapps\common\Cell to S
 可以。函数关掉时参数行仍然可编辑，设置存到 `%AppData%\CtsStudio`，重启宿主后恢复。
 
 **更新检查说「未配置更新源」？**
-到 **设置 → 更新源** 填 `owner/repo`（例如 `someone/CTS-AutoScript`），留空则不做检查。
+到 **设置 → 更新源** 填 `owner/repo`（本仓库是 `NLZDYqwq/CTS-AutoScript`），留空则不做检查。
 
 
 ## 技术要点
