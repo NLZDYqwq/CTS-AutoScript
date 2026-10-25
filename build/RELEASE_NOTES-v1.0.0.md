@@ -5,6 +5,7 @@
 ## 下载
 
 - `CTS-AutoScript-v1.0.0-win-x64.zip`（62.92 MB，self-contained，无需安装 .NET 运行时）
+- `CTS-AutoScript-v1.0.0-source.zip`（1.19 MB，源码快照，与 tag `v1.0.0` 一致）
 - 校验：`CTS-AutoScript-v1.0.0-win-x64.zip.sha256`
   ```
   6A8BCADC4221ED0D02C998C8792D53CF87ADF7DE91A139D28BB858BD35062EBE  CTS-AutoScript-v1.0.0-win-x64.zip

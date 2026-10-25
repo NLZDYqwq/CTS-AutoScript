@@ -49,3 +49,4 @@ obj/
 /build/*.bundle
 /_*.sh
 /_ghtoken_raw.txt
+/_gh_upload/
