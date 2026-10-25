@@ -910,34 +910,50 @@
 
               <div class="auto-row">
                 <div class="auto-label">
-                  <strong>现实升级币</strong>
-                  <span class="auto-state">重启后可用来买现实升级的两种货币</span>
+                  <strong>已重启次数</strong>
+                  <span class="auto-state">本存档由自动重启完成的次数</span>
                 </div>
                 <div class="auto-control">
-                  <span class="fn-value" id="rebootCoinsText" data-probe>熵比特 0 · 想法比特 0</span>
+                  <span class="fn-value" id="rebootCountText" data-probe>0 次</span>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
 
-              <div class="auto-row">
-                <div class="auto-label">
-                  <strong>自动买现实升级</strong>
-                  <span class="auto-state">这一格开着就每 4 秒按游戏自带优先顺序买一轮，直到买不起（与自动重启开关无关）</span>
-                </div>
-                <div class="auto-control">
-                  <label class="switch" id="rebootAutoBuyToggle" data-probe aria-label="重启后自动买现实升级">
-                    <input type="checkbox" id="rebootAutoBuyToggleInput" aria-label="重启后自动买现实升级">
-                    <span class="switch-track"></span>
-                  </label>
-                </div>
+        <!-- 自动购买现实升级：独立卡片，主开关同样是橙色大按钮 -->
+        <div class="card agent-card" data-fn-card="rebootReality">
+          <div class="card-head"><h2 class="card-title">自动购买现实升级</h2></div>
+          <div class="agent-body">
+            <div class="agent-main">
+              <button class="agent-toggle" id="fnBigToggle-rebootReality" data-state="stopped" aria-pressed="false" disabled>
+                <span class="agent-toggle-dot"></span>
+                <span class="agent-toggle-label" id="fnBigToggleLabel-rebootReality">已停止</span>
+              </button>
+              <div class="agent-main-side">
+                <div class="agent-sub" id="fnState-rebootReality" data-probe>已关闭</div>
+                <div class="agent-sub agent-sub-detail" id="fnDetail-rebootReality" data-probe>已买 0 项</div>
               </div>
+            </div>
 
+            <div class="fn-body" id="fnBody-rebootReality">
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>购买顺序来源</strong>
-                  <span class="auto-state">这轮现实升级按哪张表决定先后</span>
+                  <span class="auto-state">每轮按哪张表决定先后</span>
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="rebootOrderText" data-probe>—</span>
+                </div>
+              </div>
+
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>现实升级币</strong>
+                  <span class="auto-state">熵比特与想法比特，重启后不清零</span>
+                </div>
+                <div class="auto-control">
+                  <span class="fn-value" id="rebootCoinsText" data-probe>熵比特 0 · 想法比特 0</span>
                 </div>
               </div>
 
@@ -948,16 +964,6 @@
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="rebootBoughtText" data-probe>0 项</span>
-                </div>
-              </div>
-
-              <div class="auto-row">
-                <div class="auto-label">
-                  <strong>已重启次数</strong>
-                  <span class="auto-state">本存档由自动重启完成的次数</span>
-                </div>
-                <div class="auto-control">
-                  <span class="fn-value" id="rebootCountText" data-probe>0 次</span>
                 </div>
               </div>
             </div>

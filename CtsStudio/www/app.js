@@ -772,11 +772,13 @@
     autoBuyUpgrade: "购买 · 进化技术",
     autoBuyGarden: "购买 · 生命文明",
     autoReboot: "自动重启",
-    autoPredict: "预测矩阵"
+    autoPredict: "预测矩阵",
+    rebootReality: "自动购买现实升级"
   };
 
   /** 各总开关的界面态（functions[] 缺席时按它兜底渲染） */
   var fnOn = {
+    rebootReality: false,
     autoTap: false, autoReward: false, autoNanobot: false,
     autoBuyUpgrade: false, autoBuyGarden: false, autoReboot: false,
     autoPredict: false
@@ -1046,7 +1048,15 @@
     if (rc) {
       rc.textContent = "熵比特 " + formatNumber(s.rebootEntrobits) + " · 想法比特 " + formatNumber(s.rebootIdeabits);
     }
-    setSwitch("#rebootAutoBuyToggle", !!s.rebootAutoBuy);
+    // 自动购买现实升级是自动重启页里的第二张卡：主开关是橙色大按钮，
+    // 命令走 setRebootAutoBuy（不进 setFunction 的七项表），状态仍由 rebootAutoBuy 驱动。
+    var realityOn = !!s.rebootAutoBuy;
+    fnOn.rebootReality = realityOn;
+    syncFnToggle("rebootReality", realityOn, connected, s,
+      { state: realityOn ? "运行中 · 每 4 秒一轮" : "已关闭" });
+    var rdt = $("#fnDetail-rebootReality");
+    if (rdt) rdt.textContent = "已买 " + formatInt(s.realityBought || 0) + " 项";
+
     var ro = $("#rebootOrderText");
     if (ro) {
       var orderSrc = String(s.rebootOrderSource || "none").toLowerCase();
@@ -1330,10 +1340,6 @@
     // 所以固定等 3 秒再走既有的 loadGardenList()，不复用任何第二套刷新/渲染逻辑。
     bindGardenSyncNow();
 
-    bindSwitch("#rebootAutoBuyToggle", function (on) {
-      send({ type: "agent", command: "setRebootAutoBuy", value: on ? "true" : "false" });
-    });
-
     var ui = $("#upgradeInterval");
     if (ui) {
       ui.addEventListener("change", function () {
@@ -1389,6 +1395,21 @@
         toast((on ? "已开启：" : "已关闭：") + FN_NAME[id]);
       });
     });
+
+    // 自动购买现实升级：代理侧是独立命令 setRebootAutoBuy（不进 setFunction 的七项表），
+    // 卡片与其它函数页同构，所以大按钮也走 syncFnToggle 这一条刷新路径。
+    var realityBtn = $("#fnBigToggle-rebootReality");
+    if (realityBtn) {
+      realityBtn.addEventListener("click", function () {
+        if (realityBtn.disabled) return;
+        var on = !fnOn.rebootReality;
+        fnOn.rebootReality = on;
+        syncFnToggle("rebootReality", on, true, lastAgentStatus,
+          { state: on ? "运行中 · 每 4 秒一轮" : "已关闭" });
+        send({ type: "agent", command: "setRebootAutoBuy", value: on ? "true" : "false" });
+        toast((on ? "已开启：" : "已关闭：") + "自动购买现实升级");
+      });
+    }
 
     // 预测矩阵：代理侧是独立命令 setPredictAuto（不进 setFunction 的六项表），
     // 所以大按钮与侧栏一键启动各自绑一条，命令与其它函数不同、交互与它们一致。
