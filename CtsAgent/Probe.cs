@@ -788,6 +788,67 @@ namespace CtsAgent
         }
 
 
+        // ── 顶栏文本 dump ───────────────────────────────────────────────────────
+        // 用途：游戏顶栏出现方块 / "e" / "▷" 这类乱码时，把 TMP 里真正存的 text 原文
+        // （含 <sprite ...> 标记）打出来，判定乱码是「游戏数据缺名/精灵不在图集」还是别的。
+        // 纯只读：只读 text 属性，不写文本、不碰字体与图集。
+        public static List<string> HudDump(int limit)
+        {
+            var lines = new List<string>();
+            if (limit <= 0) limit = 40;
+
+            Type tmp = FindType("TMPro.TextMeshProUGUI", null)
+                    ?? FindType("TMPro.TextMeshPro", null)
+                    ?? FindType("TMPro.TMP_Text", null);
+            if (tmp == null)
+            {
+                lines.Add("顶栏文本：找不到 TMP 文本类型（TMPro 程序集未加载？）");
+                return lines;
+            }
+
+            var textProp = tmp.GetProperty("text", BindingFlags.Public | BindingFlags.Instance);
+            UnityEngine.Object[] objs;
+            try { objs = UnityEngine.Resources.FindObjectsOfTypeAll(tmp); }
+            catch (Exception e) { lines.Add("顶栏文本：枚举失败 " + e.Message); return lines; }
+
+            int active = 0, nonEmpty = 0, shown = 0;
+            foreach (var o in objs)
+            {
+                var comp = o as Component;
+                if (comp == null) continue;
+                var go = comp.gameObject;
+                if (go == null || !go.activeInHierarchy) continue;
+                active++;
+
+                string text = "";
+                try { text = (textProp != null ? textProp.GetValue(o, null) : null) as string; } catch { }
+                if (string.IsNullOrEmpty(text)) continue;
+                nonEmpty++;
+                if (shown >= limit) continue;
+                shown++;
+                lines.Add("[" + shown + "] " + PathOf(go.transform) + " ⇒ ‖" + EscapeText(text) + "‖");
+            }
+
+            lines.Add("顶栏文本：类型 " + tmp.FullName + " · 实例 " + objs.Length + " · 激活 " + active
+                      + " · 有文本 " + nonEmpty + " · 已列 " + shown);
+            return lines;
+        }
+
+        private static string PathOf(Transform tr)
+        {
+            var names = new List<string>();
+            for (Transform cur = tr; cur != null && names.Count < 4; cur = cur.parent) names.Add(cur.name);
+            names.Reverse();
+            return string.Join("/", names);
+        }
+
+        private static string EscapeText(string s)
+        {
+            s = s.Replace("\r", "").Replace("\n", "⏎");
+            return s.Length > 90 ? s.Substring(0, 90) + "…" : s;
+        }
+
+
         // ── 游戏自己的「进化 / 技术」名单 ────────────────────────────────────────────
         // 这两页在 UI 上是由一个个 UIEvolutionItem 组成的，每个实例挂着一个 ItemInfo。
         // 把实例上挂的条目收集起来，就得到游戏自己认定「该出现在这两页」的名单 ——

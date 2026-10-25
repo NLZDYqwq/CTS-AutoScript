@@ -1380,6 +1380,22 @@ namespace CtsAgent
                     }
                     break;
 
+                case "debugHud":
+                    {
+                        // 只读探针：dump 当前场景里所有激活的 TMP 文本原文（保留 <sprite ...> 标记）。
+                        // 用于定位游戏顶栏乱码（方块 / "e" / "▷"）到底出自哪段文本、
+                        // 是游戏数据缺名（活动货币 key 为空）还是精灵不在图集里。
+                        // value = 最多打印条数（默认 40）。
+                        int hudLimit = 40;
+                        if (!string.IsNullOrEmpty(cmd.Value)) int.TryParse(cmd.Value.Trim(), out hudLimit);
+                        foreach (string line in Probe.HudDump(hudLimit))
+                        {
+                            Log.LogInfo("[CTS Agent] " + line);
+                        }
+                        _statusDirty = true;
+                    }
+                    break;
+
                 case "debugCurrency":
                     {
                         // 只读诊断：打印当前模拟推导出的货币口径（数量 / 适用目标 / 每个目标的槽位与名字 / 量级）。
