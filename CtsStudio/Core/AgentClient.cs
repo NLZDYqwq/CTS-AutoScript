@@ -426,6 +426,16 @@ namespace CtsStudio.Core
             obj["currencyNames"] = "";
             obj["currencyApplicable"] = "";
             obj["currencyCount"] = 0;
+            // 活动推图（第 8 个函数）：同样先给默认值，旧插件不回传时前端也不必判空。
+            obj["eventPush"] = false;
+            obj["eventPushState"] = "";
+            obj["eventPushPlan"] = "";
+            obj["eventPushRemaining"] = "";
+            obj["eventPushEta"] = "";
+            obj["eventPushBought"] = 0;
+            obj["eventPushTotal"] = 0;
+            obj["eventPushSimLeft"] = "";
+            obj["eventPushInSim"] = false;
 
             JsonObject src = null;
             if (!string.IsNullOrWhiteSpace(responseLine))
@@ -523,6 +533,17 @@ namespace CtsStudio.Core
                 Copy(src, obj, "predict_upgrades");
                 Copy(src, obj, "predict_holders");
                 Copy(src, obj, "predict_speed");
+
+                // 活动推图（前瞻启发式规划器）
+                Copy(src, obj, "eventPush");
+                Copy(src, obj, "eventPushState");
+                Copy(src, obj, "eventPushPlan");
+                Copy(src, obj, "eventPushRemaining");
+                Copy(src, obj, "eventPushEta");
+                Copy(src, obj, "eventPushBought");
+                Copy(src, obj, "eventPushTotal");
+                Copy(src, obj, "eventPushSimLeft");
+                Copy(src, obj, "eventPushInSim");
 
                 // 函数注册表 + 新增标量：按插件回传原样覆盖（旧插件不回传时保留上面的默认值）
                 Copy(src, obj, "functions");
@@ -624,6 +645,17 @@ namespace CtsStudio.Core
                 ["predict_upgrades"] = 0,
                 ["predict_holders"] = 0,
                 ["predict_speed"] = 0,
+
+                // 活动推图：断开时归零 / 关闭
+                ["eventPush"] = false,
+                ["eventPushState"] = "",
+                ["eventPushPlan"] = "",
+                ["eventPushRemaining"] = "",
+                ["eventPushEta"] = "",
+                ["eventPushBought"] = 0,
+                ["eventPushTotal"] = 0,
+                ["eventPushSimLeft"] = "",
+                ["eventPushInSim"] = false,
 
                 // 函数注册表（未连接时给空数组，前端按「未知」渲染）+ 新增标量默认值
                 ["functions"] = new JsonArray(),

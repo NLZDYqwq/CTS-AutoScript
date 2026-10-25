@@ -179,6 +179,8 @@ namespace CtsAgent
         private ConfigEntry<int> _cfgRebootFillsTarget;
         private AutoPredict _autoPredict;
         private ConfigEntry<bool> _cfgPredictEnabled;
+        private AutoEventPush _autoEventPush;
+        private ConfigEntry<bool> _cfgEventPushEnabled;
 
         // ================= 生命周期 =================
 
@@ -293,6 +295,10 @@ namespace CtsAgent
             _cfgPredictEnabled = Config.Bind("AutoPredict", "Enabled", false,
                 "预测矩阵。默认 false。打开后接管游戏自带的预测矩阵推荐算法：" +
                 "自动按系统推荐切换研究目标，并在可以升级（生产满了）时自动升级，顺带领取可领取的 Holder。");
+            _cfgEventPushEnabled = Config.Bind("AutoEventPush", "Enabled", false,
+                "活动推图。默认 false。打开后用最短时间把当前模拟研究树里所有可买节点各买至少一次（owned>0 即算清空）：" +
+                "滚动式前瞻启发式——每 0.5 秒推演「现在买某个够钱买的节点」与「什么都不买继续攒钱」两条路的清空总用时，取更小者执行，" +
+                "因此允许为更早清空而不买便宜节点、攒钱买升级。干跑由 AutoReward/DryRun 统一控制。");
 
             // ---- 运行时真值初始化 ----
             _running = _cfgEnabled.Value;
@@ -327,6 +333,10 @@ namespace CtsAgent
             // ---- 预测矩阵（自动研究 + 满级自动升级）----
             _autoPredict = new AutoPredict(Log);
             ApplyAutoPredictConfig();
+
+            // ---- 活动推图（前瞻启发式规划器）----
+            _autoEventPush = new AutoEventPush(Log);
+            ApplyAutoEventPushConfig();
 
             // ---- 命名管道服务端 ----
             try
@@ -487,6 +497,15 @@ namespace CtsAgent
             if (_autoPredict != null)
             {
                 _autoPredict.Tick(dt);
+            }
+
+            // ---- 活动推图（第 8 个函数）----
+            // 决策节流在 AutoEventPush 内部（0.5 秒一次），这里只负责每帧把当前采样灌进去；
+            // 全部在主线程执行，且每次决策都重建快照，不跨场景持有游戏对象引用。
+            if (_autoEventPush != null)
+            {
+                SyncAutoEventPushContext();
+                _autoEventPush.Tick(dt);
             }
 
             // ---- 自动点击（节流算法逐字移植自原 Plugin.cs:210-232）----
@@ -1282,6 +1301,55 @@ namespace CtsAgent
                     }
                     break;
 
+                case "setEventPush":
+                    {
+                        // 与 setFunction 等价，只是少打一层 id：value 接受 1/0、true/false、on/off。
+                        bool on;
+                        // 契约：接受 1 / true / on 与 0 / false / off（TryGetBool 只认前两种写法，这里补 on/off）。
+                        string raw = (cmd.Value ?? "").Trim().ToLowerInvariant();
+                        if (raw == "on") on = true;
+                        else if (raw == "off") on = false;
+                        else if (!cmd.TryGetBool(out on)) { cmd.Error = "setEventPush 缺少布尔字段 value（1/true/on 或 0/false/off）"; break; }
+                        string err = ApplyFunctionSwitch(FunctionAutoEventPush, on);
+                        if (err != null)
+                        {
+                            cmd.Error = err;
+                            break;
+                        }
+                        _statusDirty = true;
+                        Log.LogInfo($"[CTS Agent] 桌面程序：活动推图 = {on}");
+                    }
+                    break;
+
+                case "debugEventPush":
+                    {
+                        // 只读诊断：快照口径 + 各槽 bank/income 对数 + goal 前 8 项 + 当前决策 + 预计清空用时。
+                        // 不买、不升级、不改任何游戏状态（RunOnce 不在这里调用）。
+                        if (_autoEventPush == null) { cmd.Error = "活动推图未初始化"; break; }
+                        SyncAutoEventPushContext();
+                        foreach (string line in _autoEventPush.Diagnose())
+                        {
+                            Log.LogInfo("[CTS Agent] " + line);
+                        }
+                        _statusDirty = true;
+                    }
+                    break;
+
+                case "debugEventPushNode":
+                    {
+                        // 只读探针：把某条目 unitIncomeLog 的每一步（output / _baseIncomeRate / readIncomeRate /
+                        // PayoutMultiplier() / owned / multiplier）读出来，定位收入来源到底断在哪一环。
+                        // value = 条目 id（如 t_man_space）；留空则只打印用法与规模。
+                        if (_autoEventPush == null) { cmd.Error = "活动推图未初始化"; break; }
+                        SyncAutoEventPushContext();
+                        foreach (string line in _autoEventPush.ProbeNode(cmd.Value))
+                        {
+                            Log.LogInfo("[CTS Agent] " + line);
+                        }
+                        _statusDirty = true;
+                    }
+                    break;
+
                 case "debugSim":
                     {
                         // ⚠ 仅用于自动化测试：强制把「当前仿真类型」改成指定值，用来验收主模拟守卫
@@ -1537,6 +1605,26 @@ namespace CtsAgent
                 && !_simSuppressed.Contains(FunctionAutoPredict);
         }
 
+        /// <summary>把活动推图配置同步到 AutoEventPush 运行时对象（活动推图不受主模拟守卫约束）。</summary>
+        private void ApplyAutoEventPushConfig()
+        {
+            if (_autoEventPush == null) return;
+            _autoEventPush.Enabled = _cfgEventPushEnabled != null && _cfgEventPushEnabled.Value;
+        }
+
+        /// <summary>
+        /// 把当前采样值灌进活动推图：仿真类型 / 干跑（唯一真源 AutoReward.DryRun）/ 点击速率 / 自动购买是否在抢。
+        /// 规划器自己不读插件配置，也不缓存会随场景销毁的游戏对象。
+        /// </summary>
+        private void SyncAutoEventPushContext()
+        {
+            if (_autoEventPush == null) return;
+            _autoEventPush.SimType = _simType;
+            _autoEventPush.DryRun = _autoReward == null || _autoReward.DryRun;
+            _autoEventPush.ClicksPerSecond = Mathf.Clamp(_rate, MinCps, MaxCps);
+            _autoEventPush.AutoBuyUpgradeOn = _autoBuy != null && _autoBuy.UpgradeEnabled;
+        }
+
         // ================= 主模拟守卫（autoReboot / autoPredict 只在主模拟生效） =================
 
         /// <summary>守卫覆盖的函数 id；其它函数不受影响。</summary>
@@ -1554,6 +1642,7 @@ namespace CtsAgent
                 case FunctionAutoBuyGarden: return "购买 · 生命文明";
                 case FunctionAutoReboot: return "自动重启";
                 case FunctionAutoPredict: return "预测矩阵";
+                case FunctionAutoEventPush: return "活动推图";
                 default: return id;
             }
         }
@@ -1565,6 +1654,7 @@ namespace CtsAgent
             {
                 case FunctionAutoReboot: return _cfgRebootEnabled != null && _cfgRebootEnabled.Value;
                 case FunctionAutoPredict: return _cfgPredictEnabled != null && _cfgPredictEnabled.Value;
+                case FunctionAutoEventPush: return _cfgEventPushEnabled != null && _cfgEventPushEnabled.Value;
                 default: return false;
             }
         }
@@ -1664,7 +1754,7 @@ namespace CtsAgent
         }
 
         // ================= 函数注册表（契约 3/4） =================
-        // 7 个函数 id 固定不变，status.functions 也按这个顺序输出。
+        // 8 个函数 id 固定不变，status.functions 也按这个顺序输出（autoEventPush 排最后）。
 
         private const string FunctionAutoTap = "autoTap";
         private const string FunctionAutoReward = "autoReward";
@@ -1673,12 +1763,14 @@ namespace CtsAgent
         private const string FunctionAutoBuyGarden = "autoBuyGarden";
         private const string FunctionAutoReboot = "autoReboot";
         private const string FunctionAutoPredict = "autoPredict";
+        private const string FunctionAutoEventPush = "autoEventPush";
 
         private static bool IsKnownFunction(string id)
         {
             return id == FunctionAutoTap || id == FunctionAutoReward || id == FunctionAutoNanobot ||
                    id == FunctionAutoBuyUpgrade || id == FunctionAutoBuyGarden ||
-                id == FunctionAutoReboot || id == FunctionAutoPredict;
+                id == FunctionAutoReboot || id == FunctionAutoPredict ||
+                id == FunctionAutoEventPush;
         }
 
         /// <summary>
@@ -1830,9 +1922,16 @@ namespace CtsAgent
                     ApplyAutoPredictConfig();
                     return null;
 
+                case FunctionAutoEventPush:
+                    _cfgEventPushEnabled.Value = on;
+                    ApplyAutoEventPushConfig();
+                    // 开启后立刻跑一轮（只读推演 + 一次决策），前端不必等 0.5 秒才看到状态。
+                    if (on) _autoEventPush.RunOnce();
+                    return null;
+
                 default:
                     return "未知函数 id: " + id +
-                           "（可用 autoTap / autoReward / autoNanobot / autoBuyUpgrade / autoBuyGarden / autoReboot / autoPredict）";
+                           "（可用 autoTap / autoReward / autoNanobot / autoBuyUpgrade / autoBuyGarden / autoReboot / autoPredict / autoEventPush）";
             }
         }
 
@@ -1846,7 +1945,7 @@ namespace CtsAgent
             if (!IsKnownFunction(id))
             {
                 return "未知函数 id: " + id +
-                       "（可用 autoTap / autoReward / autoNanobot / autoBuyUpgrade / autoBuyGarden / autoReboot / autoPredict）";
+                       "（可用 autoTap / autoReward / autoNanobot / autoBuyUpgrade / autoBuyGarden / autoReboot / autoPredict / autoEventPush）";
             }
 
             bool dryRun = _autoReward == null || _autoReward.DryRun;
@@ -1930,6 +2029,17 @@ namespace CtsAgent
                     // 干跑与开关无关：这一步只是问游戏自己的推荐算法「现在该做什么」并执行一次，
                     // 不花钱、不升级（升级只在游戏判定 Refine 时发生），所以不需要额外的干跑门。
                     Log.LogInfo("[CTS Agent] 立即预测矩阵：" + _autoPredict.RunOnce());
+                    return null;
+
+                case FunctionAutoEventPush:
+                    if (_autoEventPush == null)
+                    {
+                        return "活动推图未初始化";
+                    }
+                    // 手动跑一轮决策：开关没开时只做只读推演（不买），干跑时 AutoEventPush 自己挡掉真买。
+                    SyncAutoEventPushContext();
+                    _autoEventPush.RunOnce();
+                    Log.LogInfo("[CTS Agent] 立即活动推图：" + _autoEventPush.Plan);
                     return null;
             }
             return null;
@@ -2249,12 +2359,27 @@ namespace CtsAgent
                 status.PredictSpeed = _autoPredict.Speed;
             }
 
+            if (_autoEventPush != null)
+            {
+                status.EventPush = _autoEventPush.Enabled;
+                status.EventPushState = _autoEventPush.State ?? "";
+                status.EventPushPlan = _autoEventPush.Plan ?? "";
+                status.EventPushBought = _autoEventPush.Bought;
+                status.EventPushTotal = _autoEventPush.Total;
+                status.EventPushSimLeft = _autoEventPush.SimLeft ?? "";
+                status.EventPushInSim = _autoEventPush.InSim;
+                // 契约：eventPushRemaining = 预计清空用时（纯时长）；eventPushEta = 预计完成时刻（时钟）。
+                // 清空进度由前端用 eventPushBought / eventPushTotal 自行拼，不要挤进 Remaining。
+                status.EventPushRemaining = _autoEventPush.Eta ?? "";
+                status.EventPushEta = _autoEventPush.FormatEta();
+            }
+
             FillFunctions(status);
 
             server.Publish(status);
         }
 
-        // ================= status.functions（顺序固定 7 项） =================
+        // ================= status.functions（顺序固定 8 项） =================
 
         private static AgentStatus.AgentFunction Function(string id, string name, bool on, string state, string detail)
         {
@@ -2270,8 +2395,8 @@ namespace CtsAgent
 
         /// <summary>
         /// 组装 status.functions：顺序固定 autoTap / autoReward / autoNanobot /
-        /// autoBuyUpgrade / autoBuyGarden / autoReboot / autoPredict，State / Detail 一律是给人读的中文短句。
-        /// 只读运行时字段，不触发任何游戏调用。
+        /// autoBuyUpgrade / autoBuyGarden / autoReboot / autoPredict / autoEventPush，
+        /// State / Detail 一律是给人读的中文短句。只读运行时字段，不触发任何游戏调用。
         /// </summary>
         private void FillFunctions(AgentStatus status)
         {
@@ -2325,6 +2450,12 @@ namespace CtsAgent
             list.Add(Function(FunctionAutoPredict, "预测矩阵", predictOn,
                 predictSuppressed ? SimSuppressedState : DescribePredictState(predictOn),
                 SimSuppressedDetail(DescribePredictDetail(), predictSuppressed)));
+
+            // 活动推图不受主模拟守卫约束：它本来就要在活动模拟里跑。
+            bool eventPushOn = _cfgEventPushEnabled != null && _cfgEventPushEnabled.Value;
+            list.Add(Function(FunctionAutoEventPush, "活动推图", eventPushOn,
+                _autoEventPush == null ? "已关闭" : (_autoEventPush.State ?? ""),
+                _autoEventPush == null ? "" : _autoEventPush.DetailText()));
         }
 
         /// <summary>被主模拟守卫暂停时的 State 文案（autoReboot / autoPredict 共用）。</summary>

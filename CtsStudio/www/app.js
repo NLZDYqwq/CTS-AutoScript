@@ -97,7 +97,7 @@
     pinnedFns: {
       autoTap: true, autoReward: true, autoNanobot: true,
       autoBuyUpgrade: true, autoBuyGarden: true, autoReboot: true,
-      autoPredict: true
+      autoPredict: true, autoEventPush: true
     },
 
     // 设置
@@ -761,6 +761,7 @@
     garden:    { title: '购买 · 生命文明', sub: '按逐项配置购买生命与文明' },
     reboot:    { title: '自动重启', sub: '就绪时自动重启模拟，重启后买现实升级' },
     predict:   { title: '预测矩阵', sub: '跟随游戏推荐目标自动研究，满级自动升级' },
+    eventpush: { title: '活动推图', sub: '用最短时间买完当前模拟的所有节点，显示预计完成时间' },
     stats:     { title: '统计',   sub: '当前模拟、货币存量与各项累计数据' },
     news:      { title: '更新',   sub: '版本信息、更新内容与功能一览' },
     logs:      { title: '日志',   sub: '运行记录，可切换普通 / 详细两档' },
@@ -769,7 +770,7 @@
 
   /** 一级标签 → 它的次级标签列表（「函数」下面挂着自动点击等工具） */
   var VIEW_SUB = {
-    functions: ['agent', 'reward', 'nanobot', 'buyupgrade', 'garden', 'reboot', 'predict']
+    functions: ['agent', 'reward', 'nanobot', 'buyupgrade', 'garden', 'reboot', 'predict', 'eventpush']
   };
 
   /** 该视图是否属于「函数」下的次级标签（进入这些页面都要刷新代理状态） */
@@ -809,8 +810,8 @@
      走老命令，因此新前端对尚未升级的代理仍然可用。
      ====================================================================== */
 
-  /** 六个函数的固定顺序（与代理侧 AgentFunction.Id 一致，顺序不可变） */
-  var FN_IDS = ["autoTap", "autoReward", "autoNanobot", "autoBuyUpgrade", "autoBuyGarden", "autoReboot"];
+  /** 函数的固定顺序（与代理侧 AgentFunction.Id 一致，顺序不可变；autoEventPush 排在末尾） */
+  var FN_IDS = ["autoTap", "autoReward", "autoNanobot", "autoBuyUpgrade", "autoBuyGarden", "autoReboot", "autoEventPush"];
 
   /** 函数 id → 中文名（吐司文案用） */
   var FN_NAME = {
@@ -821,6 +822,7 @@
     autoBuyGarden: "购买 · 生命文明",
     autoReboot: "自动重启",
     autoPredict: "预测矩阵",
+    autoEventPush: "活动推图",
     rebootReality: "自动购买现实升级"
   };
 
@@ -829,7 +831,7 @@
     rebootReality: false,
     autoTap: false, autoReward: false, autoNanobot: false,
     autoBuyUpgrade: false, autoBuyGarden: false, autoReboot: false,
-    autoPredict: false
+    autoPredict: false, autoEventPush: false
   };
 
   /** 机器人补充方式：wait | pass | darwin | auto（与 setNanobotRecharge 的 value 一致） */
@@ -873,7 +875,8 @@
     autoBuyUpgrade: { toggle: "#quickToggleBuyUpgrade", nav: "#subBuyUpgrade" },
     autoBuyGarden:  { toggle: "#quickToggleGarden",     nav: "#subGarden" },
     autoReboot:     { toggle: "#quickToggleReboot",     nav: "#subReboot" },
-    autoPredict:    { toggle: "#quickTogglePredict",    nav: "#subPredict" }
+    autoPredict:    { toggle: "#quickTogglePredict",    nav: "#subPredict" },
+    autoEventPush:  { toggle: "#quickToggleEventPush",  nav: "#subEventPush" }
   };
 
   /** 一键启动按钮与标签状态点的统一刷新（6 个标签共用一条路径） */
@@ -925,6 +928,8 @@
         return !!s.autoReboot;
       case "autoPredict":
         return !!s.predict_auto;
+      case "autoEventPush":
+        return !!s.eventPush;
     }
     return false;
   }
@@ -945,6 +950,10 @@
       case "autoNanobot":
         return s.nanobotNeedsRecharge ? "等待补充" : "运行中";
       case "autoPredict":
+        return on ? "已开启" : "已关闭";
+      case "autoEventPush":
+        // 刚点过总开关的那一下代理还没回状态，先按本次 on 推导；
+        // 代理在 functions[] 里下发的 state 优先级更高，会覆盖这里
         return on ? "已开启" : "已关闭";
       default:
         return on ? "运行中" : "已停止";
@@ -967,6 +976,8 @@
         return "已重启 " + formatInt(s.rebootCount || 0) + " 次";
       case "autoPredict":
         return predictSummary(s);
+      case "autoEventPush":
+        return "已买 " + formatInt(s.eventPushBought || 0) + " / " + formatInt(s.eventPushTotal || 0);
     }
     return "";
   }
@@ -1002,6 +1013,12 @@
 
     setFnBodyEnabled(id, on);
     setQuickToggle(id, on, connected);
+  }
+
+  /** 只在文字真变了才写：状态每秒刷新，重复赋值会让只读行不停重排闪烁 */
+  function setTextIfChanged(el, text) {
+    if (!el) return;
+    if (el.textContent !== text) el.textContent = text;
   }
 
   /** 把 agentStatus 里与函数页相关的字段刷到界面 */
@@ -1136,6 +1153,17 @@
         ? "—" : formatInt(s.darwinium);
     }
     setSwitch("#dryRunToggle", !!s.dryRun);
+
+    // —— 活动推图：5 行只读规划结果（数值缺失一律写「—」，不显示 undefined / NaN） ——
+    var evBought = predictNum(s.eventPushBought);
+    var evTotal = predictNum(s.eventPushTotal);
+    setTextIfChanged($("#eventPushProgressText"),
+      (evBought === null || evTotal === null || evTotal <= 0)
+        ? "—" : "已买 " + formatInt(Math.round(evBought)) + " / " + formatInt(Math.round(evTotal)));
+    setTextIfChanged($("#eventPushRemainText"), s.eventPushRemaining ? String(s.eventPushRemaining) : "—");
+    setTextIfChanged($("#eventPushEtaText"), s.eventPushEta ? String(s.eventPushEta) : "—");
+    setTextIfChanged($("#eventPushSimLeftText"), s.eventPushSimLeft ? String(s.eventPushSimLeft) : "—");
+    setTextIfChanged($("#eventPushPlanText"), s.eventPushPlan ? String(s.eventPushPlan) : "—");
 
     // —— 预测矩阵（Prediction Matrix）：predict_* 一组状态键 ——
     applyPredictStatus(s);
@@ -2398,13 +2426,14 @@
     autoBuyUpgrade: 'buyupgrade',
     autoBuyGarden: 'garden',
     autoReboot: 'reboot',
-    autoPredict: 'predict'
+    autoPredict: 'predict',
+    autoEventPush: 'eventpush'
   };
 
   /** 总览页卡片的顺序（与侧栏子标签顺序一致） */
   var FN_HOME_IDS = [
     "autoTap", "autoReward", "autoNanobot", "autoBuyUpgrade",
-    "autoBuyGarden", "autoReboot", "autoPredict"
+    "autoBuyGarden", "autoReboot", "autoPredict", "autoEventPush"
   ];
 
   /** 侧栏子标签的固定状态存在这里 */

@@ -262,10 +262,30 @@ namespace CtsAgent
         /// <summary>预测速度倍率。</summary>
         public double PredictSpeed;
 
+        // ---- 活动推图（前瞻启发式规划器）----
+        /// <summary>活动推图总开关（持久）。</summary>
+        public bool EventPush;
+        /// <summary>运行状态：运行中 / 已完成 / 已关闭 / 当前模拟无可买节点。</summary>
+        public string EventPushState = "";
+        /// <summary>下一步计划（买谁 / 攒钱等升级）。</summary>
+        public string EventPushPlan = "";
+        /// <summary>进度文案：已买 X / 总数 Y。</summary>
+        public string EventPushRemaining = "";
+        /// <summary>预计清空用时 + 预计完成时刻。</summary>
+        public string EventPushEta = "";
+        /// <summary>已买到 owned&gt;0 的节点数。</summary>
+        public int EventPushBought;
+        /// <summary>候选节点总数。</summary>
+        public int EventPushTotal;
+        /// <summary>活动剩余时间文案（非活动场景 = 非活动场景）。</summary>
+        public string EventPushSimLeft = "";
+        /// <summary>当前是否处于活动场景。</summary>
+        public bool EventPushInSim;
+
         // ---- 函数注册表（顺序固定，前端按 id 索引）----
         /// <summary>
-        /// 函数注册表：固定 7 项，顺序 autoTap / autoReward / autoNanobot / autoBuyUpgrade /
-        /// autoBuyGarden / autoReboot / autoPredict。
+        /// 函数注册表：固定 8 项，顺序 autoTap / autoReward / autoNanobot / autoBuyUpgrade /
+        /// autoBuyGarden / autoReboot / autoPredict / autoEventPush。
         /// State / Detail 是给人读的中文短句，前端不必再做拼接。
         /// </summary>
         public List<AgentFunction> Functions = new List<AgentFunction>();
@@ -360,6 +380,15 @@ namespace CtsAgent
             c.PredictUpgrades = PredictUpgrades;
             c.PredictHolders = PredictHolders;
             c.PredictSpeed = PredictSpeed;
+            c.EventPush = EventPush;
+            c.EventPushState = EventPushState;
+            c.EventPushPlan = EventPushPlan;
+            c.EventPushRemaining = EventPushRemaining;
+            c.EventPushEta = EventPushEta;
+            c.EventPushBought = EventPushBought;
+            c.EventPushTotal = EventPushTotal;
+            c.EventPushSimLeft = EventPushSimLeft;
+            c.EventPushInSim = EventPushInSim;
             c.NanobotRecharge = NanobotRecharge;
             c.UpgradeInterval = UpgradeInterval;
             // 列表是引用类型，必须逐项复制，否则后台线程会和主线程共享同一个 List
@@ -840,6 +869,15 @@ namespace CtsAgent
             sb.Append(",\"predict_upgrades\":").Append(s.PredictUpgrades.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"predict_holders\":").Append(s.PredictHolders.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"predict_speed\":").Append(NumD(s.PredictSpeed));
+            sb.Append(",\"eventPush\":").Append(s.EventPush ? "true" : "false");
+            sb.Append(",\"eventPushState\":").Append(MiniJson.Quote(s.EventPushState ?? ""));
+            sb.Append(",\"eventPushPlan\":").Append(MiniJson.Quote(s.EventPushPlan ?? ""));
+            sb.Append(",\"eventPushRemaining\":").Append(MiniJson.Quote(s.EventPushRemaining ?? ""));
+            sb.Append(",\"eventPushEta\":").Append(MiniJson.Quote(s.EventPushEta ?? ""));
+            sb.Append(",\"eventPushBought\":").Append(s.EventPushBought.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"eventPushTotal\":").Append(s.EventPushTotal.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"eventPushSimLeft\":").Append(MiniJson.Quote(s.EventPushSimLeft ?? ""));
+            sb.Append(",\"eventPushInSim\":").Append(s.EventPushInSim ? "true" : "false");
             AppendFunctions(sb, s.Functions);
             if (!ok)
             {

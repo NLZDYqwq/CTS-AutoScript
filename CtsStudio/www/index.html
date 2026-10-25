@@ -103,6 +103,15 @@
             <svg class="ic-stop" viewBox="0 0 12 12" aria-hidden="true"><rect x="3.6" y="3.6" width="4.8" height="4.8" rx="1.1" fill="currentColor"></rect></svg>
           </button>
         </div>
+        <div class="nav-sub-item" id="subEventPush" data-view="eventpush" role="button" tabindex="0" aria-label="活动推图设置">
+          <span class="nav-sub-dot"></span>
+          <span class="nav-sub-label">活动推图</span>
+          <button class="sub-toggle" id="quickToggleEventPush" data-state="stopped" disabled
+                  data-tip="快速开启或关闭活动推图" aria-label="快速开启或关闭活动推图">
+            <svg class="ic-play" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.1 2.7l5.1 3.3-5.1 3.3z" fill="currentColor"></path></svg>
+            <svg class="ic-stop" viewBox="0 0 12 12" aria-hidden="true"><rect x="3.6" y="3.6" width="4.8" height="4.8" rx="1.1" fill="currentColor"></rect></svg>
+          </button>
+        </div>
       </div>
       <button class="nav-item" data-view="stats">
         <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -391,6 +400,19 @@
               <span class="fn-home-state" id="fnHomeState-autoPredict">已停止</span>
               <button class="btn fn-home-toggle" id="fnHomeToggle-autoPredict" data-fn-toggle="autoPredict" data-state="stopped">开启</button>
               <button class="btn fn-home-pin" id="fnHomePin-autoPredict" data-fn-pin="autoPredict" data-tip="固定到侧栏" aria-pressed="true"><svg class="pin-ic" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M5.2 1.8h3.6"></path><path d="M6 1.8v3.4L4.2 7.6h5.6L8 5.2V1.8"></path><path d="M7 7.6v4.6"></path></svg>固定</button>
+            </div>
+          </div>
+        </div>
+        <div class="card fn-home-card" data-fn-home="autoEventPush">
+          <div class="fn-home-main">
+            <div class="fn-home-text">
+              <h3 class="fn-home-name">活动推图</h3>
+              <p class="fn-home-desc">用最短时间买完当前模拟的所有节点，显示预计完成时间</p>
+            </div>
+            <div class="fn-home-side">
+              <span class="fn-home-state" id="fnHomeState-autoEventPush">已关闭</span>
+              <button class="btn fn-home-toggle" id="fnHomeToggle-autoEventPush" data-fn-toggle="autoEventPush" data-state="stopped">开启</button>
+              <button class="btn fn-home-pin" id="fnHomePin-autoEventPush" data-fn-pin="autoEventPush" data-tip="固定到侧栏" aria-pressed="true"><svg class="pin-ic" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M5.2 1.8h3.6"></path><path d="M6 1.8v3.4L4.2 7.6h5.6L8 5.2V1.8"></path><path d="M7 7.6v4.6"></path></svg>固定</button>
             </div>
           </div>
         </div>
@@ -1066,6 +1088,78 @@
                 <div class="auto-label">
                   <strong>说明</strong>
                   <span class="auto-state">自动跟随游戏自带的推荐算法选择研究目标，等级练满后自动升级（Refine），与游戏内置自动化行为一致；该项需要游戏内已解锁 Prediction Matrix。</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------------------- 活动推图 ---------------------- -->
+      <section class="view" data-view="eventpush">
+        <!-- 8. 活动推图（用最短时间买完当前模拟的所有节点） -->
+        <div class="card agent-card" data-fn-card="autoEventPush">
+          <div class="card-head"><h2 class="card-title">活动推图</h2></div>
+          <div class="agent-body">
+            <div class="agent-main">
+              <button class="agent-toggle" id="fnBigToggle-autoEventPush" data-state="stopped" aria-pressed="false" disabled>
+                <span class="agent-toggle-dot"></span>
+                <span class="agent-toggle-label" id="fnBigToggleLabel-autoEventPush">已停止</span>
+              </button>
+              <div class="agent-main-side">
+                <div class="agent-sub" id="fnState-autoEventPush" data-probe>已关闭</div>
+                <div class="agent-sub agent-sub-detail" id="fnDetail-autoEventPush" data-probe>已买 0 / 0</div>
+              </div>
+            </div>
+
+            <div class="fn-body" id="fnBody-autoEventPush">
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>清空进度</strong>
+                  <span class="auto-state">每个节点买过 1 次即算清空</span>
+                </div>
+                <div class="auto-control">
+                  <span class="fn-value" id="eventPushProgressText" data-probe>—</span>
+                </div>
+              </div>
+
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>预计清空用时</strong>
+                  <span class="auto-state">按当前产出的滚动推演，会随购买实时刷新</span>
+                </div>
+                <div class="auto-control">
+                  <span class="fn-value" id="eventPushRemainText" data-probe>—</span>
+                </div>
+              </div>
+
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>预计完成时刻</strong>
+                  <span class="auto-state">本地时间</span>
+                </div>
+                <div class="auto-control">
+                  <span class="fn-value" id="eventPushEtaText" data-probe>—</span>
+                </div>
+              </div>
+
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>活动剩余时间</strong>
+                  <span class="auto-state">不在活动场景时显示「非活动场景」</span>
+                </div>
+                <div class="auto-control">
+                  <span class="fn-value" id="eventPushSimLeftText" data-probe>—</span>
+                </div>
+              </div>
+
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>下一步计划</strong>
+                  <span class="auto-state">规划器当前决定买什么，或攒钱等升级</span>
+                </div>
+                <div class="auto-control">
+                  <span class="fn-value" id="eventPushPlanText" data-probe>—</span>
                 </div>
               </div>
             </div>

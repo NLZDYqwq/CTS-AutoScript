@@ -157,7 +157,7 @@
     /* ---- 货币存量（后端契约：分号分隔，每段「中文名 空格 数量级」） ---- */
     banks: '熵 1.61e168;想法 2.57e152;研究 3.14e40;恐龙 8.40e39',
     logits: 719,
-    /* ---- 函数页契约：functions[] 顺序固定 6 项，前端按 id 取用 ---- */
+    /* ---- 函数页契约：functions[] 按 id 取用（前端不依赖数组下标） ---- */
     functions: [
       { id: 'autoTap',        name: '自动点击',             on: true,  state: '运行中 · 10 次/秒', detail: '已点击 128734 次' },
       { id: 'autoReward',     name: '自动领奖励',           on: true,  state: '已开启 · 加速 + 续满 + 离线', detail: '免费优先，其次广告' },
@@ -165,7 +165,8 @@
       { id: 'autoBuyUpgrade', name: '购买 · 进化技术', on: true,  state: '运行中', detail: '已买 42 项' },
       { id: 'autoBuyGarden',  name: '购买 · 生命文明', on: false, state: '已停止', detail: '已买 18 项' },
       { id: 'autoReboot',     name: '自动重启',             on: false, state: '已停止', detail: '已重启 0 次' },
-      { id: 'autoPredict',    name: '预测矩阵',         on: false, state: '已关闭', detail: '目标 熵增研究 · Lv3/10' }
+      { id: 'autoPredict',    name: '预测矩阵',         on: false, state: '已关闭', detail: '目标 熵增研究 · Lv3/10' },
+      { id: 'autoEventPush',  name: '活动推图',         on: false, state: '已关闭', detail: '已买 17 / 43' }
     ],
     /* ---- 子参数（旧字段，函数页的子行仍读这些） ---- */
     autoBoost: 1,
@@ -225,6 +226,16 @@
     predict_upgrades: 12,
     predict_holders: 4,
     predict_speed: 1.35,
+    /* ---- 活动推图（买完当前模拟所有节点的规划结果，只读展示） ---- */
+    eventPush: false,
+    eventPushState: '已关闭',
+    eventPushPlan: '攒钱等升级 tech_x',
+    eventPushRemaining: '2 小时 3 分',
+    eventPushEta: '21:14',
+    eventPushBought: 17,
+    eventPushTotal: 43,
+    eventPushSimLeft: '非活动场景',
+    eventPushInSim: false,
     dryRun: true
   };
 
