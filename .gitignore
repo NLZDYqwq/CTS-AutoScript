@@ -51,3 +51,6 @@ obj/
 /_ghtoken_raw.txt
 /_gh_upload/
 /发布步骤.txt
+
+/_decomp_out*
+/_decomp_popups*

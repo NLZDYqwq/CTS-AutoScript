@@ -1231,6 +1231,32 @@ namespace CtsAgent
                     }
                     break;
 
+                case "debugCleanup":
+                    {
+                        // 只读诊断：重启清理链依赖的游戏 API 是否都在 + 当前运行时状态
+                        // （timeScale / 常驻面板数 / UI 输入 / 自动存档 / 时光流动标记 / 模拟计时暂停）。
+                        // 不清理、不改任何游戏状态。
+                        if (_autoReboot == null) { cmd.Error = "自动重启未初始化"; break; }
+                        // value = "dirty"：伪造「时光流动进行中 + UI 输入被禁 + 悬浮弹窗」的现场；
+                        // value = "flux" ：调游戏自己的 RowTimeWarpBoost.FreeClaim() 起一次真的时光流动；
+                        // 两者都用于验收重启前后的清理链。留空 = 只读诊断。
+                        string mode = (cmd.Value ?? "").Trim().ToLowerInvariant();
+                        string dump;
+                        if (mode == "dirty") dump = _autoReboot.DirtyForTest();
+                        else if (mode == "flux")
+                        {
+                            _autoReboot.StartTimeFluxForTest();
+                            dump = _autoReboot.DiagnoseCleanup();
+                        }
+                        else dump = _autoReboot.DiagnoseCleanup();
+                        foreach (string line in (dump ?? "").Split(new char[] { (char)10 }))
+                        {
+                            Log.LogInfo("[CTS Agent] " + line);
+                        }
+                        _statusDirty = true;
+                    }
+                    break;
+
                 case "debugBuyReality":
                     // 手动买一轮现实升级（验证用，不触发重启）。
                     Log.LogInfo("[CTS Agent] 自动重启 → " + _autoReboot.BuyRealityNow());
