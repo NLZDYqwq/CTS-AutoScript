@@ -298,9 +298,11 @@ namespace CtsAgent
             EtaSeconds = _decisionWait;
             Eta = FormatDuration(_decisionWait);
 
-            // 平局（例如两个分支都是 0 秒：现在就够钱、买完即清空）必须偏向「买」：
-            // 用严格 < 会让 tie 永久走「等」分支，进度永远停在原地（真机复现：3 个够钱目标永不被买）。
-            bool buyNow = _decisionIndex >= 0 && _decisionBest <= _decisionWait * 0.999 + 1e-9;
+            // 平局必须偏向「买」：升级节点不给收入，买它之后银行变少、后续节点到达更晚，
+            // 于是「立刻买」与「等」两支推演常常算出**完全相同**的用时 —— 若要求「买」严格更优，
+            // 这类够钱的升级就永远买不下去（真机现象：「已够钱，等推演给出更优解」一直挂着不买）。
+            // 口径：买分支不劣于等分支（含平局）就买，买下本身就是进度，绝不劣于原地等。
+            bool buyNow = _decisionIndex >= 0 && ShouldBuyNow(_decisionBest, _decisionWait);
 
             // 两个分支都不可估算（TimeCap）：推演退化，但绝不允许「什么都不买、永远等」的死状态。
             // 退化为「买当前最早到达、且现在够钱」的那个 goal（够钱就意味着买它必然推进进度）。
@@ -776,6 +778,17 @@ namespace CtsAgent
             }
             m.BestIdx[s] = best;
             m.BestLog[s] = bestLog;
+        }
+
+        /// <summary>
+        /// 「立刻买」是否优于（含等于）「继续等」。平局判买：升级节点不给收入，买它还会让银行变少，
+        /// 于是两支推演常算出完全相同的用时；若要求严格更优，这类够钱的升级永远买不下去。
+        /// </summary>
+        internal static bool ShouldBuyNow(double best, double wait)
+        {
+            if (double.IsNaN(best) || double.IsPositiveInfinity(best)) return false;
+            if (double.IsNaN(wait)) return best < double.PositiveInfinity;
+            return best <= wait + 1e-9;
         }
 
         private static RolloutResult Unreachable(double t, int bought, int left)
