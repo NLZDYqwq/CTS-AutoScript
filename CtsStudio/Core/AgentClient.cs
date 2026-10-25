@@ -542,6 +542,7 @@ namespace CtsStudio.Core
                 Copy(src, obj, "eventPushEta");
                 Copy(src, obj, "eventPushBought");
                 Copy(src, obj, "eventPushTotal");
+                Copy(src, obj, "eventPushLocked");
                 Copy(src, obj, "eventPushSimLeft");
                 Copy(src, obj, "eventPushInSim");
 
@@ -654,6 +655,7 @@ namespace CtsStudio.Core
                 ["eventPushEta"] = "",
                 ["eventPushBought"] = 0,
                 ["eventPushTotal"] = 0,
+                ["eventPushLocked"] = 0,
                 ["eventPushSimLeft"] = "",
                 ["eventPushInSim"] = false,
 

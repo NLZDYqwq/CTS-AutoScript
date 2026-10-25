@@ -277,6 +277,9 @@ namespace CtsAgent
         public int EventPushBought;
         /// <summary>候选节点总数。</summary>
         public int EventPushTotal;
+
+        /// <summary>闭包外（被外部前置 / 等级 / 商店挡住，不计入分母）的目标数。</summary>
+        public int EventPushLocked;
         /// <summary>活动剩余时间文案（非活动场景 = 非活动场景）。</summary>
         public string EventPushSimLeft = "";
         /// <summary>当前是否处于活动场景。</summary>
@@ -387,6 +390,7 @@ namespace CtsAgent
             c.EventPushEta = EventPushEta;
             c.EventPushBought = EventPushBought;
             c.EventPushTotal = EventPushTotal;
+            c.EventPushLocked = EventPushLocked;
             c.EventPushSimLeft = EventPushSimLeft;
             c.EventPushInSim = EventPushInSim;
             c.NanobotRecharge = NanobotRecharge;
@@ -876,6 +880,7 @@ namespace CtsAgent
             sb.Append(",\"eventPushEta\":").Append(MiniJson.Quote(s.EventPushEta ?? ""));
             sb.Append(",\"eventPushBought\":").Append(s.EventPushBought.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"eventPushTotal\":").Append(s.EventPushTotal.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"eventPushLocked\":").Append(s.EventPushLocked.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"eventPushSimLeft\":").Append(MiniJson.Quote(s.EventPushSimLeft ?? ""));
             sb.Append(",\"eventPushInSim\":").Append(s.EventPushInSim ? "true" : "false");
             AppendFunctions(sb, s.Functions);

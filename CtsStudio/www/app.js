@@ -1154,12 +1154,13 @@
     }
     setSwitch("#dryRunToggle", !!s.dryRun);
 
-    // —— 活动推图：5 行只读规划结果（数值缺失一律写「—」，不显示 undefined / NaN） ——
+    // —— 活动推图：6 行只读规划结果（数值缺失一律写「—」，不显示 undefined / NaN） ——
     var evBought = predictNum(s.eventPushBought);
     var evTotal = predictNum(s.eventPushTotal);
     setTextIfChanged($("#eventPushProgressText"),
       (evBought === null || evTotal === null || evTotal <= 0)
         ? "—" : "已买 " + formatInt(Math.round(evBought)) + " / " + formatInt(Math.round(evTotal)));
+    setTextIfChanged($("#eventPushLockedText"), (predictNum(s.eventPushLocked) || 0) + " 项");
     setTextIfChanged($("#eventPushRemainText"), s.eventPushRemaining ? String(s.eventPushRemaining) : "—");
     setTextIfChanged($("#eventPushEtaText"), s.eventPushEta ? String(s.eventPushEta) : "—");
     setTextIfChanged($("#eventPushSimLeftText"), s.eventPushSimLeft ? String(s.eventPushSimLeft) : "—");

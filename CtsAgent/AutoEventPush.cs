@@ -17,13 +17,23 @@ namespace CtsAgent
     {
         private const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
 
-        private const int RolloutMaxSteps = 400;
+        private const int RolloutMaxSteps = 4000;
+        // 生成器给推演追加的步数额度上限（= 抬高前的 RolloutMaxSteps，保持生成器侧的历史口径）：
+        // 只把「目标步数」放宽到 RolloutMaxSteps，避免预算被生成器购买吃光导致单 tick 卡死。
+        private const int GenStepCap = 400;
+        // 单次决策的耗时预算（毫秒）：超了就放弃本轮推演走「等」分支，绝不卡住游戏主线程
+        private const double DecisionBudgetMs = 120.0;
+        /// <summary>总时长为「无法估算」时，生成器回本门槛退回的默认窗口（秒）。</summary>
+        private const double DefaultGenWindowSeconds = 600.0;
+        private static readonly int[] EmptyInts = new int[0];
+        private static readonly double[] EmptyDoubles = new double[0];
         private const float DecisionIntervalSeconds = 0.5f;
         private const float BuyLogSeconds = 5f;
-        private const float WarnLogSeconds = 60f;
+        private const float WarnLogSeconds = 600f;   // 抢购提醒每 10 分钟最多一条，别把日志刷满
         private const int MaxCandidateRollouts = 24;
         private const int MaxBuysPerTick = 1;
         private const int MaxGeneratorBuys = 50;          // 每个生成器（物品）单次推演最多买 50 次
+        internal const int RepeatBudgetCap = 256;          // 为了喂够「前置需要 N 件」而放宽的重复购买上限
         private const int MaxGeneratorCandidates = 24;    // 决策时最多评估 24 个生成器（按回本时间升序取）
         private const float ItemLogSeconds = 5f;          // 同一物品的购买日志节流
         private const double TimeCap = 1e12;
@@ -46,11 +56,25 @@ namespace CtsAgent
             public double UnitIncomeLog = NegInf;
             public string IncomeSrc = "none";   // 产量来源（output / base×mult / …），只用于诊断
             public bool Locked;
+        /// <summary>游戏自己的分数/声望门（IsSimScoreLocked）：不是靠买前置能解开的。</summary>
+        public bool ScoreLocked;
+        /// <summary>此刻真的能买：未锁 + 在前置闭包内 + 前置都满足 + 非外部门。兜底购买只认这个。</summary>
+        public bool Buyable;
             public bool InGoal;
             public bool TargetEligible;         // 属于面板目标口径（只有它进清空进度的分母）
             public bool Repeatable;             // 生成器：可反复购买
-            public int RepeatLeft;              // 生成器剩余可买次数（快照值，单个推演内最多 MaxGeneratorBuys）
+            public int RepeatLeft;              // 生成器剩余可买次数（快照值，单个推演内最多 RepeatBudgetCap）
+            public double SuccMaxNeed;          // 以后置身份被要求拥有的最大件数（其出边 need 的最大值）
             public double PaybackLog = double.PositiveInfinity;  // 回本时间 log10(秒) = costLog - UnitIncomeLog
+
+            // ---- 全树快照 + 前置解锁（闭包）----
+            public double Owned;                    // 实时 BigOwned（快照值）
+            public bool Reachable;                  // 属于「能靠购买解锁的闭包」：进分母、进推演
+            public bool ExtOk = true;                // 所有非 SPECIAL 的外部前置当前都已满足
+            public string ExtReason = "";            // 第一个未满足的外部前置 id（诊断用）
+            public int[] PreIdx = EmptyInts;        // 购买型前置在 _nodes 里的下标
+            public double[] PreNeed = EmptyDoubles; // 对应需要满足的件数
+            public int Unmet;                       // 快照时「未满足的购买型前置」条数
         }
 
         /// <summary>
@@ -87,6 +111,19 @@ namespace CtsAgent
             public readonly double[] BaseIncome = new double[4];
             public bool[] BaseRemain = new bool[0];
 
+            // ---- 前置解锁模型 ----
+            // HasReq=false（没有任何前置）时下面这些字段全部不参与，推演与改动前逐位一致。
+            public bool HasReq;
+            public int[] SuccStart = new int[0];       // CSR：n+1
+            public int[] SuccNode = new int[0];        // 后继节点下标
+            public double[] SuccNeed = new double[0];  // 该后继要求本节点拥有的件数
+            public int[] UnmetInit = new int[0];       // 每节点初始「未满足的购买型前置」条数
+            public double[] HaveInit = new double[0];  // 每条边初始已满足的件数（快照 owned）
+            public bool[] ExtOk = new bool[0];         // 每节点外部前置是否已满足
+            // scratch（每次 Rollout 从 Init 重置）
+            public int[] Unmet = new int[0];
+            public double[] Have = new double[0];
+
             public void EnsureBaselineScratch(int n)
             {
                 if (BaseRemain.Length < n) BaseRemain = new bool[n];
@@ -121,8 +158,51 @@ namespace CtsAgent
         private readonly double[] _banks = new double[4];
         private readonly double[] _income = new double[4];
         private bool[] _remain = new bool[0];
+        private bool[] _buyable = new bool[0];   // 此刻真能买的 goal（兜底挑选只认这个）
         private int _goalCount;
-        private int _lockedExcluded;   // 因「已锁」被排除在目标之外的节点数（进度分母会随解锁增长）
+        private int _lockedExcluded;   // 闭包外的目标数（被外部前置/等级/商店挡住，不计入分母）
+        public int EventPushLocked;    // == _lockedExcluded，透出给 status（JSON 键 eventPushLocked）
+        private readonly Dictionary<string, int> _lockedReasons = new Dictionary<string, int>();
+        private readonly List<string> _lockedReasonOrder = new List<string>();
+        private int _preEdgeCount;     // 购买型前置边数（诊断）
+        private int _extBlockedCount;  // 外部前置未满足的节点数（诊断）
+        private int _unmetGoalCount;   // 前置还没满足的目标数（诊断）
+        private readonly System.Diagnostics.Stopwatch _budgetSw = new System.Diagnostics.Stopwatch();
+        private readonly System.Diagnostics.Stopwatch _snapSw = new System.Diagnostics.Stopwatch();
+        private double _snapMs;      // 诊断用：快照构建耗时（ms）
+        private double _snapEnumMs;  // 诊断用：快照·遍历条目耗时
+        private double _snapReqMs;   // 诊断用：快照·前置图/闭包耗时
+        private double _snapModelMs; // 诊断用：快照·构建推演模型耗时
+        private double _waitMs;      // 诊断用：等分支推演耗时（ms）
+        private double _candMs;      // 诊断用：全部候选推演耗时（ms）
+        private double _lastStepMs;    // 上一轮 Step 的总耗时（诊断）
+        private bool _overBudget;      // 上一轮是否因超预算放弃推演
+
+        // ---- 前置图（每次快照重建）----
+        private readonly Dictionary<string, double> _ownedById = new Dictionary<string, double>();
+        private readonly Dictionary<string, int> _nodeIndexById = new Dictionary<string, int>();
+        private readonly Dictionary<string, ReqDef[]> _reqCache = new Dictionary<string, ReqDef[]>();
+        private readonly List<int> _edgeFrom = new List<int>();
+        private readonly List<int> _edgeTo = new List<int>();
+        private readonly List<double> _edgeNeed = new List<double>();
+        private readonly List<double> _edgeHave = new List<double>();
+        private FieldInfo _fReqField;          // ItemInfo.required
+        private Type _reqElemType;             // Req
+        private FieldInfo _fReqId, _fReqNeed, _fReqType;
+        private int[] _preCntTmp, _preCurTmp, _succCurTmp;
+        private bool[] _closureReach = new bool[0];
+        private int[] _closureQueue = new int[0];
+        private bool[] _ownedNowTmp = new bool[0];
+        private bool[] _tgtEligTmp = new bool[0];
+
+        private sealed class ReqDef
+        {
+            public string Id = "";
+            public double Need;
+            public string Kind = "NORM";   // NONE / NORM / THICK / SPECIAL
+        }
+
+        private static readonly ReqDef[] EmptyReqs = new ReqDef[0];
         private object _calc;
         private RolloutModel _model = new RolloutModel();
 
@@ -212,10 +292,19 @@ namespace CtsAgent
 
         private void Step()
         {
+            _overBudget = false;
+            _budgetSw.Restart();
+            try { StepCore(); }
+            finally { _budgetSw.Stop(); _lastStepMs = _budgetSw.Elapsed.TotalMilliseconds; }
+        }
+
+        private void StepCore()
+        {
             InSim = IsEventSim();
             RefreshSimLeft();
 
-            if (!BuildSnapshot())
+            bool snapOk = BuildSnapshot();
+            if (!snapOk)
             {
                 State = "当前模拟无可买节点";
                 Plan = "读不到 ItemInfo / Calculator，等待场景就绪";
@@ -268,15 +357,25 @@ namespace CtsAgent
         // ==================================================================
         // 决策：前瞻启发式
         // ==================================================================
+        /// <summary>本轮决策是否已经超过耗时预算（只有 Step/Diagnose 正在计时时才生效）。</summary>
+        private bool OverBudget()
+        {
+            return _budgetSw.IsRunning && _budgetSw.Elapsed.TotalMilliseconds > DecisionBudgetMs;
+        }
+
         private void Decide(bool allowBuy)
         {
+            _overBudget = false;   // 上一轮（冷启动快照那轮）留下的标记不能带进本轮，否则会一直判「超预算」而不买
             _decisionIndex = -1;
             _decisionBest = double.PositiveInfinity;
             _decisionWait = double.PositiveInfinity;
             _decisionBestLeft = 0;
             _decisionFallback = false;
 
+            System.Diagnostics.Stopwatch phaseSw = System.Diagnostics.Stopwatch.StartNew();
             RolloutResult wait = RolloutCurrent();
+            phaseSw.Stop();
+            _waitMs = phaseSw.Elapsed.TotalMilliseconds;
             _decisionWait = wait.Seconds;
             _decisionWaitBought = wait.Bought;
             _decisionWaitLeft = wait.Left;
@@ -284,6 +383,14 @@ namespace CtsAgent
             // = 基准推演（一件生成器都不买、纯等收入买完目标）的用时。
             _genWindowSeconds = wait.Baseline;
             if (double.IsNaN(_genWindowSeconds)) _genWindowSeconds = wait.Seconds;
+            // 推演自己都算不出总时长（主模拟里还有等级门、活动里也可能超出 TimeCap）时，
+            // 门槛会用 TimeCap，结果任何回本多久的生成器都合格、一路只买生成器不推目标。
+            // 这时退回一个有限的默认窗口（10 分钟回本以内才值得先投资）。
+            if (double.IsNaN(_genWindowSeconds) || double.IsInfinity(_genWindowSeconds) || _genWindowSeconds >= TimeCap)
+                _genWindowSeconds = DefaultGenWindowSeconds;
+
+            // 连「什么都不买」这一支都超预算了，就没有必要再逐个候选推演下去
+            if (OverBudget()) _overBudget = true;
 
             // 候选 = 属于 goal（已锁节点在快照里就被剔除）&& 现在够钱买
             _candIdx.Clear();
@@ -320,8 +427,11 @@ namespace CtsAgent
             _decisionTargetCount = _candIdx.Count;
             AppendGeneratorCandidates(_genWindowSeconds);
 
+            phaseSw.Restart();
             for (int k = 0; k < _candIdx.Count; k++)
             {
+                // 耗时保护：单个 Step 超过 DecisionBudgetMs 就立刻放弃本轮推演，绝不卡住游戏主线程
+                if (OverBudget()) { _overBudget = true; break; }
                 int i = _candIdx[k];
                 RolloutResult r = RolloutAfterBuy(i);
                 if (r.Seconds < _decisionBest)
@@ -332,9 +442,21 @@ namespace CtsAgent
                 }
             }
 
+            phaseSw.Stop();
+            _candMs = phaseSw.Elapsed.TotalMilliseconds;
+
             // 规格口径：「预计清空用时」= 当前状态的 Rollout（不买分支）的秒数
             EtaSeconds = _decisionWait;
             Eta = FormatDuration(_decisionWait);
+
+            if (_overBudget)
+            {
+                // 超预算：走「等」分支（不买），诊断里会记一行。宁可不买，也不能让主线程卡住。
+                _decisionIndex = -1;
+                _decisionBest = double.PositiveInfinity;
+                Plan = "本轮推演超预算（>" + DecisionBudgetMs.ToString("0", CultureInfo.InvariantCulture) + " ms）已放弃，先等下一轮";
+                return;
+            }
 
             // 平局必须偏向「买」：升级节点不给收入，买它之后银行变少、后续节点到达更晚，
             // 于是「立刻买」与「等」两支推演常常算出**完全相同**的用时 —— 若要求「买」严格更优，
@@ -346,7 +468,7 @@ namespace CtsAgent
             // 退化为「买当前最早到达、且现在够钱」的那个 goal（够钱就意味着买它必然推进进度）。
             if (!buyNow && !wait.Estimable && _decisionBest >= TimeCap)
             {
-                int fb = PickFallbackBuyIndex(_banks, _income, _model.SlotOf, _model.CostLog, _remain, n);
+                int fb = PickFallbackBuyIndex(_banks, _income, _model.SlotOf, _model.CostLog, _buyable, n);
                 if (fb >= 0)
                 {
                     _decisionIndex = fb;
@@ -376,6 +498,10 @@ namespace CtsAgent
                     else if (double.IsInfinity(need) || need >= TimeCap) suffix = "（当前收入无法估算）";
                     else suffix = "（还需 " + FormatDuration(need) + "）";
                     Plan = "攒钱等升级：下一个 " + node.Id + "(" + node.Name + ")" + suffix;
+                }
+                else if (_unmetGoalCount > 0)
+                {
+                    Plan = "等待解锁：还有 " + _unmetGoalCount + " 个目标的前置没满足";
                 }
                 else
                 {
@@ -485,6 +611,7 @@ namespace CtsAgent
             {
                 Node node = _nodes[i];
                 if (!node.InGoal || node.Locked) continue;
+                if (node.Unmet > 0 || !node.ExtOk) continue;   // 前置没满足的排在后面，不当作「下一个」
                 double t = TimeToReach(_banks[node.SlotIdx], _income[node.SlotIdx], node.CostLog);
                 if (t < bestTime) { bestTime = t; best = i; }
             }
@@ -515,10 +642,20 @@ namespace CtsAgent
         // ==================================================================
         private bool BuildSnapshot()
         {
+            System.Diagnostics.Stopwatch snapSw = System.Diagnostics.Stopwatch.StartNew();
+            try { return BuildSnapshotCore(); }
+            finally { snapSw.Stop(); _snapMs = snapSw.Elapsed.TotalMilliseconds; }
+        }
+
+        private bool BuildSnapshotCore()
+        {
+            _snapSw.Restart();
+            _profUnitIncMs = 0; _profPayoutMs = 0; _profPayoutCalls = 0; _profPayoutHits = 0;
             _nodeList.Clear();
             _goalCount = 0;
             _lockedExcluded = 0;
             Total = 0;
+            _ownedById.Clear();
             _calc = null;
             for (int i = 0; i < 4; i++) { _banks[i] = NegInf; _income[i] = NegInf; }
 
@@ -544,14 +681,16 @@ namespace CtsAgent
                 object item = entry.Value;
                 if (item == null || key.Length == 0 || key == "item_error") continue;
 
-                string category = ReadEnumName(itemType, item, "category");
-                string nodeType = ReadEnumName(itemType, item, "nodeType");
                 double owned = ReadOwned(itemType, item);
+                ItemStatic si = GetItemStatic(itemType, item, dict);
+                string category = si.Category;
+                string nodeType = si.NodeType;
 
                 // 收入汇总：所有已拥有条目都算（不限目标口径）
+                object output = null;
                 if (owned > 0)
                 {
-                    object output = ReadMember(itemType, item, "output");
+                    output = ReadMember(itemType, item, "output");
                     if (output != null)
                     {
                         for (int s = 0; s < 4; s++)
@@ -563,19 +702,15 @@ namespace CtsAgent
                 }
 
                 // 目标口径与 EventResearchStore 面板一致：BASE 且 category ∈ {RESEARCH,TROPHY}
-                bool targetEligible = IsTargetNode(nodeType, category);
+                bool targetEligible = si.TargetEligible;
 
-                // 已锁节点永远买不到。若把它们留在目标域里，Rollout 的 remaining 就永远清不空：
-                // 推演会在 TimeCap 上返回、_decisionWait 与所有 RolloutAfterBuy 都变成 TimeCap、
-                // _decisionBest < _decisionWait*0.999 恒为 false —— 于是「买」永远选不中。
-                // 做法：在读取任何开销之前就整条剔除（不进 _nodes、不进目标、不进推演），
-                // 只统计一个计数供诊断；顺带省掉每个已锁节点的一串反射。
+                // 全树快照：已锁节点照样收进 _nodes —— 不然看不到「先买前置再买后置」的收益，
+                // 判断只能基于「当前已解锁的那几个」。能不能买由 Locked 在决策与购买处再挡一次；
+                // 进不进清空分母由 ResolvePrerequisites 里的闭包决定（不可达的只计入 EventPushLocked）。
                 bool locked = ReadLocked(itemType, item);
-                if (locked)
-                {
-                    if (owned < 0.5 && targetEligible) _lockedExcluded++;
-                    continue;
-                }
+                // 只有锁着的条目才去问分数门（反射 Invoke 不便宜，377 项也就几毫秒）
+                bool scoreLocked = locked && ReadScoreLocked(itemType, item);
+                _ownedById[key] = owned;
 
                 object cost = ReadMember(itemType, item, "cost");
                 if (cost == null) continue;
@@ -591,23 +726,25 @@ namespace CtsAgent
                 // 生成器（物品）口径：cost 落在 a/b/e/f 某一槽 且 类别不是被排除的那几类。
                 // 生成器允许与面板节点重叠（活动里的生成器本身就是 RESEARCH 面板节点）：
                 // 这种条目先作为目标买 1 次，之后仍然作为生成器反复买。
-                bool genCandidate = costLog > NegInf && GeneratorCategoryAllowed(category);
+                bool genCandidate = costLog > NegInf && si.GenAllowed;
                 if (!targetEligible && !genCandidate) continue;
 
                 var node = new Node();
                 node.Item = item;
                 node.Id = key;
-                node.Name = ReadDisplayName(itemType, item);
+                node.Name = si.Name;
                 node.Category = category;
                 node.NodeType = nodeType;
                 node.SlotIdx = slotIdx;
                 node.CostLog = costLog;
                 node.Locked = locked;
+                node.ScoreLocked = scoreLocked;
+                node.Owned = owned;
                 node.TargetEligible = targetEligible;
-                node.InGoal = targetEligible && IncludeInGoal(locked, owned);
-                double mult = ReadNumber(itemType, item, "multiplier");
-                node.Mult = mult > 1.0 ? mult : 1.15;
-                node.UnitIncomeLog = UnitIncomeLog(itemType, item, slotIdx, owned, out node.IncomeSrc);
+                node.Mult = si.Mult;
+                long uiTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+                node.UnitIncomeLog = UnitIncomeDynamic(si, output, slotIdx, owned, out node.IncomeSrc);
+                _profUnitIncMs += (System.Diagnostics.Stopwatch.GetTimestamp() - uiTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 // 生成器必须能算出「每买 1 件增加多少收入」，否则没法算回本时间，只当普通目标
                 node.Repeatable = genCandidate && node.UnitIncomeLog > NegInf;
                 node.RepeatLeft = node.Repeatable ? MaxGeneratorBuys : 0;
@@ -619,20 +756,19 @@ namespace CtsAgent
                 if (node.InGoal) _goalCount++;
             }
 
-            // Total = 当前「未锁」的候选目标节点总数（清空进度的分母），Bought = Total - _goalCount。
-            // 生成器（物品）只提速、不增进度，所以绝不能计入分母。
-            // 进度会随解锁而增长，这是口径上可接受的（Diagnose 里单独打印被锁排除的项数）。
-            int total = 0;
-            _genCount = 0;
-            for (int i = 0; i < _nodeList.Count; i++)
-            {
-                Node nd = _nodeList[i];
-                if (nd.TargetEligible) total++;
-                if (nd.Repeatable) _genCount++;
-            }
-            Total = total;
             _nodes = _nodeList.ToArray();
             EnsureScratch(_nodes.Length);
+            _snapEnumMs = _snapSw.Elapsed.TotalMilliseconds;
+            _snapSw.Restart();
+
+            // 前置图 + 闭包：算出每个节点的 Reachable / InGoal / Repeatable，
+            // 以及分母 Total（闭包内目标数）与 EventPushLocked（闭包外目标数）。
+            ResolvePrerequisites(itemType);
+            _snapReqMs = _snapSw.Elapsed.TotalMilliseconds;
+            _snapSw.Restart();
+
+            _genCount = 0;
+            for (int i = 0; i < _nodes.Length; i++) if (_nodes[i].Repeatable) _genCount++;
 
             if (_calc != null)
             {
@@ -644,8 +780,13 @@ namespace CtsAgent
                 }
             }
 
-            for (int i = 0; i < _nodes.Length; i++) _remain[i] = _nodes[i].InGoal;
+            for (int i = 0; i < _nodes.Length; i++)
+            {
+                _remain[i] = _nodes[i].InGoal;
+                _buyable[i] = _nodes[i].Buyable;
+            }
             BuildModel();
+            _snapModelMs = _snapSw.Elapsed.TotalMilliseconds;
 
             return true;
         }
@@ -656,11 +797,350 @@ namespace CtsAgent
             return !locked && owned < 0.5;
         }
 
-        /// <summary>目标口径（清空进度只算这些）：BASE 节点，且 category ∈ {RESEARCH, TROPHY}。</summary>
+        // ==================================================================
+        // 前置图 + 闭包（每次快照算一次）
+        // ==================================================================
+        // 口径（与游戏 ItemInfo.locked 一致）：除 ConnectionType.SPECIAL 之外的前置必须全部满足才算解锁，
+        // 而「满足」是严格大于（游戏 ItemInfo.locked 里 `BigOwned <= reqNeed` 即锁，所以 need=0 也要求拥有 >=1 件）。
+        // 两条路——(1) 现在就已经拥有够数（owned > need）；(2) 前置本身是能买到的节点，
+        // 先把它买下来（need<=1，或它是可反复购买的生成器且 need<=MaxGeneratorBuys）。
+        // 只有 (2) 那种前置才建「购买型前置边」进推演；其余前置（STAT/STORE/ASCENSION/缺失 id/need 过大）
+        // 当前不满足就属于「外部前置」，购买解决不了，节点永久进不了闭包，只计入 EventPushLocked。
+        private void ResolvePrerequisites(Type itemType)
+        {
+            int n = _nodes.Length;
+            if (_fReqField == null) _fReqField = itemType.GetField("required", BindingFlags.Public | BindingFlags.Instance);
+
+            _nodeIndexById.Clear();
+            for (int i = 0; i < n; i++) _nodeIndexById[_nodes[i].Id] = i;
+
+            _edgeFrom.Clear(); _edgeTo.Clear(); _edgeNeed.Clear(); _edgeHave.Clear();
+            for (int i = 0; i < n; i++)
+            {
+                Node node = _nodes[i];
+                node.Unmet = 0;
+                node.ExtOk = true;
+                node.ExtReason = "";
+                ReqDef[] reqs = GetRequirements(node.Item, node.Id);
+                for (int r = 0; r < reqs.Length; r++)
+                {
+                    ReqDef req = reqs[r];
+                    if (req.Kind == "SPECIAL") continue;              // SPECIAL 不参与解锁判定
+                    double have = OwnedOf(req.Id);
+                    if (have > req.Need + 1e-9) continue;              // 现在就已经满足（游戏口径：owned > need 才算满足）
+                    int pi;
+                    bool hasPre = _nodeIndexById.TryGetValue(req.Id, out pi);
+                    // 要让它满足，前置得被拥有 need+1 件（游戏判据是 owned > need，need=0 也要 1 件）。
+                    // 能不能凑够取决于它能不能反复购买：只有生成器（有产出）能一直买，
+                    // 且买的次数要够（need+1 <= RepeatBudgetCap），否则这条边靠购买永远解不开。
+                    bool edge = hasPre && req.Need + 1.0 <= RepeatBudgetCap &&
+                                (_nodes[pi].Repeatable || req.Need <= 0.0);
+                    if (edge)
+                    {
+                        _edgeFrom.Add(pi);
+                        _edgeTo.Add(i);
+                        _edgeNeed.Add(req.Need);
+                        _edgeHave.Add(have < 0 ? 0 : have);
+                        node.Unmet++;
+                    }
+                    else
+                    {
+                        // 外部前置（等级/商店/缺失/need 过大）：购买解不开，整条链到这就断了
+                        if (node.ExtOk) node.ExtReason = req.Id;
+                        node.ExtOk = false;
+                    }
+                }
+
+                // 游戏自己还锁着，而我们能算出的购买型前置都已满足 → 卡在非购买门（分数/等级/商店）。
+                // 这类节点买不动（游戏 locked 拦着），不该算进「能靠购买清空」的分母，否则分母虚高、
+                // 推演永远收敛不到 0（主模拟里表现为「预计清空用时=无法估算」）。
+                // 分数/声望门（IsSimScoreLocked）与前置无关，直接算外部门，免得推演以为买完前置就能买它。
+                if (node.ScoreLocked)
+                {
+                    if (node.ExtOk) node.ExtReason = "分数/声望门";
+                    node.ExtOk = false;
+                    continue;
+                }
+                if (node.Locked && node.Unmet == 0 && node.ExtOk)
+                {
+                    node.ExtReason = "游戏锁(分数/等级/商店门)";
+                    node.ExtOk = false;
+                }
+            }
+
+            RolloutModel m = _model;
+            m.HasReq = _edgeTo.Count > 0;
+            m.ExtOk = EnsureBool(m.ExtOk, n);
+            m.UnmetInit = EnsureIntArr(m.UnmetInit, n);
+            for (int i = 0; i < n; i++)
+            {
+                m.UnmetInit[i] = _nodes[i].Unmet;
+                m.ExtOk[i] = _nodes[i].ExtOk;
+                if (!_nodes[i].ExtOk) m.HasReq = true;
+            }
+
+            // 后继 CSR（一趟前缀和，Rollout 里按 O(后继数) 传播解锁）
+            if (m.SuccStart.Length < n + 1) m.SuccStart = new int[n + 1];
+            for (int i = 0; i <= n; i++) m.SuccStart[i] = 0;
+            for (int e = 0; e < _edgeFrom.Count; e++) m.SuccStart[_edgeFrom[e] + 1]++;
+            for (int i = 0; i < n; i++) m.SuccStart[i + 1] += m.SuccStart[i];
+            int ec = _edgeTo.Count;
+            if (m.SuccNode.Length < ec) { m.SuccNode = new int[ec]; m.SuccNeed = new double[ec]; }
+            m.HaveInit = EnsureDouble(m.HaveInit, ec);
+            _succCurTmp = EnsureIntArr(_succCurTmp, n);
+            for (int i = 0; i < n; i++) _succCurTmp[i] = m.SuccStart[i];
+            for (int e = 0; e < ec; e++)
+            {
+                int from = _edgeFrom[e];
+                int slot = _succCurTmp[from]++;
+                m.SuccNode[slot] = _edgeTo[e];
+                m.SuccNeed[slot] = _edgeNeed[e];
+                m.HaveInit[slot] = _edgeHave[e];
+            }
+
+            // 前置当「被要求拥有的件数」→ 它自己要买的次数：need+1 件，下限仍是生成器默认的 50 次
+            for (int i = 0; i < n; i++) _nodes[i].SuccMaxNeed = 0.0;
+            for (int e = 0; e < ec; e++)
+            {
+                int from = _edgeFrom[e];
+                if (_edgeNeed[e] > _nodes[from].SuccMaxNeed) _nodes[from].SuccMaxNeed = _edgeNeed[e];
+            }
+            for (int i = 0; i < n; i++)
+            {
+                Node node = _nodes[i];
+                if (!node.Repeatable) { node.RepeatLeft = 0; continue; }
+                double want = node.SuccMaxNeed + 1.0;
+                int budget = want > RepeatBudgetCap ? RepeatBudgetCap : (int)want;
+                node.RepeatLeft = budget > MaxGeneratorBuys ? budget : MaxGeneratorBuys;
+            }
+
+            // ---- 闭包不动点（纯函数，见 ComputeClosure）----
+            _closureReach = EnsureBool(_closureReach, n);
+            _closureQueue = EnsureIntArr(_closureQueue, n);
+            _ownedNowTmp = EnsureBool(_ownedNowTmp, n);
+            for (int i = 0; i < n; i++) _ownedNowTmp[i] = _nodes[i].Owned >= 0.5;
+            ComputeClosure(n, m.SuccStart, m.SuccNode, m.UnmetInit, m.ExtOk, _ownedNowTmp, _closureReach, _closureQueue);
+
+            // ---- 落账：Reachable / InGoal / Repeatable / 分母 / 待解锁 ----
+            _tgtEligTmp = EnsureBool(_tgtEligTmp, n);
+            for (int i = 0; i < n; i++) _tgtEligTmp[i] = _nodes[i].TargetEligible;
+            int total, goals, lockedCnt;
+            AccountClosure(n, _closureReach, _tgtEligTmp, _ownedNowTmp, out total, out goals, out lockedCnt);
+
+            int extBlocked = 0, unmetGoals = 0;
+            _lockedReasons.Clear();
+            _lockedReasonOrder.Clear();
+            for (int i = 0; i < n; i++)
+            {
+                Node node = _nodes[i];
+                node.Reachable = _closureReach[i];
+                if (!node.Reachable) { node.Repeatable = false; node.RepeatLeft = 0; }
+                if (!node.ExtOk) extBlocked++;
+                node.InGoal = node.Reachable && node.TargetEligible && node.Owned < 0.5;
+                node.Buyable = node.InGoal && !node.Locked && node.Unmet == 0 && node.ExtOk;
+                if (node.TargetEligible && !node.Reachable && node.Owned < 0.5) AddLockedReason(node);
+                if (node.InGoal && (node.Unmet > 0 || !node.ExtOk)) unmetGoals++;
+            }
+            Total = total;
+            _goalCount = goals;
+            _lockedExcluded = lockedCnt;
+            EventPushLocked = lockedCnt;
+            _preEdgeCount = ec;
+            _extBlockedCount = extBlocked;
+            _unmetGoalCount = unmetGoals;
+
+            // 每节点的前置数组（诊断用；边很少，只有真有前置的节点才分配）
+            _preCntTmp = EnsureIntArr(_preCntTmp, n);
+            _preCurTmp = EnsureIntArr(_preCurTmp, n);
+            for (int e = 0; e < ec; e++) _preCntTmp[_edgeTo[e]]++;
+            for (int i = 0; i < n; i++)
+            {
+                if (_preCntTmp[i] > 0)
+                {
+                    _nodes[i].PreIdx = new int[_preCntTmp[i]];
+                    _nodes[i].PreNeed = new double[_preCntTmp[i]];
+                }
+                else if (_nodes[i].PreIdx.Length != 0)
+                {
+                    _nodes[i].PreIdx = EmptyInts;
+                    _nodes[i].PreNeed = EmptyDoubles;
+                }
+            }
+            for (int e = 0; e < ec; e++)
+            {
+                int to = _edgeTo[e];
+                int k = _preCurTmp[to]++;
+                _nodes[to].PreIdx[k] = _edgeFrom[e];
+                _nodes[to].PreNeed[k] = _edgeNeed[e];
+            }
+        }
+
+        /// <summary>
+        /// 闭包不动点（纯函数，可离线自测）：节点可达 ⟺ 它所有非 SPECIAL 前置「现在已满足」或「前置本身可达」。
+        /// 种子 = 现在已拥有 或 (未满足的购买型前置数 == 0 且 外部前置全满足)；沿购买型前置边传播。
+        /// owned[i] = 现在已拥有（owned>=0.5）。reach 为输出（长度 >= n），返回可达节点数。
+        /// </summary>
+        internal static int ComputeClosure(int n, int[] succStart, int[] succNode, int[] unmetInit, bool[] extOk,
+                                           bool[] owned, bool[] reach, int[] queue)
+        {
+            if (n <= 0 || reach == null) return 0;
+            int[] w = new int[n];
+            if (unmetInit != null) Array.Copy(unmetInit, w, Math.Min(n, unmetInit.Length));
+            for (int i = 0; i < n; i++) reach[i] = false;
+            int head = 0, tail = 0;
+            for (int i = 0; i < n; i++)
+            {
+                bool ok = extOk == null || i >= extOk.Length || extOk[i];
+                bool ow = owned != null && i < owned.Length && owned[i];
+                if (ow || (w[i] == 0 && ok)) { reach[i] = true; if (queue != null) queue[tail] = i; tail++; }
+            }
+            int reached = tail;
+            bool canQueue = queue != null;
+            if (!canQueue) return reached;   // 没有队列就只做「种子」判定
+            while (head < tail)
+            {
+                int u = queue[head++];
+                int end = succStart[u + 1];
+                for (int e = succStart[u]; e < end; e++)
+                {
+                    int k = succNode[e];
+                    if (reach[k] || w[k] <= 0) continue;
+                    w[k]--;
+                    if (w[k] == 0 && (extOk == null || k >= extOk.Length || extOk[k]))
+                    {
+                        reach[k] = true;
+                        queue[tail++] = k;
+                        reached++;
+                    }
+                }
+            }
+            return reached;
+        }
+
+        /// <summary>
+        /// 分母口径（纯函数，可离线自测）：Total = 闭包内目标数；goals = 其中还没买的；
+        /// locked = 闭包外、还没买的目标数（= EventPushLocked）。
+        /// </summary>
+        internal static void AccountClosure(int n, bool[] reach, bool[] targetEligible, bool[] owned,
+                                            out int total, out int goals, out int locked)
+        {
+            total = 0; goals = 0; locked = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (targetEligible == null || i >= targetEligible.Length || !targetEligible[i]) continue;
+                bool ow = owned != null && i < owned.Length && owned[i];
+                bool r = reach != null && i < reach.Length && reach[i];
+                if (r) { total++; if (!ow) goals++; }
+                else if (!ow) locked++;
+            }
+        }
+
+        private void AddLockedReason(Node node)
+        {
+            string why = node.ExtOk ? "" : node.ExtReason;
+            if (why.Length == 0) why = "前置链未解锁（传递）";
+            int c;
+            if (_lockedReasons.TryGetValue(why, out c)) _lockedReasons[why] = c + 1;
+            else { _lockedReasons[why] = 1; _lockedReasonOrder.Add(why); }
+        }
+
+        /// <summary>闭包外目标的「卡在哪个前置上」分布（按条数降序取前 top 个）。</summary>
+        private string DescribeLockedReasons(int top)
+        {
+            if (_lockedReasons.Count == 0) return "无（闭包外没有目标）";
+            var order = new List<string>(_lockedReasonOrder);
+            order.Sort((a, b) => _lockedReasons[b].CompareTo(_lockedReasons[a]));
+            var sb = new StringBuilder();
+            int taken = order.Count < top ? order.Count : top;
+            for (int k = 0; k < taken; k++)
+            {
+                if (k > 0) sb.Append(" · ");
+                sb.Append(order[k]).Append(" 未满足 ").Append(_lockedReasons[order[k]]).Append(" 项");
+            }
+            if (order.Count > taken) sb.Append(" · 其余 ").Append(order.Count - taken).Append(" 种原因");
+            return sb.ToString();
+        }
+
+        /// <summary>某个条目 id 当前的拥有数；全表里找不到这个 id 时返回 -1（与游戏 BigOwned 缺失一致）。</summary>
+        private double OwnedOf(string id)
+        {
+            double o;
+            return id != null && _ownedById.TryGetValue(id, out o) ? o : -1.0;
+        }
+
+        /// <summary>
+        /// 读 ItemInfo.required（Req[]：id / need / type）。required 是静态数据，按条目 id 缓存；
+        /// 元素类型按真实类型反射，不假设字段顺序或名称大小写。
+        /// </summary>
+        private ReqDef[] GetRequirements(object item, string id)
+        {
+            ReqDef[] cached;
+            if (id != null && _reqCache.TryGetValue(id, out cached)) return cached;
+            ReqDef[] list = EmptyReqs;
+            try
+            {
+                if (_fReqField != null && item != null)
+                {
+                    Array arr = _fReqField.GetValue(item) as Array;
+                    if (arr != null && arr.Length > 0)
+                    {
+                        Type et = arr.GetType().GetElementType();
+                        if (et != null && et != _reqElemType)
+                        {
+                            _reqElemType = et;
+                            _fReqId = et.GetField("id", BindingFlags.Public | BindingFlags.Instance);
+                            _fReqNeed = et.GetField("need", BindingFlags.Public | BindingFlags.Instance);
+                            _fReqType = et.GetField("type", BindingFlags.Public | BindingFlags.Instance);
+                        }
+                        list = new ReqDef[arr.Length];
+                        int w = 0;
+                        for (int i = 0; i < arr.Length; i++)
+                        {
+                            object el = arr.GetValue(i);
+                            if (el == null) continue;
+                            var d = new ReqDef();
+                            d.Id = _fReqId == null ? "" : (_fReqId.GetValue(el) as string ?? "");
+                            if (d.Id.Length == 0) continue;
+                            d.Need = _fReqNeed == null ? 0.0 : ToDouble(_fReqNeed.GetValue(el));
+                            d.Kind = _fReqType == null ? "NORM" : ((_fReqType.GetValue(el) ?? "NORM").ToString());
+                            list[w++] = d;
+                        }
+                        if (w != list.Length) Array.Resize(ref list, w);
+                    }
+                }
+            }
+            catch { list = EmptyReqs; }
+            if (id != null) _reqCache[id] = list;
+            return list;
+        }
+
+        private static int[] EnsureIntArr(int[] buf, int n)
+        {
+            if (buf == null || buf.Length < n) return new int[n];
+            for (int i = 0; i < n; i++) buf[i] = 0;
+            return buf;
+        }
+
+        private static double[] EnsureDouble(double[] buf, int n)
+        {
+            if (buf == null || buf.Length < n) return new double[n];
+            return buf;
+        }
+
+        private static bool[] EnsureBool(bool[] buf, int n)
+        {
+            if (buf == null || buf.Length < n) return new bool[n];
+            return buf;
+        }
+
+        /// <summary>
+        /// 目标口径（清空进度只算这些）：BASE 节点，且 category ∈ {RESEARCH, RESEARCH_TECH, TROPHY}。
+        /// 与游戏内 EventResearchStore 面板一致（实测真实存档：该口径共 1085 项）。
+        /// </summary>
         internal static bool IsTargetNode(string nodeType, string category)
         {
             if (nodeType != "BASE") return false;
-            return category == "RESEARCH" || category == "TROPHY";
+            return category == "RESEARCH" || category == "RESEARCH_TECH" || category == "TROPHY";
         }
 
         /// <summary>
@@ -686,6 +1166,7 @@ namespace CtsAgent
         private void EnsureScratch(int n)
         {
             if (_remain.Length < n) _remain = new bool[n];
+            if (_buyable.Length < n) _buyable = new bool[n];
             if (_remainScratch.Length < n) _remainScratch = new bool[n];
         }
 
@@ -717,8 +1198,10 @@ namespace CtsAgent
                 m.SlotOf[i] = node.SlotIdx;
                 m.MultLog[i] = Math.Log10(node.Mult > 1.0 ? node.Mult : 1.15);
                 m.UnitIncome[i] = node.UnitIncomeLog;
-                m.RepeatInit[i] = node.Repeatable ? MaxGeneratorBuys : 0;
-                bySlot[node.SlotIdx].Add(i);
+                m.RepeatInit[i] = node.Repeatable ? node.RepeatLeft : 0;
+                // 进推演动作池的只有「闭包内 且（还要买的目标 或 可反复买的生成器）」：
+                // 闭包外的节点既不在分母里也不该被真买，留在池里只会拖慢扫描并污染推演。
+                if (node.Reachable && (node.InGoal || node.Repeatable)) bySlot[node.SlotIdx].Add(i);
             }
             for (int s = 0; s < 4; s++) m.SlotNodes[s] = bySlot[s].ToArray();
         }
@@ -743,7 +1226,7 @@ namespace CtsAgent
                 if (l > NegInf) { src = "output/owned"; return l - Math.Log10(owned); }
             }
 
-            double payoutRaw = PayoutMultiplierRaw(itemType, item);
+            double payoutRaw = PayoutMultiplierCached(itemType, item);
             double payoutLog = payoutRaw > 0 ? Math.Log10(payoutRaw) : 0;
             if (steps != null) steps.Add("PayoutMultiplier() = " + RawText(payoutRaw) + " → log = " + FormatLog(payoutLog));
 
@@ -761,6 +1244,27 @@ namespace CtsAgent
             }
 
             if (steps != null) steps.Add("全部来源读不出 → 单位收入 = -inf（推演里按「买了不涨收入」处理）");
+            return NegInf;
+        }
+
+        /// <summary>每买 1 件能加的收入（对数）。已拥有时用 output/owned 现算（唯一会随购买变化的量），
+        /// 否则用静态缓存里的「基础收入 × payout」，按 cost 所在槽优先取。</summary>
+        private static double UnitIncomeDynamic(ItemStatic si, object output, int slotIdx, double owned, out string src)
+        {
+            if (owned > 0 && output != null)
+            {
+                double l = SlotLog10Prefer(output, slotIdx);
+                if (l > NegInf) { src = "output/owned"; return l - Math.Log10(owned); }
+            }
+            double b = si.BaseBySlot[slotIdx];
+            if (b > NegInf) { src = si.BaseSrc; return b; }
+            for (int s = 0; s < 4; s++)
+            {
+                if (s == slotIdx) continue;
+                b = si.BaseBySlot[s];
+                if (b > NegInf) { src = si.BaseSrc; return b; }
+            }
+            src = "none";
             return NegInf;
         }
 
@@ -804,19 +1308,34 @@ namespace CtsAgent
                 if (_mPayout == null || _mPayout.DeclaringType != itemType)
                     _mPayout = itemType.GetMethod("PayoutMultiplier", All);
                 if (_mPayout == null) return double.NaN;
+                long pTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+                try { return PayoutMultiplierInvoke(item, _mPayout); }
+                finally
+                {
+                    _profPayoutMs += (System.Diagnostics.Stopwatch.GetTimestamp() - pTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    _profPayoutCalls++;
+                }
+            }
+            catch { return double.NaN; }
+        }
+
+        private double PayoutMultiplierInvoke(object item, MethodInfo m)
+        {
+            try
+            {
                 // 实测签名：public double PayoutMultiplier(bool showDebug = false)，1 个带默认值的参数。
-                ParameterInfo[] ps = _mPayout.GetParameters();
+                ParameterInfo[] ps = m.GetParameters();
                 object result;
                 if (ps.Length == 0)
                 {
-                    result = _mPayout.Invoke(item, null);
+                    result = m.Invoke(item, null);
                 }
                 else if (ps.Length == 1)
                 {
                     object arg = ps[0].HasDefaultValue
                         ? ps[0].DefaultValue
                         : (ps[0].ParameterType == typeof(bool) ? (object)false : Activator.CreateInstance(ps[0].ParameterType));
-                    result = _mPayout.Invoke(item, new object[] { arg });
+                    result = m.Invoke(item, new object[] { arg });
                 }
                 else return double.NaN;
                 return ToDouble(result);
@@ -825,6 +1344,100 @@ namespace CtsAgent
         }
 
         private MethodInfo _mPayout;
+
+        // PayoutMultiplier() 是游戏里一次实打实的计算（实测 ~60 µs/次，全表要 93 ms）。
+        // 它只随「全局产量倍数」变化，与买没买这一条无关，所以按条目缓存一个 TTL，
+        // 换场景/超时后整体失效。买下之后该条目走 output/owned 分支，不再用这份缓存值。
+        private const float PayoutCacheSeconds = 30f;
+        private readonly Dictionary<object, double> _payoutCache = new Dictionary<object, double>();
+        private float _payoutStamp = -1f;
+
+        private double PayoutMultiplierCached(Type itemType, object item)
+        {
+            float now;
+            try { now = Time.realtimeSinceStartup; } catch { now = 0f; }
+            if (_payoutStamp < 0f || now < _payoutStamp || now - _payoutStamp > PayoutCacheSeconds)
+            {
+                _payoutCache.Clear();
+                _payoutStamp = now;
+            }
+            double v;
+            if (_payoutCache.TryGetValue(item, out v)) { _profPayoutHits++; return v; }
+            v = PayoutMultiplierRaw(itemType, item);
+            _payoutCache[item] = v;
+            return v;
+        }
+
+        /// <summary>条目里与「买没买」无关的静态部分：类别/名字/倍数/单位收入基础值。
+        /// 全表 3172 条每次决策都重读一遍反射要 ~100 ms，缓存后只读 owned/locked/cost 这类动态字段。</summary>
+        private sealed class ItemStatic
+        {
+            public string Category = "";
+            public string NodeType = "";
+            public string Name = "";
+            public string BaseSrc = "none";
+            public double Mult = 1.15;
+            public bool TargetEligible;
+            public bool GenAllowed;
+            public readonly double[] BaseBySlot = { NegInf, NegInf, NegInf, NegInf };
+        }
+
+        private readonly Dictionary<object, ItemStatic> _statics = new Dictionary<object, ItemStatic>();
+        private IDictionary _staticsOwner;   // 缓存挂在哪个 items 字典上（换场景 = 换字典 = 整体失效）
+
+        private ItemStatic GetItemStatic(Type itemType, object item, IDictionary dict)
+        {
+            ItemStatic si;
+            // 静态缓存与 payout 缓存共用同一个 TTL：全局产量倍数变了，基础收入就得重算。
+            float now;
+            try { now = Time.realtimeSinceStartup; } catch { now = 0f; }
+            if (_payoutStamp < 0f || now < _payoutStamp || now - _payoutStamp > PayoutCacheSeconds)
+            {
+                _statics.Clear();
+                _staticsOwner = dict;
+                _payoutCache.Clear();
+                _payoutStamp = now;
+            }
+            else if (!ReferenceEquals(_staticsOwner, dict)) { _statics.Clear(); _staticsOwner = dict; }
+            if (_statics.TryGetValue(item, out si)) return si;
+
+            si = new ItemStatic();
+            si.Category = ReadEnumName(itemType, item, "category");
+            si.NodeType = ReadEnumName(itemType, item, "nodeType");
+            si.Name = ReadDisplayName(itemType, item);
+            double mult = ReadNumber(itemType, item, "multiplier");
+            si.Mult = mult > 1.0 ? mult : 1.15;
+            si.TargetEligible = IsTargetNode(si.NodeType, si.Category);
+            si.GenAllowed = GeneratorCategoryAllowed(si.Category);
+
+            // 每买 1 件能加多少收入：基础收入速率 × PayoutMultiplier()，按四个槽位各存一份，
+            // 到时候按 cost 落在哪个槽来取（不预先钉死槽位，避免基础收入与价格不同槽时取错）。
+            double payoutRaw = PayoutMultiplierCached(itemType, item);
+            double payoutLog = payoutRaw > 0 ? Math.Log10(payoutRaw) : 0;
+            string[] names = { "_baseIncomeRate", "baseIncomeRate", "readIncomeRate" };
+            for (int i = 0; i < names.Length; i++)
+            {
+                object basis = ReadMember(itemType, item, names[i]);
+                if (basis == null) continue;
+                bool any = false;
+                for (int s = 0; s < 4; s++)
+                {
+                    double b = CrySlotLog10(basis, SlotNames[s]);
+                    if (b <= NegInf) continue;
+                    si.BaseBySlot[s] = b + payoutLog;
+                    any = true;
+                }
+                if (any) { si.BaseSrc = names[i] + "×payout"; break; }
+            }
+
+            _statics[item] = si;
+            return si;
+        }
+
+        private int _profPayoutHits;
+        private double _profUnitIncMs;   // 诊断用：快照里 UnitIncomeLog 累计耗时
+        private double _profPayoutMs;    // 诊断用：其中 PayoutMultiplier() 反射调用累计耗时
+        private int _profPayoutCalls;
 
         // ==================================================================
         // 数学：全程 log10
@@ -935,7 +1548,7 @@ namespace CtsAgent
                 preGen = cand;
             }
             // 复用本轮决策算好的门槛（_genWindowSeconds）：近似口径，省掉每个候选重算一次基准推演
-            return Rollout(_model, _banksScratch, _incomeScratch, _remainScratch, left, preGen, _genWindowSeconds);
+            return Rollout(_model, _banksScratch, _incomeScratch, _remainScratch, left, preGen, _genWindowSeconds, cand);
         }
 
         /// <summary>
@@ -970,7 +1583,8 @@ namespace CtsAgent
         /// 只有结果撞上 TimeCap 封顶（&gt;= 12）时才回退到逐条精确比较 —— 也就是「全都不可估算」的极少数场景。
         /// </summary>
         private static int PickEarliest(RolloutModel m, int[] idx, bool[] remaining, int[] repeat, bool gen,
-                                        double bankLog, double incomeLog, double genLimitLog, out double timeLog)
+                                        double bankLog, double incomeLog, double genLimitLog,
+                                        int[] unmet, bool[] extOk, out double timeLog)
         {
             timeLog = double.PositiveInfinity;
             if (idx == null) return -1;
@@ -982,6 +1596,8 @@ namespace CtsAgent
             for (int k = 0; k < idx.Length; k++)
             {
                 int i = idx[k];
+                if (unmet != null && unmet[i] > 0) continue;       // 前置还没满足：现在买不到
+                if (extOk != null && !extOk[i]) continue;          // 被外部前置挡住：永远买不到
                 if (gen)
                 {
                     if (remaining[i]) continue;
@@ -1008,6 +1624,8 @@ namespace CtsAgent
             for (int k = 0; k < idx.Length; k++)
             {
                 int i = idx[k];
+                if (unmet != null && unmet[i] > 0) continue;
+                if (extOk != null && !extOk[i]) continue;
                 if (gen)
                 {
                     if (remaining[i]) continue;
@@ -1024,16 +1642,43 @@ namespace CtsAgent
 
         // 重扫某一个槽位的「最早到达」动作（胜者算一次 TimeToReachLog 即可）。
         // 动作池 = 剩余目标 ∪ 值得买的生成器：目标优先（并列时先推进度），生成器必须严格更早到达才顶掉目标。
-        private static void ScanSlot(RolloutModel m, int s, double[] banks, double[] income, bool[] remaining, int[] repeat, double genLimitLog)
+        private static void ScanSlot(RolloutModel m, int s, double[] banks, double[] income, bool[] remaining, int[] repeat,
+                                     double genLimitLog, int[] unmet, bool[] extOk)
         {
             int[] idx = m.SlotNodes[s];
             double bankLog = banks[s];
             double incomeLog = income[s];
             double targetLog, genLog;
-            int target = PickEarliest(m, idx, remaining, repeat, false, bankLog, incomeLog, genLimitLog, out targetLog);
-            int gen = PickEarliest(m, idx, remaining, repeat, true, bankLog, incomeLog, genLimitLog, out genLog);
+            int target = PickEarliest(m, idx, remaining, repeat, false, bankLog, incomeLog, genLimitLog, unmet, extOk, out targetLog);
+            int gen = PickEarliest(m, idx, remaining, repeat, true, bankLog, incomeLog, genLimitLog, unmet, extOk, out genLog);
             if (gen >= 0 && genLog < targetLog) { m.BestIdx[s] = gen; m.BestLog[s] = genLog; }
             else { m.BestIdx[s] = target; m.BestLog[s] = targetLog; }
+        }
+
+        /// <summary>
+        /// 解锁传播（O(后继数)）：买下一个节点 → 它的每个后继 Have +1；Have 够 need 时该后继的 Unmet--，
+        /// 归零即「变为可买」。返回值为「新解锁节点所在槽位」的位掩码，供调用方只重扫这几个槽。
+        /// 每步只碰这一个节点的后继，绝不整表重扫。
+        /// </summary>
+        private static int PropagateUnlock(RolloutModel m, int node, int[] unmet, double[] have, bool[] extOk)
+        {
+            if (node < 0 || unmet == null || have == null) return 0;
+            int mask = 0;
+            int end = m.SuccStart[node + 1];
+            for (int e = m.SuccStart[node]; e < end; e++)
+            {
+                int k = m.SuccNode[e];
+                if (unmet[k] <= 0) continue;             // 已经可买（或已解锁）
+                double need = m.SuccNeed[e];
+                double h = have[e];
+                if (h > need) continue;                  // 已满足（严格大于）
+                h += 1.0;                                // 每次购买让该前置的 owned +1
+                have[e] = h;
+                if (!(h > need)) continue;
+                unmet[k]--;
+                if (unmet[k] == 0 && (extOk == null || extOk[k])) mask |= 1 << m.SlotOf[k];
+            }
+            return mask;
         }
 
         /// <summary>
@@ -1095,13 +1740,13 @@ namespace CtsAgent
         /// </summary>
         internal static RolloutResult Rollout(RolloutModel m, double[] banks, double[] income, bool[] remaining, int count)
         {
-            return Rollout(m, banks, income, remaining, count, -1, double.NaN);
+            return Rollout(m, banks, income, remaining, count, -1, double.NaN, -1);
         }
 
         /// <summary>带「已先买过一次生成器 preBoughtGen」的推演入口。</summary>
         internal static RolloutResult Rollout(RolloutModel m, double[] banks, double[] income, bool[] remaining, int count, int preBoughtGen)
         {
-            return Rollout(m, banks, income, remaining, count, preBoughtGen, double.NaN);
+            return Rollout(m, banks, income, remaining, count, preBoughtGen, double.NaN, preBoughtGen);
         }
 
         /// <summary>
@@ -1113,12 +1758,23 @@ namespace CtsAgent
         /// </summary>
         internal static RolloutResult Rollout(RolloutModel m, double[] banks, double[] income, bool[] remaining, int count, int preBoughtGen, double genWindowSeconds)
         {
+            // 只带 preBoughtGen：那一买本身就是生成器购买，前置计数也要跟着 +1
+            return Rollout(m, banks, income, remaining, count, preBoughtGen, genWindowSeconds, preBoughtGen);
+        }
+
+        /// <summary>
+        /// 完整入口：preBoughtNode = 本轮「已经先买下」的节点（目标或生成器都算），
+        /// 它的 owned 已经 +1，所以推演开始前先做一次解锁传播（把它的后继的 Unmet 减掉）。
+        /// </summary>
+        internal static RolloutResult Rollout(RolloutModel m, double[] banks, double[] income, bool[] remaining, int count,
+                                             int preBoughtGen, double genWindowSeconds, int preBoughtNode)
+        {
             int n = m.Count;
             int genSteps = GenStepAllowance(m, n);
             if (genSteps <= 0)
             {
                 // 没有生成器：一步都不多走，结果与改动前逐位一致（回归基线）
-                RolloutResult bare = RolloutCore(m, banks, income, remaining, count, preBoughtGen, false, 0);
+                RolloutResult bare = RolloutCore(m, banks, income, remaining, count, preBoughtGen, false, 0, preBoughtNode);
                 bare.Baseline = bare.Seconds;
                 return bare;
             }
@@ -1131,17 +1787,17 @@ namespace CtsAgent
                 Array.Copy(banks, m.BaseBanks, 4);
                 Array.Copy(income, m.BaseIncome, 4);
                 Array.Copy(remaining, m.BaseRemain, n);
-                RolloutResult baseline = RolloutCore(m, m.BaseBanks, m.BaseIncome, m.BaseRemain, count, preBoughtGen, false, 0);
+                RolloutResult baseline = RolloutCore(m, m.BaseBanks, m.BaseIncome, m.BaseRemain, count, preBoughtGen, false, 0, preBoughtNode);
                 window = baseline.Seconds;
             }
 
-            RolloutResult r = RolloutCore(m, banks, income, remaining, count, preBoughtGen, true, window);
+            RolloutResult r = RolloutCore(m, banks, income, remaining, count, preBoughtGen, true, window, preBoughtNode);
             r.Baseline = window;
             return r;
         }
 
         private static RolloutResult RolloutCore(RolloutModel m, double[] banks, double[] income, bool[] remaining, int count,
-                                                 int preBoughtGen, bool allowGen, double genWindowSeconds)
+                                                 int preBoughtGen, bool allowGen, double genWindowSeconds, int preBoughtNode)
         {
             int n = m.Count;
             int[] repeat = null;
@@ -1154,13 +1810,34 @@ namespace CtsAgent
                 for (int i = 0; i < n; i++)
                 {
                     int v = i < len ? init[i] : 0;
-                    // 单次推演里同一物品最多买 MaxGeneratorBuys 次（不管调用方给了多少）
-                    repeat[i] = v > MaxGeneratorBuys ? MaxGeneratorBuys : (v > 0 ? v : 0);
+                    // 单次推演里同一物品的购买次数上限（生成器 50 次；喂前置时按 need+1 放宽到 RepeatBudgetCap）
+                    repeat[i] = v > RepeatBudgetCap ? RepeatBudgetCap : (v > 0 ? v : 0);
                 }
                 if (preBoughtGen >= 0 && preBoughtGen < n && repeat[preBoughtGen] > 0) repeat[preBoughtGen]--;
             }
 
-            int budget = count + (allowGen ? GenStepAllowance(m, n) : 0);
+            // ---- 前置解锁状态（模型里没有任何前置时 unmet 保持 null，整段逻辑不参与）----
+            int[] unmet = null;
+            double[] have = null;
+            bool[] extOk = null;
+            int dirtyMask = 0;
+            if (m.HasReq && m.SuccStart != null && m.SuccStart.Length >= n + 1 && m.UnmetInit != null && m.UnmetInit.Length >= n)
+            {
+                if (m.Unmet.Length < n) m.Unmet = new int[n];
+                unmet = m.Unmet;
+                Array.Copy(m.UnmetInit, unmet, n);
+                int ec = m.SuccNode == null ? 0 : m.SuccNode.Length;
+                if (m.Have.Length < ec) m.Have = new double[ec];
+                have = m.Have;
+                for (int e = 0; e < ec; e++) have[e] = m.HaveInit != null && e < m.HaveInit.Length ? m.HaveInit[e] : 0.0;
+                extOk = m.ExtOk != null && m.ExtOk.Length >= n ? m.ExtOk : null;
+                // 「先买下的那一个」已经让 owned +1：先传播一次，它解锁的后继在本轮起点就该可买
+                if (preBoughtNode >= 0 && preBoughtNode < n) PropagateUnlock(m, preBoughtNode, unmet, have, extOk);
+            }
+
+            int genAllow = allowGen ? GenStepAllowance(m, n) : 0;
+            if (genAllow > GenStepCap) genAllow = GenStepCap;
+            int budget = count + genAllow;
             if (budget > RolloutMaxSteps) budget = RolloutMaxSteps;
 
             double[] cost = m.ScratchCost;
@@ -1168,7 +1845,7 @@ namespace CtsAgent
 
             // 每个槽位的「最早到达」动作缓存：一趟扫描按槽位分组，买掉某个动作后只重扫该槽。
             double genLimitLog = allowGen ? GenLimitLog(genWindowSeconds, 0) : double.NegativeInfinity;
-            for (int s0 = 0; s0 < 4; s0++) ScanSlot(m, s0, banks, income, remaining, repeat, genLimitLog);
+            for (int s0 = 0; s0 < 4; s0++) ScanSlot(m, s0, banks, income, remaining, repeat, genLimitLog, unmet, extOk);
 
             double t = 0;
             int bought = 0;
@@ -1214,7 +1891,15 @@ namespace CtsAgent
                 }
                 if (count <= 0) break;
                 if (allowGen) genLimitLog = GenLimitLog(genWindowSeconds, t);
-                ScanSlot(m, s, banks, income, remaining, repeat, genLimitLog);
+                // 解锁传播：O(后继数)。买下的节点让后继的 Have +1，够数就 Unmet--，
+                // 归零即变为可买 —— 把它所在槽位标脏，下面只重扫那几个槽，绝不整表重扫。
+                dirtyMask = unmet == null ? 0 : PropagateUnlock(m, best, unmet, have, extOk);
+                ScanSlot(m, s, banks, income, remaining, repeat, genLimitLog, unmet, extOk);
+                for (int d = 0; d < 4 && dirtyMask != 0; d++)
+                {
+                    if (d == s || (dirtyMask & (1 << d)) == 0) continue;
+                    ScanSlot(m, d, banks, income, remaining, repeat, genLimitLog, unmet, extOk);
+                }
             }
 
             if (count > 0) return Unreachable(t, bought, count);
@@ -1287,6 +1972,7 @@ namespace CtsAgent
         {
             var lines = new List<string>();
             var sw = System.Diagnostics.Stopwatch.StartNew();
+            _budgetSw.Restart();   // 诊断里的 Decide(false) 也走同一套 120ms 预算保护
 
             InSim = IsEventSim();
             RefreshSimLeft();
@@ -1305,6 +1991,12 @@ namespace CtsAgent
             // 进度分母只统计「未锁」节点；被锁的单独报数（解锁后它会进入分母，进度会增长，这是口径上接受的）
             lines.Add("候选节点数=" + Total + " · goal 数=" + _goalCount + " · 已买=" + (Total - _goalCount) +
                       " · 已锁不在目标内 " + _lockedExcluded + " 项");
+            lines.Add("闭包口径：分母 " + Total + " 项（能靠购买解锁）· 已买 " + (Total - _goalCount) + " · 待买 " + _goalCount +
+                      " · 待解锁 " + EventPushLocked + " 项（被外部前置/等级/商店挡住，不计入分母）");
+            lines.Add("前置图：购买型前置边 " + _preEdgeCount + " 条 · 外部前置未满足的节点 " + _extBlockedCount +
+                      " 个 · 前置未满足的目标 " + _unmetGoalCount + " 个");
+            lines.Add("闭包外原因分布：" + DescribeLockedReasons(6));
+            lines.Add("闭包内但仍被锁（买不到，多为等级/分数门）：" + DescribeLockedInClosure(4));
             lines.Add(DescribeTopGenerators(5));
 
             var bankSb = new StringBuilder();
@@ -1355,10 +2047,103 @@ namespace CtsAgent
             lines.Add("已买物品次数=" + ItemBuys);
             lines.Add("预计清空用时=" + (string.IsNullOrEmpty(Eta) ? "(无)" : Eta) + " · 预计完成时刻=" + (FormatEta().Length == 0 ? "(无)" : FormatEta()));
 
+            _budgetSw.Stop();
             sw.Stop();
             lines.Add("快照+决策耗时=" + sw.Elapsed.TotalMilliseconds.ToString("0.000", CultureInfo.InvariantCulture) +
-                      " ms · 本轮候选推演次数=" + _candIdx.Count);
+                      " ms · 本轮候选推演次数=" + _candIdx.Count +
+                      " · 快照=" + _snapMs.ToString("0.0", CultureInfo.InvariantCulture) +
+                      "ms(遍历=" + _snapEnumMs.ToString("0.0", CultureInfo.InvariantCulture) +
+                      " / 前置闭包=" + _snapReqMs.ToString("0.0", CultureInfo.InvariantCulture) +
+                      " / 模型=" + _snapModelMs.ToString("0.0", CultureInfo.InvariantCulture) + ")" +
+                      " · UnitIncomeLog=" + _profUnitIncMs.ToString("0.0", CultureInfo.InvariantCulture) +
+                      "ms(其中 PayoutMultiplier=" + _profPayoutMs.ToString("0.0", CultureInfo.InvariantCulture) +
+                      "ms/" + _profPayoutCalls + " 次 · 缓存命中 " + _profPayoutHits + ")" +
+                      " · 等分支=" + _waitMs.ToString("0.0", CultureInfo.InvariantCulture) +
+                      "ms · 候选合计=" + _candMs.ToString("0.0", CultureInfo.InvariantCulture) + "ms");
+            lines.Add("耗时预算=" + DecisionBudgetMs.ToString("0", CultureInfo.InvariantCulture) + " ms · 本轮超预算放弃=" +
+                      (_overBudget ? "是" : "否") + " · RolloutMaxSteps=" + RolloutMaxSteps +
+                      " · 上一轮 Step 耗时=" + _lastStepMs.ToString("0.000", CultureInfo.InvariantCulture) + " ms");
             return lines;
+        }
+
+        /// <summary>只读性能探针：逐个字段测「读一遍全表」的耗时排名，定位快照热点。</summary>
+        public string[] ProfReads(string value)
+        {
+            int limit = 0;
+            if (!int.TryParse(value, out limit) || limit <= 0) limit = 400;
+            var lines = new List<string>();
+            Type itemType = FindType("ItemInfo");
+            if (itemType == null || !BindItemMembers(itemType)) return new[] { "性能探针：ItemInfo 绑定失败" };
+            IDictionary dict = ReadMember(itemType, null, "items") as IDictionary;
+            if (dict == null) return new[] { "性能探针：items 字典读不到" };
+
+            var items = new List<KeyValuePair<string, object>>();
+            foreach (DictionaryEntry e in dict)
+            {
+                if (e.Value == null) continue;
+                items.Add(new KeyValuePair<string, object>(e.Key as string ?? "", e.Value));
+                if (items.Count >= limit) break;
+            }
+
+            var sw = new System.Diagnostics.Stopwatch();
+            double tCategory = 0, tNodeType = 0, tOwned = 0, tLocked = 0, tCost = 0, tOutput = 0, tName = 0, tCry4 = 0;
+            int sink = 0;
+            for (int pass = 0; pass < 2; pass++)   // 第一遍预热反射路径，只记第二遍
+            {
+                tCategory = tNodeType = tOwned = tLocked = tCost = tOutput = tName = tCry4 = 0;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    object it = items[i].Value;
+                    sw.Restart(); string cat = ReadEnumName(itemType, it, "category"); sw.Stop(); tCategory += sw.Elapsed.TotalMilliseconds;
+                    sw.Restart(); string nt = ReadEnumName(itemType, it, "nodeType"); sw.Stop(); tNodeType += sw.Elapsed.TotalMilliseconds;
+                    sw.Restart(); double ow = ReadOwned(itemType, it); sw.Stop(); tOwned += sw.Elapsed.TotalMilliseconds;
+                    sw.Restart(); bool lk = ReadLocked(itemType, it); sw.Stop(); tLocked += sw.Elapsed.TotalMilliseconds;
+                    sw.Restart(); object cost = ReadMember(itemType, it, "cost"); sw.Stop(); tCost += sw.Elapsed.TotalMilliseconds;
+                    sw.Restart(); object outp = ReadMember(itemType, it, "output"); sw.Stop(); tOutput += sw.Elapsed.TotalMilliseconds;
+                    sw.Restart(); string nm = ReadDisplayName(itemType, it); sw.Stop(); tName += sw.Elapsed.TotalMilliseconds;
+                    sw.Restart(); for (int s = 0; s < 4; s++) sink += (int)CrySlotLog10(cost, SlotNames[s]); sw.Stop(); tCry4 += sw.Elapsed.TotalMilliseconds;
+                    sink += cat.Length + nt.Length + (int)ow + (lk ? 1 : 0) + (outp == null ? 0 : 1) + nm.Length;
+                }
+            }
+
+            double per = items.Count <= 0 ? 0 : 1.0 / items.Count;
+            lines.Add("性能探针：样本 " + items.Count + " 条 · 单条总计 " +
+                      ((tCategory + tNodeType + tOwned + tLocked + tCost + tOutput + tName + tCry4) * per)
+                      .ToString("0.000", CultureInfo.InvariantCulture) + " ms（sink=" + (sink != 0) + "）");
+            lines.Add("性能探针：category=" + FmtMs(tCategory, per) + " · nodeType=" + FmtMs(tNodeType, per) +
+                      " · owned=" + FmtMs(tOwned, per) + " · locked=" + FmtMs(tLocked, per) +
+                      " · cost=" + FmtMs(tCost, per) + " · output=" + FmtMs(tOutput, per) +
+                      " · DisplayName=" + FmtMs(tName, per) + " · 4×CrySlot=" + FmtMs(tCry4, per));
+            lines.Add("性能探针：按 3172 条外推 = " +
+                      ((tCategory + tNodeType + tOwned + tLocked + tCost + tOutput + tName + tCry4) * per * 3172)
+                      .ToString("0", CultureInfo.InvariantCulture) + " ms");
+            return lines.ToArray();
+        }
+
+        private static string FmtMs(double totalMs, double per)
+        {
+            return (totalMs * per).ToString("0.000", CultureInfo.InvariantCulture) + "ms";
+        }
+
+        /// <summary>闭包内、现在还被游戏锁着的目标（购买解不开的门：等级/分数/排名）。</summary>
+        private string DescribeLockedInClosure(int top)
+        {
+            var sb = new StringBuilder();
+            int shown = 0, total = 0;
+            for (int i = 0; i < _nodes.Length; i++)
+            {
+                Node nd = _nodes[i];
+                if (!nd.Reachable || !nd.Locked || !nd.TargetEligible || nd.Owned >= 0.5) continue;
+                total++;
+                if (shown >= top) continue;
+                if (shown > 0) sb.Append('，');
+                sb.Append(nd.Id).Append("(前置未满足=").Append(nd.Unmet);
+                if (!nd.ExtOk) sb.Append("·外部=").Append(nd.ExtReason);
+                sb.Append(')');
+                shown++;
+            }
+            if (total == 0) return "无";
+            return "共 " + total + " 项，样例：" + sb;
         }
 
         // 生成器的概览：总条数 + 回本最短的前 N 个（回本 = 10^(costLog-unitIncLog) 秒）
@@ -1556,6 +2341,12 @@ namespace CtsAgent
         private static Type _itemType;
         private static FieldInfo _fCost, _fOutput, _fBaseIncome, _fMultiplier, _fTitle;
         private static PropertyInfo _pOwned, _pLocked, _pDisplayName;
+
+        // 成员查找缓存：逐节点反射时 GetField/GetProperty 沿继承链上溯是热点（快照里几千次调用，
+        // 单次快照能吃掉 280 ms 主线程）。查找结果按「类型全名|成员名」缓存，null 也缓存。
+        private static readonly Dictionary<string, FieldInfo> _memFields = new Dictionary<string, FieldInfo>(256);
+        private static readonly Dictionary<string, PropertyInfo> _memProps = new Dictionary<string, PropertyInfo>(256);
+        private static readonly HashSet<string> _memMissing = new HashSet<string>();
         private static MethodInfo _mAfford, _mBuy;
 
         private bool BindItemMembers(Type itemType)
@@ -1601,19 +2392,54 @@ namespace CtsAgent
         private static object ReadMember(Type t, object owner, string name)
         {
             if (t == null) return null;
-            // 私有成员可能声明在基类上（ItemInfo 的 _baseIncomeRate 就是一例）：单层 GetField 找不到，
-            // 必须沿 BaseType 逐级上溯，否则单位收入恒 -inf、推演只能靠点击收入瞎猜。
-            for (Type cur = t; cur != null && cur != typeof(object); cur = cur.BaseType)
+            string key = t.FullName + "|" + name;
+            if (_memMissing.Contains(key)) return null;
+
+            FieldInfo f;
+            if (!_memFields.TryGetValue(key, out f))
             {
-                try
+                // 私有成员可能声明在基类上（ItemInfo 的 _baseIncomeRate 就是一例）：单层 GetField 找不到，
+                // 必须沿 BaseType 逐级上溯，否则单位收入恒 -inf、推演只能靠点击收入瞎猜。
+                for (Type cur = t; cur != null && cur != typeof(object); cur = cur.BaseType)
                 {
-                    FieldInfo f = cur.GetField(name, All | BindingFlags.DeclaredOnly);
-                    if (f != null) return f.GetValue(owner);
-                    PropertyInfo p = cur.GetProperty(name, All | BindingFlags.DeclaredOnly);
-                    if (p != null && p.GetIndexParameters().Length == 0) return p.GetValue(owner, null);
+                    try
+                    {
+                        f = cur.GetField(name, All | BindingFlags.DeclaredOnly);
+                        if (f != null) break;
+                    }
+                    catch { }
                 }
-                catch { }
+                _memFields[key] = f;
             }
+            if (f != null)
+            {
+                try { return f.GetValue(owner); } catch { return null; }
+            }
+
+            PropertyInfo p;
+            if (!_memProps.TryGetValue(key, out p))
+            {
+                for (Type cur = t; cur != null && cur != typeof(object); cur = cur.BaseType)
+                {
+                    try
+                    {
+                        p = cur.GetProperty(name, All | BindingFlags.DeclaredOnly);
+                        if (p != null)
+                        {
+                            if (p.GetIndexParameters().Length != 0) p = null;
+                            break;
+                        }
+                    }
+                    catch { }
+                }
+                _memProps[key] = p;
+            }
+            if (p != null)
+            {
+                try { return p.GetValue(owner, null); } catch { return null; }
+            }
+
+            _memMissing.Add(key);
             return null;
         }
 
@@ -1655,12 +2481,23 @@ namespace CtsAgent
         {
             try
             {
-                FieldInfo f = t.GetField(field, All);
+                FieldInfo f = ReadEnumField(t, field);
                 if (f == null) return "";
                 object v = f.GetValue(item);
                 return v == null ? "" : v.ToString();
             }
             catch { return ""; }
+        }
+
+        /// <summary>枚举/普通字段的缓存查找（含继承链），供 ReadEnumName 等热点使用。</summary>
+        private static FieldInfo ReadEnumField(Type t, string field)
+        {
+            string key = t.FullName + "|@" + field;
+            FieldInfo f;
+            if (_memFields.TryGetValue(key, out f)) return f;
+            try { f = t.GetField(field, All); } catch { f = null; }
+            _memFields[key] = f;
+            return f;
         }
 
         private static double ReadOwned(Type t, object item)
@@ -1675,6 +2512,19 @@ namespace CtsAgent
             }
             catch { }
             return 0;
+        }
+
+        /// <summary>游戏自己的分数/声望门：IsSimScoreLocked()（主模拟里有 sim score 要求且还没到分数时返回 true）。</summary>
+        private static bool ReadScoreLocked(Type t, object item)
+        {
+            try
+            {
+                MethodInfo m = t.GetMethod("IsSimScoreLocked", All);
+                if (m == null) return false;
+                object v = m.Invoke(item, null);
+                return v is bool b && b;
+            }
+            catch { return false; }
         }
 
         private static bool ReadLocked(Type t, object item)

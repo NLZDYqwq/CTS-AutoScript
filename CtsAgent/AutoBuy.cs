@@ -1100,10 +1100,40 @@ namespace CtsAgent
                   .Append(ReadOwned(item).ToString("0")).Append(" | ")
                   .Append(IsUnlocked(item) ? "unlocked" : "locked").Append(" | ")
                   .Append(ReadCostText(item)).Append(" | ")
-                  .Append(ReadEffectsText(item)).Append(" | x")
+                  .Append(ReadEffectsText(item)).Append(" | ")
+                  .Append(ReadEnumName(t, item, "nodeType")).Append(" | ")
+                  .Append(ReadOrigin(item)).Append(" | ")
+                  .Append(ReadReqsText(item)).Append(" | x")
                   .Append(ReadNumber(t, item, "multiplier").ToString("0.####", CultureInfo.InvariantCulture)).Append('\n');
             }
             return sb.ToString();
+        }
+
+        /// <summary>【测试专用】把 required（Req[]：id / type / need）拼成诊断串，用于还原整棵研究树的前置关系。</summary>
+        private static string ReadReqsText(object item)
+        {
+            try
+            {
+                var f = item.GetType().GetField("required", All);
+                if (f == null) return "";
+                var arr = f.GetValue(item) as Array;
+                if (arr == null || arr.Length == 0) return "";
+                var parts = new List<string>();
+                foreach (var req in arr)
+                {
+                    if (req == null) continue;
+                    var rt = req.GetType();
+                    string id = rt.GetField("id")?.GetValue(req) as string ?? "";
+                    object tv = rt.GetField("type")?.GetValue(req);
+                    object nv = rt.GetField("need")?.GetValue(req);
+                    double need = 0;
+                    double.TryParse(Convert.ToString(nv, CultureInfo.InvariantCulture),
+                        NumberStyles.Float, CultureInfo.InvariantCulture, out need);
+                    parts.Add(id + ":" + (tv?.ToString() ?? "") + ":" + need.ToString("0.###", CultureInfo.InvariantCulture));
+                }
+                return string.Join(",", parts.ToArray());
+            }
+            catch { return ""; }
         }
 
         /// <summary>槽位 → 点击目标（反向映射，诊断打印用）。</summary>

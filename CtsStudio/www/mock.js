@@ -234,6 +234,7 @@
     eventPushEta: '21:14',
     eventPushBought: 17,
     eventPushTotal: 43,
+    eventPushLocked: 138,
     eventPushSimLeft: '非活动场景',
     eventPushInSim: false,
     dryRun: true

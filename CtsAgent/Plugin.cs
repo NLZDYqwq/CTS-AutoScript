@@ -1335,6 +1335,18 @@ namespace CtsAgent
                     }
                     break;
 
+                case "debugProf":
+                    {
+                        // 只读性能探针：逐个字段测「读一遍全表」的耗时排名（value = 采样条数，默认 400）。
+                        if (_autoEventPush == null) { cmd.Error = "活动推图未初始化"; break; }
+                        SyncAutoEventPushContext();
+                        foreach (string line in _autoEventPush.ProfReads(cmd.Value))
+                        {
+                            Log.LogInfo("[CTS Agent] " + line);
+                        }
+                    }
+                    break;
+
                 case "debugEventPushNode":
                     {
                         // 只读探针：把某条目 unitIncomeLog 的每一步（output / _baseIncomeRate / readIncomeRate /
@@ -2382,6 +2394,8 @@ namespace CtsAgent
                 status.EventPushPlan = _autoEventPush.Plan ?? "";
                 status.EventPushBought = _autoEventPush.Bought;
                 status.EventPushTotal = _autoEventPush.Total;
+                // 闭包外（被外部前置/等级/商店挡住）的目标数：不计入分母，只在诊断/界面上单独显示
+                status.EventPushLocked = _autoEventPush.EventPushLocked;
                 status.EventPushSimLeft = _autoEventPush.SimLeft ?? "";
                 status.EventPushInSim = _autoEventPush.InSim;
                 // 契约：eventPushRemaining = 预计清空用时（纯时长）；eventPushEta = 预计完成时刻（时钟）。
