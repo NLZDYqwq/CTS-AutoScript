@@ -110,6 +110,9 @@ namespace CtsAgent
             public int[] SlotOf = new int[0];
             public double[] MultLog = new double[0];     // log10(multiplier)
             public double[] UnitIncome = new double[0];  // 每买 1 件增加的每秒收入（log10）
+            // 每槽「实测收入增长率」：log10(收入)/秒。挂机时收入本身在涨（活动里 10 分钟能涨两个数量级），
+            // 推演若只按当前收入线性累加，会把 ETA 算成几万年，也会让「买物品提速」看起来毫无价值。
+            public readonly double[] IncomeGrowth = new double[4];
             public int[][] SlotNodes = new int[][] { new int[0], new int[0], new int[0], new int[0] };
             public double[] ScratchCost = new double[0];
             public int[] RepeatInit = new int[0];        // 每节点可反复购买次数（生成器 = MaxGeneratorBuys，其余 0）
@@ -227,6 +230,19 @@ namespace CtsAgent
         // ---- 生成器（物品）----
         private int _genCount;                 // 快照里的生成器条数（诊断用）
         private double _genWindowSeconds = double.NaN;  // 本轮回本收手门槛：剩余待完成总时长
+        // ---- 实测收入增长率（log10(收入)/秒）----
+        // 挂机时收入不是常数：买生成器、拿强化都会让它持续上涨。推演要按这个复利外推，
+        // 否则「先花钱买物品提产量」这件明显更快的事在模型里永远算不出收益。
+        private readonly List<float> _clearAt = new List<float>();   // 每清掉一个目标的时刻（realtime）
+        private readonly List<double> _growT = new List<double>();
+        private readonly List<double[]> _growY = new List<double[]>();
+        private readonly double[] _incomeGrowth = new double[4];
+        private double _growSampleAt = -1.0;
+        private const float GrowSampleSeconds = 2f;     // 采样间隔
+        private const float GrowWindowSeconds = 180f;   // 只用最近 3 分钟的数据拟合
+        private const double GrowMaxPerSec = 0.02;      // 上限：每秒最多涨 10^0.02（约 4.7%）
+        private const int GrowMinSamples = 6;
+
         private double _simLeftSeconds = double.NaN;    // 活动剩余秒数（非活动场景/取不到时无效）
         private bool _simLeftValid;                     // _simLeftSeconds 是否可信
         private bool _buyCallbackWarned;                // 回调异常但已成交只提示一次，避免刷屏
@@ -327,6 +343,7 @@ namespace CtsAgent
             }
 
             Bought = Total - _goalCount;
+            UpdateIncomeGrowth();
 
             // 口径：通用（活动优先）——主模拟 / 恐龙 / 超越与活动共用同一套规划器，
             // InSim 只用来给「活动剩余时间」写文案，绝不当出手门禁。
@@ -462,6 +479,34 @@ namespace CtsAgent
             double etaSource = _decisionBest;
             if (double.IsNaN(etaSource) || double.IsPositiveInfinity(etaSource) || etaSource > _decisionWait)
                 etaSource = _decisionWait;
+
+            // 【速率外推】推演在活动后期是极端尺度（目标价 1e14~1e18 而收入 1e3），
+            // 线性外推必然得到「几万年」甚至退化出 0 这种无效值。改用「实测清空速率」：
+            // 用最近真的清掉的那几项算出「每项平均耗时」，再乘剩余项数。
+            // 它随时会随实际推进（尤其是买物品提速之后）自动变小，比任何静态模型都更贴近现实。
+            if (double.IsNaN(etaSource) || double.IsPositiveInfinity(etaSource) || etaSource <= 0)
+            {
+                double rateEta = EtaByObservedRate();
+                if (!double.IsNaN(rateEta) && rateEta > 0) etaSource = rateEta;
+            }
+
+            // 最后一道兜底：推演退化（返回 0 / 撞顶）且还没有清空速率样本时，
+            // 用「下一个目标还需多久 × 剩余项数」给一个自洽的量级 —— 与「下一步计划」那一行同源，
+            // 不会出现「计划说还需 18 分钟、预计清空却写 0 秒」这种自相矛盾。
+            if (double.IsNaN(etaSource) || double.IsPositiveInfinity(etaSource) || etaSource <= 0)
+            {
+                int nx = NextGoalByArrival();
+                if (nx >= 0 && _goalCount > 0)
+                {
+                    Node nxNode = _nodes[nx];
+                    double one = TimeToReach(_banks[nxNode.SlotIdx], _income[nxNode.SlotIdx], nxNode.CostLog);
+                    if (!double.IsNaN(one) && one > 0 && !double.IsInfinity(one))
+                    {
+                        double est = one * _goalCount;
+                        etaSource = est > TimeCap ? TimeCap : est;
+                    }
+                }
+            }
             EtaSeconds = etaSource;
             Eta = FormatEtaDuration(etaSource);
 
@@ -498,6 +543,40 @@ namespace CtsAgent
             // 却永远等不到。判据：如果某个「现在买得起」的候选能让至少一个目标的 unmet 归零，就必须买它。
             // 注意：候选推演结束后 _decisionIndex 往往还 >= 0（它记的是「评估过的最佳候选」），
             // 所以这里不能用 _decisionIndex < 0 当代价，否则补丁永远不执行。
+            // 【物品要不要买】推演两支都不可估算时，「买物品提升产量是否缩短总时间」没法直接比较，
+            // 退化成一个可判定的近似：物品的回本时间 vs 还能等多久（活动剩余时间）。
+            // 只有回本比可等待期至少快 10 倍才买 —— 这就是「买它让整体更快」的保守判据；
+            // 不是「只要买得起就买」，回本太久的物品依然会被跳过。
+            // 触发条件：推演给出的预计用时「超过可等待期」（活动剩余时间）——即按现状来不及，
+            // 这时唯一能缩短总时间的手段就是把钱投到产量上。若推演认为来得及，就不该牺牲进度去买物品。
+            if (!buyNow && _candIdx.Count > 0)
+            {
+                double horizon = (_simLeftValid && _simLeftSeconds > 0) ? _simLeftSeconds : double.NaN;
+                bool behindSchedule = !wait.Estimable || double.IsNaN(wait.Seconds)
+                                      || double.IsInfinity(wait.Seconds) || wait.Seconds > horizon;
+                if (!double.IsNaN(horizon) && horizon > 10.0 && behindSchedule)
+                {
+                    double limitLog = Math.Log10(horizon) - 1.0;   // 至少快 10 倍
+                    int pick = -1;
+                    double pickPayback = double.PositiveInfinity;
+                    for (int k = 0; k < _candIdx.Count; k++)
+                    {
+                        Node g = _nodes[_candIdx[k]];
+                        if (g.InGoal || g.Locked || !g.Afford || !g.Repeatable) continue;
+                        if (double.IsNaN(g.PaybackLog) || double.IsInfinity(g.PaybackLog)) continue;
+                        if (g.PaybackLog > limitLog) continue;      // 回本不够快，不值得
+                        if (g.PaybackLog < pickPayback) { pickPayback = g.PaybackLog; pick = _candIdx[k]; }
+                    }
+                    if (pick >= 0)
+                    {
+                        _decisionIndex = pick;
+                        _decisionBest = double.NaN;
+                        _decisionFallback = true;
+                        buyNow = true;
+                    }
+                }
+            }
+
             if (!buyNow && _unmetGoalCount > 0)
             {
                 int unlocker = PickUnlockerCandidate(_candIdx, n);
@@ -590,6 +669,9 @@ namespace CtsAgent
                 {
                     if (_goalCount > 0) _goalCount--;
                     Bought = Total - _goalCount;
+                    // 记录「清掉一个目标」的时刻，供速率外推算预计用时
+                    try { _clearAt.Add(Time.realtimeSinceStartup); } catch { }
+                    if (_clearAt.Count > 200) _clearAt.RemoveAt(0);
                     if (_buyLogTimer >= BuyLogSeconds)
                     {
                         _buyLogTimer = 0f;
@@ -1378,6 +1460,11 @@ namespace CtsAgent
                 m.MultLog[i] = Math.Log10(node.Mult > 1.0 ? node.Mult : 1.15);
                 m.UnitIncome[i] = node.UnitIncomeLog;
                 m.RepeatInit[i] = node.Repeatable ? node.RepeatLeft : 0;
+            }
+            for (int s = 0; s < 4; s++) m.IncomeGrowth[s] = _incomeGrowth[s];
+            for (int i = 0; i < n; i++)
+            {
+                Node node = _nodes[i];
                 // 进推演动作池的只有「闭包内 且（还要买的目标 或 可反复买的生成器）」：
                 // 闭包外的节点既不在分母里也不该被真买，留在池里只会拖慢扫描并污染推演。
                 if (node.Reachable && (node.InGoal || node.Repeatable)) bySlot[node.SlotIdx].Add(i);
@@ -1551,6 +1638,18 @@ namespace CtsAgent
             if (double.IsNaN(v)) return "NaN（方法不可调用）";
             if (double.IsInfinity(v)) return v > 0 ? "+inf" : "-inf";
             return v.ToString("0.######", CultureInfo.InvariantCulture);
+        }
+
+        private string DescribeIncomeGrowth()
+        {
+            var sb = new StringBuilder();
+            for (int s = 0; s < 4; s++)
+            {
+                if (s > 0) sb.Append(" · ");
+                double perMin = _incomeGrowth[s] * 60.0;
+                sb.Append(SlotNames[s]).Append('=').Append(perMin.ToString("0.###", CultureInfo.InvariantCulture));
+            }
+            return sb.ToString();
         }
 
         private static string DescribeSlotLogs(bool ok, double[] log)
@@ -1783,6 +1882,40 @@ namespace CtsAgent
             if (double.IsNaN(tl)) return double.PositiveInfinity;
             const double capLog = 18.0; // TimeCap = 1e18
             return tl > capLog ? capLog : tl;
+        }
+
+        /// <summary>
+        /// 收入按「每槽增长率」复利时的到达时间（秒）。
+        /// bank(t) = B + I*(10^{g t} - 1)/(g*ln10)，解出
+        ///   g*t = log10( 1 + (C-B)*g*ln10 / I )
+        /// g=0 时退化为线性的 TimeToReach。
+        /// </summary>
+        internal static double TimeToReachGrow(double bankLog, double incomeLog, double costLog, double growth)
+        {
+            if (costLog <= NegInf) return 0;
+            if (growth <= 0 || double.IsNaN(growth)) return TimeToReach(bankLog, incomeLog, costLog);
+            double delta = costLog - bankLog;
+            if (delta <= 0) return 0;
+            if (double.IsNaN(incomeLog) || incomeLog <= NegInf) return double.PositiveInfinity;
+
+            // 复利项：k = g * ln10 / I，t = log10(1 + (C-B)*k) / g
+            double kLog = Math.Log10(growth * Math.Log(10.0)) - incomeLog;   // log10(k)
+            double t;
+            if (delta > 12.0)
+            {
+                // C 远大于 B：(C-B)*k ≈ C*k，取对数避免 10^delta 溢出
+                double r = costLog + kLog;                                   // log10((C-B)*k)
+                t = (r > 300.0 ? 300.0 : r) / growth;
+            }
+            else
+            {
+                double cb = Math.Pow(10.0, costLog) - Math.Pow(10.0, bankLog);
+                double r = cb * Math.Pow(10.0, kLog);
+                if (r <= 0 || double.IsNaN(r)) return TimeToReach(bankLog, incomeLog, costLog);
+                t = Math.Log10(1.0 + r) / growth;
+            }
+            if (double.IsNaN(t) || t < 0) return 0;
+            return t > TimeCap ? TimeCap : t;
         }
 
         // 攒够 costLog 所需秒数
@@ -2160,16 +2293,25 @@ namespace CtsAgent
                 // 注意：bestLog 可能是 -inf（到达时间 0），只有 +inf（无收入）才算推演不下去。
                 if (best < 0 || double.IsPositiveInfinity(bestLog)) return Unreachable(t, bought, count);
                 int bs = m.SlotOf[best];
-                double bestTime = TimeToReach(banks[bs], income[bs], cost[best]);
+                // 到达时间用「实测收入增长率」复利求解：挂机时收入在涨，
+                // 只按当前收入线性累加会把 ETA 算成几万年，也会让「先买物品提产量」看不出收益。
+                double growth = m.IncomeGrowth != null && m.IncomeGrowth.Length > bs ? m.IncomeGrowth[bs] : 0.0;
+                double bestTime = TimeToReachGrow(banks[bs], income[bs], cost[best], growth);
                 if (double.IsInfinity(bestTime) || bestTime >= RolloutUnreachable) return Unreachable(t, bought, count);
 
                 t += bestTime;
                 if (t >= TimeCap) return Unreachable(t, bought, count);
 
-                int s = m.SlotOf[best];
+                int s = bs;
+                // 等待期间挣到的钱：按等待「中点」的收入估算（有增长率时中点比起点高）。
                 if (bestTime > 0)
-                    banks[s] = LogAdd(banks[s], income[s] + Math.Log10(bestTime));
+                {
+                    double incMid = income[s] + (growth > 0 ? growth * bestTime * 0.5 : 0.0);
+                    banks[s] = LogAdd(banks[s], incMid + Math.Log10(bestTime));
+                }
                 banks[s] = LogSub(banks[s], cost[best]);
+                // 等待期间收入本身也随增长率先复利上涨，再加上这次购买带来的边际提升
+                if (bestTime > 0 && growth > 0) income[s] += growth * bestTime;
                 income[s] = LogAdd(income[s], m.UnitIncome[best]);
                 cost[best] += m.MultLog[best];
                 if (remaining[best])
@@ -2290,6 +2432,8 @@ namespace CtsAgent
                 return lines;
             }
 
+            UpdateIncomeGrowth();
+
             // 进度分母只统计「未锁」节点；被锁的单独报数（解锁后它会进入分母，进度会增长，这是口径上接受的）
             lines.Add("候选节点数=" + Total + " · goal 数=" + _goalCount + " · 已买=" + (Total - _goalCount) +
                       " · 已锁不在目标内 " + _lockedExcluded + " 项");
@@ -2311,6 +2455,8 @@ namespace CtsAgent
             }
             lines.Add("各槽 bank 对数：" + bankSb);
             lines.Add("各槽 income 对数(每秒)：" + incomeSb);
+            lines.Add("实测收入增长率(每分)：" + DescribeIncomeGrowth()
+                      + " · 采样 " + _growT.Count + " 点/最近 " + GrowWindowSeconds.ToString("0") + " 秒");
             lines.Add("活动推图口径：币槽=a,b,e,f 首个非零 · 收入=incomeRate()/incomeIncreaseFromPurchase(1) · 可买=!locked && CanPlayerAffordItem");
             lines.Add("点击每击产量对数：" + DescribeTapValues());
 
@@ -2429,6 +2575,98 @@ namespace CtsAgent
         private static string FmtMs(double totalMs, double per)
         {
             return (totalMs * per).ToString("0.000", CultureInfo.InvariantCulture) + "ms";
+        }
+
+        /// <summary>
+        /// 按「实测清空速率」估算剩余用时：最近清掉的若干项记录时间戳，
+        /// 取平均每项耗时 × 剩余项数。样本不足时返回 NaN，由调用方退回推演值。
+        /// </summary>
+        private double EtaByObservedRate()
+        {
+            if (_goalCount <= 0) return 0.0;
+            if (_clearAt.Count < 2) return double.NaN;
+            // 只用最近 30 分钟内的完成记录，避免早期慢速阶段把当前速度拖低
+            float now;
+            try { now = Time.realtimeSinceStartup; } catch { now = 0f; }
+            if (now <= 0f) return double.NaN;
+
+            float last = _clearAt[_clearAt.Count - 1];
+            float first = _clearAt[_clearAt.Count - 1];
+            int used = 0;
+            for (int i = _clearAt.Count - 1; i >= 0; i--)
+            {
+                if (now - _clearAt[i] > 1800f) break;
+                first = _clearAt[i];
+                used++;
+            }
+            if (used < 2) return double.NaN;
+            double span = last - first;
+            if (span <= 1.0) return double.NaN;
+            double perItem = span / (used - 1);
+            double remain = _goalCount;
+            double eta = perItem * remain;
+            if (double.IsNaN(eta) || eta <= 0) return double.NaN;
+            return eta > TimeCap ? TimeCap : eta;
+        }
+
+        /// <summary>
+        /// 采样当前四槽收入并拟合「每秒涨多少（log10）」。</summary>
+        /// 用最小二乘斜率而不是首尾两点：单次购买会让收入阶跃，两点法会被噪声带飞。
+        /// </summary>
+        private void UpdateIncomeGrowth()
+        {
+            float now;
+            try { now = Time.realtimeSinceStartup; } catch { now = 0f; }
+            if (now <= 0f) return;
+            if (_growSampleAt > 0f && now - _growSampleAt < GrowSampleSeconds) return;
+            _growSampleAt = now;
+
+            var row = new double[4];
+            for (int s = 0; s < 4; s++) row[s] = _income[s];
+            _growT.Add(now);
+            _growY.Add(row);
+
+            // 丢掉窗口外的样本
+            while (_growT.Count > 0 && now - _growT[0] > GrowWindowSeconds)
+            {
+                _growT.RemoveAt(0); _growY.RemoveAt(0);
+            }
+            if (_growT.Count < GrowMinSamples) return;
+
+            double tMean = 0.0;
+            for (int i = 0; i < _growT.Count; i++) tMean += _growT[i];
+            tMean /= _growT.Count;
+            double varT = 0.0;
+            for (int i = 0; i < _growT.Count; i++) { double d = _growT[i] - tMean; varT += d * d; }
+            if (varT <= 1e-6) return;
+
+            for (int s = 0; s < 4; s++)
+            {
+                // 该槽一直读不到收入（-inf）就不外推，保持 0
+                bool any = false;
+                double yMean = 0.0;
+                int cnt = 0;
+                for (int i = 0; i < _growY.Count; i++)
+                {
+                    double v = _growY[i][s];
+                    if (double.IsNaN(v) || v <= NegInf) continue;
+                    yMean += v; cnt++; any = true;
+                }
+                if (!any || cnt < GrowMinSamples) { _incomeGrowth[s] = 0.0; continue; }
+                yMean /= cnt;
+
+                double cov = 0.0;
+                for (int i = 0; i < _growY.Count; i++)
+                {
+                    double v = _growY[i][s];
+                    if (double.IsNaN(v) || v <= NegInf) continue;
+                    cov += (_growT[i] - tMean) * (v - yMean);
+                }
+                double slope = cov / varT;
+                if (double.IsNaN(slope) || slope < 0) slope = 0.0;      // 收入下降不当作增长率
+                if (slope > GrowMaxPerSec) slope = GrowMaxPerSec;
+                _incomeGrowth[s] = slope;
+            }
         }
 
         /// <summary>闭包内、现在还被游戏锁着的目标（购买解不开的门：等级/分数/排名）。</summary>
