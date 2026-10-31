@@ -58,8 +58,11 @@ namespace CtsAgent
             public bool Locked;
         /// <summary>游戏自己的分数/声望门（IsSimScoreLocked）：不是靠买前置能解开的。</summary>
         public bool ScoreLocked;
-        /// <summary>此刻真的能买：未锁 + 在前置闭包内 + 前置都满足 + 非外部门。兜底购买只认这个。</summary>
+        /// <summary>此刻真的能买：未锁 + 在前置闭包内 + 前置都满足 + 非外部门 + 游戏判定买得起。兜底购买只认这个。</summary>
         public bool Buyable;
+        /// <summary>可负担 = 未锁 且 游戏自己判定买得起（Calculator.CanPlayerAffordItem，整枚 Cry 逐槽比较）。
+        /// 单槽比较会高估；方法取不到/抛异常时降级为「该槽够钱」。BuyItem 不检查 locked，所以这里必须先挡 locked。</summary>
+        public bool Afford;
             public bool InGoal;
             public bool TargetEligible;         // 属于面板目标口径（只有它进清空进度的分母）
             public bool Repeatable;             // 生成器：可反复购买
@@ -219,6 +222,7 @@ namespace CtsAgent
         // ---- 生成器（物品）----
         private int _genCount;                 // 快照里的生成器条数（诊断用）
         private double _genWindowSeconds = double.NaN;  // 本轮回本收手门槛：剩余待完成总时长
+        private bool _buyCallbackWarned;                // 回调异常但已成交只提示一次，避免刷屏
         private int _decisionTargetCount;      // 本轮决策里的目标候选数
         private int _decisionGenCount;         // 本轮决策里的生成器候选数
         private readonly List<int> _genCandIdx = new List<int>();
@@ -400,7 +404,7 @@ namespace CtsAgent
             {
                 Node node = _nodes[i];
                 if (node.Locked || !node.InGoal) continue;
-                if (_banks[node.SlotIdx] < node.CostLog) continue;
+                if (!node.Afford) continue;   // 游戏口径（整枚 Cry 逐槽），单槽比较会高估
                 _candIdx.Add(i);
             }
 
@@ -568,7 +572,7 @@ namespace CtsAgent
                 Node node = _nodes[i];
                 if (!node.Repeatable || node.Locked || node.InGoal) continue;
                 if (!(node.PaybackLog < windowLog)) continue;
-                if (_banks[node.SlotIdx] < node.CostLog) continue;
+                if (!node.Afford) continue;   // 同上游：买不起/已锁的条目绝不当候选
                 _genCandIdx.Add(i);
                 _genCandPayback.Add(node.PaybackLog);
             }
@@ -618,21 +622,78 @@ namespace CtsAgent
             return best;
         }
 
+        /// <summary>可负担：交给游戏判定（CanPlayerAffordItem → 整枚 Cry 逐槽比较，单槽比较会高估）。
+        /// 方法取不到或抛异常时降级为「该槽够钱」的 log 比较。</summary>
+        private bool CanAffordItem(object item, int slotIdx, double costLog)
+        {
+            bool asked = _mAfford != null && _calc != null;
+            bool can = AffordRaw(item, slotIdx, costLog);
+            if (asked) _profAffordHits++; else _profAffordFallbacks++;
+            return can;
+        }
+
+        /// <summary>真正去问游戏（不计数，探针用）：拿不到方法/抛异常就降级成「该槽够钱」。</summary>
+        private bool AffordRaw(object item, int slotIdx, double costLog)
+        {
+            if (_mAfford != null && _calc != null)
+            {
+                try
+                {
+                    object ok = _mAfford.Invoke(_calc, new object[] { item, 1 });
+                    if (ok is bool can) return can;
+                }
+                catch { }
+            }
+            return costLog <= _banks[slotIdx];
+        }
+
+        private double OwnedOf(object item)
+        {
+            if (_pOwned == null || item == null) return -1.0;
+            try { return ToDouble(_pOwned.GetValue(item, null)); }
+            catch { return -1.0; }
+        }
+
         private bool Buy(Node node)
         {
             if (_calc == null || node.Item == null) return false;
+            double ownedBefore = OwnedOf(node.Item);
             try
             {
                 if (_pLocked != null && _pLocked.GetValue(node.Item, null) is bool locked && locked) return false;
-                if (_mAfford == null || _mBuy == null) return false;
+                // 活动场景走 BuyItemBackground：BuyItem 的 UI/音效路径在 EventGame 里会抛
+                // TargetInvocationException，游戏自己的 EventAutomationManager 也用 background 路径。
+                bool inEvent = IsEventSim();
+                MethodInfo buy = inEvent ? _mBuyBg : _mBuy;
+                if (_mAfford == null || buy == null) return false;
                 object ok = _mAfford.Invoke(_calc, new object[] { node.Item, 1 });
                 if (!(ok is bool canBuy) || !canBuy) return false;
-                object r = _mBuy.Invoke(_calc, new object[] { node.Item, 1, true, false, true, true });
+                object r = inEvent
+                    ? buy.Invoke(_calc, new object[] { node.Item, 1, true })
+                    : buy.Invoke(_calc, new object[] { node.Item, 1, true, false, true, true });
                 return r is bool bought && bought;
             }
             catch (Exception ex)
             {
-                Log("活动推图 → 购买失败 " + node.Id + "：" + ex.GetType().Name + " " + ex.Message);
+                // 反射调用把真正的原因包在 InnerException 里，只打外层永远看不出问题在哪。
+                // 购买是「先扣钱/加拥有、后跑回调」，回调（如活动里的 PurchasePointer.OnItemBought）抛异常时
+                // 东西其实已经买到手了，必须按拥有数复核，否则会被当成购买失败反复重试。
+                Exception inner = (ex is TargetInvocationException && ex.InnerException != null) ? ex.InnerException : ex;
+                if (ownedBefore >= 0.0 && OwnedOf(node.Item) > ownedBefore + 1e-9)
+                {
+                    if (!_buyCallbackWarned)
+                    {
+                        _buyCallbackWarned = true;
+                        Log("活动推图 → 购买回调异常但已成交（" + node.Id + "）：" + inner.GetType().Name + " " + inner.Message);
+                    }
+                    return true;
+                }
+                Log("活动推图 → 购买失败 " + node.Id + "：" + inner.GetType().Name + " " + inner.Message);
+                if (inner != ex && !string.IsNullOrEmpty(inner.StackTrace))
+                {
+                    string st = inner.StackTrace.Replace("\r", "").Replace("\n", " | ");
+                    Log("活动推图 → 购买异常位置：" + (st.Length > 300 ? st.Substring(0, 300) : st));
+                }
                 return false;
             }
         }
@@ -651,6 +712,7 @@ namespace CtsAgent
         {
             _snapSw.Restart();
             _profUnitIncMs = 0; _profPayoutMs = 0; _profPayoutCalls = 0; _profPayoutHits = 0;
+            _profIncHits = 0; _profIncFallbacks = 0; _profAffordHits = 0; _profAffordFallbacks = 0;
             _nodeList.Clear();
             _goalCount = 0;
             _lockedExcluded = 0;
@@ -686,17 +748,30 @@ namespace CtsAgent
                 string category = si.Category;
                 string nodeType = si.NodeType;
 
-                // 收入汇总：所有已拥有条目都算（不限目标口径）
-                object output = null;
+                // 收入汇总：所有已拥有条目都算（不限目标口径）。
+                // 正解是游戏自己的每秒收入 ItemInfo.incomeRate()（活动里 output 恒为 0，旧逻辑只能得到 -inf）；
+                // 读不出来才退回 output 老口径。任何反射失败都不得打断快照。
+                IncomeReading reading = GetIncomeReading(item, owned);
                 if (owned > 0)
                 {
-                    output = ReadMember(itemType, item, "output");
-                    if (output != null)
+                    if (EnsureIncomeRate(itemType, item, reading))
                     {
                         for (int s = 0; s < 4; s++)
                         {
-                            double l = CrySlotLog10(output, SlotNames[s]);
+                            double l = reading.RateLog[s];
                             if (l > NegInf) _income[s] = LogAdd(_income[s], l);
+                        }
+                    }
+                    else
+                    {
+                        object outputFallback = ReadMember(itemType, item, "output");
+                        if (outputFallback != null)
+                        {
+                            for (int s = 0; s < 4; s++)
+                            {
+                                double l = CrySlotLog10(outputFallback, SlotNames[s]);
+                                if (l > NegInf) _income[s] = LogAdd(_income[s], l);
+                            }
                         }
                     }
                 }
@@ -715,12 +790,18 @@ namespace CtsAgent
                 object cost = ReadMember(itemType, item, "cost");
                 if (cost == null) continue;
 
+                // 币槽映射固定（游戏 EventAutomationManager 归档购买队列就是这么用）：
+                // cost.a→1 号币、cost.b→2 号币、cost.e→3 号币、cost.f→4 号币。
+                // 取「第一个非零槽」（顺序 a,b,e,f），不是「四槽里 log10 最大的那个」。
                 int slotIdx = 0;
                 double costLog = NegInf;
                 for (int s = 0; s < 4; s++)
                 {
                     double l = CrySlotLog10(cost, SlotNames[s]);
-                    if (l > costLog) { costLog = l; slotIdx = s; }
+                    if (l <= NegInf) continue;
+                    costLog = l;
+                    slotIdx = s;
+                    break;
                 }
 
                 // 生成器（物品）口径：cost 落在 a/b/e/f 某一槽 且 类别不是被排除的那几类。
@@ -739,11 +820,13 @@ namespace CtsAgent
                 node.CostLog = costLog;
                 node.Locked = locked;
                 node.ScoreLocked = scoreLocked;
+                // 可负担交给游戏（整枚 Cry 逐槽比较）；locked 必须自己先挡——Calculator.BuyItem 内部不检查 locked。
+                node.Afford = !locked && CanAffordItem(item, slotIdx, costLog);
                 node.Owned = owned;
                 node.TargetEligible = targetEligible;
                 node.Mult = si.Mult;
                 long uiTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-                node.UnitIncomeLog = UnitIncomeDynamic(si, output, slotIdx, owned, out node.IncomeSrc);
+                node.UnitIncomeLog = UnitIncomeLogFor(itemType, item, si, reading, slotIdx, owned, out node.IncomeSrc);
                 _profUnitIncMs += (System.Diagnostics.Stopwatch.GetTimestamp() - uiTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 // 生成器必须能算出「每买 1 件增加多少收入」，否则没法算回本时间，只当普通目标
                 node.Repeatable = genCandidate && node.UnitIncomeLog > NegInf;
@@ -937,7 +1020,7 @@ namespace CtsAgent
                 if (!node.Reachable) { node.Repeatable = false; node.RepeatLeft = 0; }
                 if (!node.ExtOk) extBlocked++;
                 node.InGoal = node.Reachable && node.TargetEligible && node.Owned < 0.5;
-                node.Buyable = node.InGoal && !node.Locked && node.Unmet == 0 && node.ExtOk;
+                node.Buyable = node.InGoal && !node.Locked && node.Unmet == 0 && node.ExtOk && node.Afford;
                 if (node.TargetEligible && !node.Reachable && node.Owned < 0.5) AddLockedReason(node);
                 if (node.InGoal && (node.Unmet > 0 || !node.ExtOk)) unmetGoals++;
             }
@@ -1268,11 +1351,122 @@ namespace CtsAgent
             return NegInf;
         }
 
+        // ---- 游戏口径的收入来源：ItemInfo.incomeRate() / incomeIncreaseFromPurchase(1) ----
+        // 两者都是「返回 Cry（8 槽）的实例方法」，普通条目上 output 是 JSON 静态声明值、活动里的
+        // lte_computer_r_* / TROPHY 条目直接是 0，所以 output 不能当每秒收入用。
+        private MethodInfo _mIncomeRate, _mIncomeInc;
+
+        /// <summary>一条条目的游戏口径收入读数（四槽 log10）。按 owned 失效，换场景/超 TTL 整体清空。</summary>
+        private sealed class IncomeReading
+        {
+            public double Owned = double.NaN;
+            public bool RateTried, RateOk;
+            public bool IncTried, IncOk;
+            public string RateFail = "", IncFail = "";
+            public readonly double[] RateLog = { NegInf, NegInf, NegInf, NegInf };
+            public readonly double[] IncLog = { NegInf, NegInf, NegInf, NegInf };
+        }
+
+        private readonly Dictionary<object, IncomeReading> _incomeCache = new Dictionary<object, IncomeReading>();
+
+        /// <summary>取（必要时新建）该条目在 owned 下的读数槽位；owned 变了就作废重读。</summary>
+        /// <remarks>缓存的整体失效（换场景 / 超 TTL）由 GetItemStatic 负责，它在快照循环里先于本方法调用。</remarks>
+        private IncomeReading GetIncomeReading(object item, double owned)
+        {
+            IncomeReading r;
+            if (_incomeCache.TryGetValue(item, out r) && Math.Abs(r.Owned - owned) <= 1e-9) return r;
+            if (r == null) { r = new IncomeReading(); _incomeCache[item] = r; }
+            r.Owned = owned;
+            r.RateTried = r.RateOk = false; r.RateFail = "";
+            r.IncTried = r.IncOk = false; r.IncFail = "";
+            for (int s = 0; s < 4; s++) { r.RateLog[s] = NegInf; r.IncLog[s] = NegInf; }
+            return r;
+        }
+
+        /// <summary>每秒实际收入（已拥有条目用）。只在 owned>0 时调用。</summary>
+        private bool EnsureIncomeRate(Type itemType, object item, IncomeReading r)
+        {
+            if (r == null) return false;
+            if (r.RateTried) return r.RateOk;
+            r.RateTried = true;
+            r.RateOk = TryCallCryMethod(itemType, item, ref _mIncomeRate, "incomeRate", 0, r.RateLog, out r.RateFail);
+            return r.RateOk;
+        }
+
+        /// <summary>每买 1 件带来的边际每秒收入。</summary>
+        private bool EnsureIncomeInc(Type itemType, object item, IncomeReading r)
+        {
+            if (r == null) return false;
+            if (r.IncTried) return r.IncOk;
+            r.IncTried = true;
+            r.IncOk = TryCallCryMethod(itemType, item, ref _mIncomeInc, "incomeIncreaseFromPurchase", 1, r.IncLog, out r.IncFail);
+            return r.IncOk;
+        }
+
+        /// <summary>反射调一个「返回 Cry 的实例方法」并取四槽 log10。方法缺失/返回 null/抛异常都返回 false，绝不外抛。</summary>
+        private bool TryCallCryMethod(Type itemType, object item, ref MethodInfo cache, string name, int paramCount, double[] dst, out string fail)
+        {
+            fail = "";
+            for (int s = 0; s < 4; s++) dst[s] = NegInf;
+            if (item == null) { fail = "item=null"; return false; }
+            try
+            {
+                if (cache == null || cache.DeclaringType != itemType) cache = PickMethod(itemType, name, paramCount);
+                if (cache == null) { fail = "方法缺失"; return false; }
+                object[] args = paramCount == 0 ? null : new object[] { 1 };
+                object cry = cache.Invoke(item, args);
+                if (cry == null) { fail = "返回 null"; return false; }
+                for (int s = 0; s < 4; s++) dst[s] = CrySlotLog10(cry, SlotNames[s]);
+                return true;
+            }
+            catch (TargetInvocationException ex)
+            {
+                Exception inner = ex.InnerException ?? ex;
+                fail = inner.GetType().Name + " " + inner.Message;
+                return false;
+            }
+            catch (Exception ex) { fail = ex.GetType().Name + " " + ex.Message; return false; }
+        }
+
+        /// <summary>每买 1 件带来的每秒收入（log10）：游戏口径 incomeIncreaseFromPurchase(1) 的该条目成本槽。
+        /// 读不出来才退回旧口径（UnitIncomeDynamic：output/owned 或 静态基础收入×payout），并计入降级计数。</summary>
+        private double UnitIncomeLogFor(Type itemType, object item, ItemStatic si, IncomeReading r, int slotIdx, double owned, out string src)
+        {
+            if (EnsureIncomeInc(itemType, item, r))
+            {
+                double l = r.IncLog[slotIdx];
+                if (l > NegInf) { _profIncHits++; src = "incomeIncreaseFromPurchase(1)"; return l; }
+                // 少数条目收入落在别的槽（成本与收入不同槽）：取任意非零槽，别把生成器判成「买了不涨」
+                for (int s = 0; s < 4; s++)
+                {
+                    l = r.IncLog[s];
+                    if (l > NegInf) { _profIncHits++; src = "incomeIncreaseFromPurchase(1)·改槽" + SlotNames[s]; return l; }
+                }
+            }
+            _profIncFallbacks++;
+            object output = owned > 0 ? ReadMember(itemType, item, "output") : null;
+            double v = UnitIncomeDynamic(si, output, slotIdx, owned, out src);
+            src = src == "none" ? "兜底:none" : "兜底:" + src;
+            return v;
+        }
+
         private static string RawText(double v)
         {
             if (double.IsNaN(v)) return "NaN（方法不可调用）";
             if (double.IsInfinity(v)) return v > 0 ? "+inf" : "-inf";
             return v.ToString("0.######", CultureInfo.InvariantCulture);
+        }
+
+        private static string DescribeSlotLogs(bool ok, double[] log)
+        {
+            if (!ok) return "-";
+            var sb = new StringBuilder();
+            for (int s = 0; s < 4; s++)
+            {
+                if (s > 0) sb.Append(' ');
+                sb.Append(SlotNames[s]).Append('=').Append(FormatLog(log[s]));
+            }
+            return sb.ToString();
         }
 
         // Cry 四槽的一次性快照描述（诊断/探针用）
@@ -1359,6 +1553,7 @@ namespace CtsAgent
             if (_payoutStamp < 0f || now < _payoutStamp || now - _payoutStamp > PayoutCacheSeconds)
             {
                 _payoutCache.Clear();
+                _incomeCache.Clear();
                 _payoutStamp = now;
             }
             double v;
@@ -1396,9 +1591,10 @@ namespace CtsAgent
                 _statics.Clear();
                 _staticsOwner = dict;
                 _payoutCache.Clear();
+                _incomeCache.Clear();
                 _payoutStamp = now;
             }
-            else if (!ReferenceEquals(_staticsOwner, dict)) { _statics.Clear(); _staticsOwner = dict; }
+            else if (!ReferenceEquals(_staticsOwner, dict)) { _statics.Clear(); _staticsOwner = dict; _incomeCache.Clear(); }
             if (_statics.TryGetValue(item, out si)) return si;
 
             si = new ItemStatic();
@@ -1438,6 +1634,10 @@ namespace CtsAgent
         private double _profUnitIncMs;   // 诊断用：快照里 UnitIncomeLog 累计耗时
         private double _profPayoutMs;    // 诊断用：其中 PayoutMultiplier() 反射调用累计耗时
         private int _profPayoutCalls;
+        private int _profIncHits;         // 诊断用：本轮单位收入走 incomeIncreaseFromPurchase(1) 的条目数
+        private int _profIncFallbacks;    // 诊断用：其中退回 output/静态兜底 的条目数
+        private int _profAffordHits;      // 诊断用：本轮真去问了游戏「买得起吗」的条目数
+        private int _profAffordFallbacks; // 诊断用：其中降级成「该槽够钱」的条目数
 
         // ==================================================================
         // 数学：全程 log10
@@ -2009,6 +2209,7 @@ namespace CtsAgent
             }
             lines.Add("各槽 bank 对数：" + bankSb);
             lines.Add("各槽 income 对数(每秒)：" + incomeSb);
+            lines.Add("活动推图口径：币槽=a,b,e,f 首个非零 · 收入=incomeRate()/incomeIncreaseFromPurchase(1) · 可买=!locked && CanPlayerAffordItem");
             lines.Add("点击每击产量对数：" + DescribeTapValues());
 
             int shown = 0;
@@ -2029,7 +2230,8 @@ namespace CtsAgent
                           " locked=" + (node.Locked ? "是" : "否") +
                           " unitIncomeLog=" + FormatLog(node.UnitIncomeLog) +
                           " 收入来源=" + node.IncomeSrc +
-                          " 到达=" + FormatDuration(need));
+                          " 到达=" + FormatDuration(need) +
+                          " affordability=" + (node.Afford ? "是" : "否"));
             }
             if (shown == 0) lines.Add("goal 为空（全部节点已清空）");
 
@@ -2058,6 +2260,8 @@ namespace CtsAgent
                       " · UnitIncomeLog=" + _profUnitIncMs.ToString("0.0", CultureInfo.InvariantCulture) +
                       "ms(其中 PayoutMultiplier=" + _profPayoutMs.ToString("0.0", CultureInfo.InvariantCulture) +
                       "ms/" + _profPayoutCalls + " 次 · 缓存命中 " + _profPayoutHits + ")" +
+                      " · 收入源=incomeRate(命中 " + _profIncHits + "/降级 " + _profIncFallbacks + ")" +
+                      " · 可负担=CanPlayerAffordItem(命中 " + _profAffordHits + "/降级 " + _profAffordFallbacks + ")" +
                       " · 等分支=" + _waitMs.ToString("0.0", CultureInfo.InvariantCulture) +
                       "ms · 候选合计=" + _candMs.ToString("0.0", CultureInfo.InvariantCulture) + "ms");
             lines.Add("耗时预算=" + DecisionBudgetMs.ToString("0", CultureInfo.InvariantCulture) + " ms · 本轮超预算放弃=" +
@@ -2149,7 +2353,7 @@ namespace CtsAgent
         // 生成器的概览：总条数 + 回本最短的前 N 个（回本 = 10^(costLog-unitIncLog) 秒）
         private string DescribeTopGenerators(int top)
         {
-            if (_genCount <= 0) return "生成器候选=0（本场景没有可反复购买的物品）";
+            if (_genCount <= 0) return "生成器候选=0（本场景没有可反复购买的物品）· 可负担命中 0/0";
             var gens = new List<Node>();
             for (int i = 0; i < _nodes.Length; i++)
             {
@@ -2168,7 +2372,10 @@ namespace CtsAgent
                   .Append(" costLog=").Append(FormatLog(nd.CostLog))
                   .Append(" unitIncLog=").Append(FormatLog(nd.UnitIncomeLog));
             }
+            int afford = 0;
+            for (int k = 0; k < gens.Count; k++) if (gens[k].Afford) afford++;
             sb.Append('）');
+            sb.Append(" · 可负担命中 ").Append(afford).Append('/').Append(gens.Count);
             return sb.ToString();
         }
 
@@ -2230,7 +2437,8 @@ namespace CtsAgent
                 for (int k = 0; k < 4; k++)
                 {
                     double l = CrySlotLog10(cost, SlotNames[k]);
-                    if (l > costLog) { costLog = l; s = k; }
+                    if (l <= NegInf) continue;
+                    costLog = l; s = k; break;   // 与快照同口径：第一个非零槽（a,b,e,f）
                 }
             }
             double mult = ReadNumber(itemType, item, "multiplier");
@@ -2249,8 +2457,16 @@ namespace CtsAgent
                       " · 属于目标=" + (IncludeInGoal(locked, owned) ? "是" : "否"));
 
             var steps = new List<string>();
+            IncomeReading reading = GetIncomeReading(item, owned);
+            steps.Add("incomeRate(): " + DescribeSlotLogs(EnsureIncomeRate(itemType, item, reading), reading.RateLog) +
+                      (reading.RateOk ? "" : "（读失败：" + reading.RateFail + "）"));
+            steps.Add("incomeIncreaseFromPurchase(1): " + DescribeSlotLogs(EnsureIncomeInc(itemType, item, reading), reading.IncLog) +
+                      (reading.IncOk ? "" : "（读失败：" + reading.IncFail + "）"));
+            steps.Add("CanPlayerAffordItem=" + (locked ? "未调用（条目已锁）"
+                      : (_mAfford == null ? "方法不可用 → 降级" : (AffordRaw(item, s, costLog) ? "是" : "否"))));
             string src;
-            double unit = UnitIncomeLog(itemType, item, s, owned, out src, steps);
+            double unit = UnitIncomeLogFor(itemType, item, GetItemStatic(itemType, item, dict), reading, s, owned, out src);
+            if (unit <= NegInf) unit = UnitIncomeLog(itemType, item, s, owned, out src, steps);   // 兜底链的完整步骤也打出来
             for (int i = 0; i < steps.Count; i++) lines.Add("  " + steps[i]);
             lines.Add("结论：unitIncomeLog=" + FormatLog(unit) + " · 来源=" + src);
 
@@ -2347,7 +2563,7 @@ namespace CtsAgent
         private static readonly Dictionary<string, FieldInfo> _memFields = new Dictionary<string, FieldInfo>(256);
         private static readonly Dictionary<string, PropertyInfo> _memProps = new Dictionary<string, PropertyInfo>(256);
         private static readonly HashSet<string> _memMissing = new HashSet<string>();
-        private static MethodInfo _mAfford, _mBuy;
+        private static MethodInfo _mAfford, _mBuy, _mBuyBg;
 
         private bool BindItemMembers(Type itemType)
         {
@@ -2367,6 +2583,9 @@ namespace CtsAgent
             {
                 // 带默认值参数的方法会有多个重载，GetMethod(name) 会抛 AmbiguousMatchException，必须按参数个数挑。
                 _mBuy = PickMethod(calcType, "BuyItem", 6);
+                // 活动场景专用：BuyItem 走 UI/音效路径，在 EventGame 里会抛 TargetInvocationException；
+                // 游戏自己的 EventAutomationManager 用的就是 BuyItemBackground(item, buy, fireCacheUpdates)。
+                _mBuyBg = PickMethod(calcType, "BuyItemBackground", 3);
                 _mAfford = PickMethod(calcType, "CanPlayerAffordItem", 2);
             }
             // cost 在部分版本是属性不是字段（ReadMember 先字段后属性），两者之一可读即算绑定成功。

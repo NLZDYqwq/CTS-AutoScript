@@ -20,6 +20,8 @@ namespace CtsAgent
     ///            四组买队列 cost.a / cost.b / cost.e / cost.f 一致）
     ///  3) 活动货币名 = LocalizationManager.GetTranslation(LTEData.currencyOneKey..FourKey)，
     ///     个数 = LTEData.currencyCount（游戏自己在 ItemInfo 里就是这么取名字的）。
+    ///     但有些活动这四枚 key 全是空串（游戏 HUD 自己也只显示金额），此时不存在任何
+    ///     「真名」可回退，只能由本类自造名字 → 活动币 1..4（见 FallbackEventBySlot）。
     ///
     /// 本类只做只读反射，所有入口都包在 try/catch 里：取不到就回落静态中文名，绝不抛异常。
     /// 仿真类型由 Plugin 每次采样后通过 <see cref="SetSimHint"/> 灌入（这样 debugSim 的
@@ -48,10 +50,13 @@ namespace CtsAgent
             { "evo", "熵" }, { "idea", "想法" }, { "sci", "突变" }, { "dino", "化石" }
         };
 
-        /// <summary>活动货币按槽位序号的回落名。</summary>
+        /// <summary>
+        /// 活动货币的**自造名**：游戏不给名（currencyOneKey..FourKey 为空串）时用的兜底。
+        /// 序号与槽位序一致（a→1、b→2、e→3、f→4），有真名时仍然用真名。
+        /// </summary>
         private static readonly Dictionary<string, string> FallbackEventBySlot = new Dictionary<string, string>
         {
-            { "a", "货币一" }, { "b", "货币二" }, { "e", "货币三" }, { "f", "货币四" }
+            { "a", "活动币 1" }, { "b", "活动币 2" }, { "e", "活动币 3" }, { "f", "活动币 4" }
         };
 
         /// <summary>活动货币键名，下标与 <see cref="EventSlots"/> 一致。</summary>
@@ -69,6 +74,8 @@ namespace CtsAgent
         private static int _count;
         private static readonly Dictionary<string, string> _slotName = new Dictionary<string, string>();
         private static readonly HashSet<string> _applicable = new HashSet<string>();
+        /// <summary>本轮重建里用了自造名（<see cref="FallbackEventBySlot"/>）的槽位。</summary>
+        private static readonly HashSet<string> _fallbackSlots = new HashSet<string>();
         private static string _namesCsv = "";
         private static string _applicableCsv = "";
 
@@ -146,6 +153,49 @@ namespace CtsAgent
         {
             EnsureFresh();
             return _namesCsv;
+        }
+
+        /// <summary>
+        /// 该目标当前的货币名是不是**自造名**（游戏没给真名）。只可能是活动场景：
+        /// LTEData.currencyOneKey..FourKey 为空串 → 活动币 1..4。目标非法、或该目标在当前
+        /// 模拟下不适用（诊断里显示「—」）时返回 false。
+        /// </summary>
+        internal static bool IsFallback(string target)
+        {
+            string t = NormalizeTarget(target);
+            if (t.Length == 0)
+            {
+                return false;
+            }
+            EnsureFresh();
+            if (_applicable.Count > 0 && !_applicable.Contains(t))
+            {
+                return false;
+            }
+            return _fallbackSlots.Contains(SlotByTarget[t]);
+        }
+
+        /// <summary>
+        /// 诊断行尾用的回落摘要：<c>2 个(evo,dino)</c> / <c>0 个</c>。
+        /// 只读，顺序同 <see cref="TargetOrder"/>。
+        /// </summary>
+        internal static string DescribeFallback()
+        {
+            EnsureFresh();
+            var parts = new List<string>(TargetOrder.Length);
+            for (int i = 0; i < TargetOrder.Length; i++)
+            {
+                if (IsFallback(TargetOrder[i]))
+                {
+                    parts.Add(TargetOrder[i]);
+                }
+            }
+            if (parts.Count == 0)
+            {
+                return "0 个";
+            }
+            return parts.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                + " 个(" + string.Join(",", parts.ToArray()) + ")";
         }
 
         /// <summary>
@@ -253,6 +303,7 @@ namespace CtsAgent
             _sim = sim;
             _slotName.Clear();
             _applicable.Clear();
+            _fallbackSlots.Clear();
 
             int count;
             switch (sim)
@@ -323,7 +374,9 @@ namespace CtsAgent
                 string name = Translate(key);
                 if (name.Length == 0)
                 {
+                    // 游戏没给名：自造名，并记下槽位供诊断标注「回落」。
                     name = FallbackEventBySlot[EventSlots[i]];
+                    _fallbackSlots.Add(EventSlots[i]);
                 }
                 _slotName[EventSlots[i]] = name;
             }

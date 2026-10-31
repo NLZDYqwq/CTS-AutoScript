@@ -1392,6 +1392,15 @@ namespace CtsAgent
                     }
                     break;
 
+                case "debugEnterEvent":
+                    {
+                        // ⚠ 仅用于自动化测试：等价于玩家点「参加活动」——LteServer.OnPressedJoin()
+                        // 先存盘再切到 EventGame 场景。用来在真实活动场景里验收活动适配。
+                        Log.LogInfo("[CTS Agent] " + EnterEventScene());
+                        _statusDirty = true;
+                    }
+                    break;
+
                 case "debugHud":
                     {
                         // 只读探针：dump 当前场景里所有激活的 TMP 文本原文（保留 <sprite ...> 标记）。
@@ -3237,6 +3246,7 @@ namespace CtsAgent
         /// debugCurrency 的输出（只读）：一行诊断，形如
         /// 货币诊断：仿真 主进化(main) · 数量 2 · 适用 evo,idea · evo=熵(a,1.61e168) idea=想法(b,2.57e152) sci=—(e,—) dino=—(f,—)
         /// 取不到量级写 —，不适用的目标名写 —。
+        /// 行尾追加「· 回落 N 个(evo,dino)」：这些槽位的名字是插件自造的（游戏没给真名）。
         /// </summary>
         private string DiagnoseCurrency()
         {
@@ -3265,6 +3275,8 @@ namespace CtsAgent
             }
             // 本次实际会点的目标：兜底（所选目标都不适用）时能一眼看出来点了哪个货币。
             sb.Append("· 本次点击 → ").Append(CurrentTapTarget());
+            // 行尾追加：哪些目标用的是自造名（游戏没给真名），避免把自造名当成游戏真名。
+            sb.Append(" · 回落 ").Append(CurrencyTable.DescribeFallback());
             return sb.ToString().TrimEnd();
         }
 
@@ -4043,6 +4055,25 @@ namespace CtsAgent
 
             return "罗吉特：" + cur.ToString("0.###", CultureInfo.InvariantCulture) + " → " +
                    target.ToString("0.###", CultureInfo.InvariantCulture) + "（" + saved + "）";
+        }
+
+        /// <summary>等价于玩家点「参加活动」：LteServer.OnPressedJoin() 存盘后切到 EventGame 场景。</summary>
+        private static string EnterEventScene()
+        {
+            try
+            {
+                Type t = FindType("LteServer");
+                if (t == null) return "进入活动失败：找不到 LteServer 类型";
+                MethodInfo m = t.GetMethod("OnPressedJoin", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                if (m == null) return "进入活动失败：LteServer.OnPressedJoin 缺失";
+                m.Invoke(null, null);
+                return "已请求进入活动场景（EventGame）";
+            }
+            catch (Exception ex)
+            {
+                Exception inner = (ex as TargetInvocationException)?.InnerException ?? ex;
+                return "进入活动失败：" + inner.GetType().Name + " " + inner.Message;
+            }
         }
 
         // ================= 反射工具（移植自原 Plugin.cs:1020-1085） =================
