@@ -651,6 +651,29 @@ namespace CtsAgent
                 }
             }
 
+            // 【别砸存钱罐】下一个目标只差一点就能买时，不要把钱花在物品上。
+            // 真机现象：每次决策都买一个回本「看起来还行」的物品，把刚攒下的钱清零，
+            // 于是「还需 10 分钟」的目标永远差 10 分钟，目标数几小时不动。
+            // 判据：目标到达时间 < 物品回本时间 × 2（log 空间比较，避免溢出）。
+            if (buyNow && _decisionIndex >= 0 && !_nodes[_decisionIndex].InGoal)
+            {
+                Node gen = _nodes[_decisionIndex];
+                int nx2 = NextGoalByArrival();
+                if (nx2 >= 0 && !double.IsNaN(gen.PaybackLog) && !double.IsInfinity(gen.PaybackLog))
+                {
+                    Node nextGoal = _nodes[nx2];
+                    double goalNeed = TimeToReach(_banks[nextGoal.SlotIdx], _income[nextGoal.SlotIdx], nextGoal.CostLog);
+                    if (!double.IsNaN(goalNeed) && goalNeed > 0 && !double.IsInfinity(goalNeed)
+                        && Math.Log10(goalNeed) < gen.PaybackLog + Math.Log10(2.0))
+                    {
+                        buyNow = false;
+                        _decisionIndex = -1;
+                        Plan = "攒钱买目标：下一个 " + nextGoal.Id + "(" + nextGoal.Name + ")" +
+                               "（还需 " + FormatDuration(goalNeed) + "，暂不买物品）";
+                    }
+                }
+            }
+
             if (!allowBuy || _decisionIndex < 0) return;
 
             Node target = _nodes[_decisionIndex];
