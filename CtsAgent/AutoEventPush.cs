@@ -36,8 +36,13 @@ namespace CtsAgent
         internal const int RepeatBudgetCap = 256;          // 为了喂够「前置需要 N 件」而放宽的重复购买上限
         private const int MaxGeneratorCandidates = 24;    // 决策时最多评估 24 个生成器（按回本时间升序取）
         private const float ItemLogSeconds = 5f;          // 同一物品的购买日志节流
-        private const double TimeCap = 1e12;
-        private const double RolloutUnreachable = 1e11;
+        // 时间上限：不是「算不出来」的判据，只是防溢出的封顶。
+        // 活动里的后置节点常出现 10^14~10^16 秒级的真实等待（成交价随进度指数上涨），
+        // 原来 1e12 会把这类「很大但真实」的数值一律判成「无法估算」，故抬到 1e18（≈317 亿年）。
+        private const double TimeCap = 1e18;
+        // 「这一次购买要等多久才算等不起」的判据。它必须显著高于活动后置节点的真实等待
+        // （10^14~10^16 秒），否则推演会在还该继续等的时候提前判死、报「不可估算」。
+        private const double RolloutUnreachable = 1e18;
         private const double NegInf = -1e9;          // -inf 哨兵（log10 空间）
 
         private static readonly string[] SlotNames = { "a", "b", "e", "f" };
@@ -222,6 +227,8 @@ namespace CtsAgent
         // ---- 生成器（物品）----
         private int _genCount;                 // 快照里的生成器条数（诊断用）
         private double _genWindowSeconds = double.NaN;  // 本轮回本收手门槛：剩余待完成总时长
+        private double _simLeftSeconds = double.NaN;    // 活动剩余秒数（非活动场景/取不到时无效）
+        private bool _simLeftValid;                     // _simLeftSeconds 是否可信
         private bool _buyCallbackWarned;                // 回调异常但已成交只提示一次，避免刷屏
         private int _decisionTargetCount;      // 本轮决策里的目标候选数
         private int _decisionGenCount;         // 本轮决策里的生成器候选数
@@ -449,9 +456,14 @@ namespace CtsAgent
             phaseSw.Stop();
             _candMs = phaseSw.Elapsed.TotalMilliseconds;
 
-            // 规格口径：「预计清空用时」= 当前状态的 Rollout（不买分支）的秒数
-            EtaSeconds = _decisionWait;
-            Eta = FormatDuration(_decisionWait);
+            // 「预计清空用时」= 按当前收入继续推进、每到够钱就买的最短用时。
+            // 口径优先级：最优买分支 → 不买分支（买分支没有更优解时它就是下界）。
+            // 旧口径只看「不买分支」，活动里那支必然撞上限，于是长期显示「无法估算」。
+            double etaSource = _decisionBest;
+            if (double.IsNaN(etaSource) || double.IsPositiveInfinity(etaSource) || etaSource > _decisionWait)
+                etaSource = _decisionWait;
+            EtaSeconds = etaSource;
+            Eta = FormatEtaDuration(etaSource);
 
             if (_overBudget)
             {
@@ -467,6 +479,36 @@ namespace CtsAgent
             // 这类够钱的升级就永远买不下去（真机现象：「已够钱，等推演给出更优解」一直挂着不买）。
             // 口径：买分支不劣于等分支（含平局）就买，买下本身就是进度，绝不劣于原地等。
             bool buyNow = _decisionIndex >= 0 && ShouldBuyNow(_decisionBest, _decisionWait);
+
+            // 【已够钱就必须买】推演两支都不可估算时，比较没有意义（一边 1e18 一边 1.3e5 年），
+            // 结果是「接下来该买的那个目标明明够钱，却一直等推演给出更优解」——真机里表现为
+            // 计划挂着一句「已够钱，等推演给出更优解」，进度却一动不动。
+            // 口径：够钱买一个目标 = 必然推进进度，直接买；只有推演能证明「等更优」时才不买。
+            if (!buyNow && _decisionIndex >= 0)
+            {
+                Node cand = _nodes[_decisionIndex];
+                bool waitEst = wait.Estimable;
+                bool bestEst = !(double.IsNaN(_decisionBest) || double.IsPositiveInfinity(_decisionBest) || _decisionBest >= TimeCap);
+                if (cand.InGoal && cand.Afford && (!waitEst || !bestEst)) buyNow = true;
+            }
+
+            // 【解锁死锁破除】推送里最要命的失败模式：剩下的目标全都「前置未满足」，
+            // 而能满足前置的节点（尤其是活动生成器 lte_*_g_*）本身不是目标，
+            // 于是 NextGoalByArrival 永远挑不到东西、推演两支都不可估算，最后什么都不买 —— 明明在等前置，
+            // 却永远等不到。判据：如果某个「现在买得起」的候选能让至少一个目标的 unmet 归零，就必须买它。
+            // 注意：候选推演结束后 _decisionIndex 往往还 >= 0（它记的是「评估过的最佳候选」），
+            // 所以这里不能用 _decisionIndex < 0 当代价，否则补丁永远不执行。
+            if (!buyNow && _unmetGoalCount > 0)
+            {
+                int unlocker = PickUnlockerCandidate(_candIdx, n);
+                if (unlocker >= 0)
+                {
+                    _decisionIndex = unlocker;
+                    _decisionBest = double.NaN;      // 让它走「兜底/解锁」文案，而不是谎报最优用时
+                    _decisionFallback = true;
+                    buyNow = true;
+                }
+            }
 
             // 两个分支都不可估算（TimeCap）：推演退化，但绝不允许「什么都不买、永远等」的死状态。
             // 退化为「买当前最早到达、且现在够钱」的那个 goal（够钱就意味着买它必然推进进度）。
@@ -505,7 +547,9 @@ namespace CtsAgent
                 }
                 else if (_unmetGoalCount > 0)
                 {
-                    Plan = "等待解锁：还有 " + _unmetGoalCount + " 个目标的前置没满足";
+                    // 走到这里说明「当前没有前置已满足、够钱就能买」的目标，
+                    // 剩下的都在等前置 —— 说清楚还差多少，别让用户以为功能卡住。
+                    Plan = "等待解锁：还有 " + _unmetGoalCount + " 个目标的前置没满足（已买 " + Bought + " / " + Total + "）";
                 }
                 else
                 {
@@ -615,7 +659,7 @@ namespace CtsAgent
             {
                 Node node = _nodes[i];
                 if (!node.InGoal || node.Locked) continue;
-                if (node.Unmet > 0 || !node.ExtOk) continue;   // 前置没满足的排在后面，不当作「下一个」
+                if (node.Unmet > 0 || !node.ExtOk) continue;   // 前置没满足的排不到「下一个」：它现在连买都点不了
                 double t = TimeToReach(_banks[node.SlotIdx], _income[node.SlotIdx], node.CostLog);
                 if (t < bestTime) { bestTime = t; best = i; }
             }
@@ -645,6 +689,58 @@ namespace CtsAgent
                 catch { }
             }
             return costLog <= _banks[slotIdx];
+        }
+
+        /// <summary>
+        /// 在「现在买得起」的候选里挑一个能解锁目标的：买下它 1 件后，若有某个目标的 unmet 归零，
+        /// 它就是把死锁打开的那一买。优先挑解锁数最多的；解锁数相同则挑到达最早的。
+        /// 只为破解「全都在等前置」的死状态，正常轮次不会走到这里。
+        /// </summary>
+        private int PickUnlockerCandidate(List<int> cands, int n)
+        {
+            RolloutModel m = _model;
+            if (m.SuccStart == null || m.SuccStart.Length < n + 1 || m.SuccNode == null) return -1;
+
+            int best = -1, bestUnlocks = 0, bestFinishes = 0;
+            double bestCost = double.PositiveInfinity;
+            for (int k = 0; k < cands.Count; k++)
+            {
+                int c = cands[k];
+                if (c < 0 || c >= n) continue;
+                Node cand = _nodes[c];
+                if (!cand.Afford || cand.Locked) continue;
+
+                int unlocks = 0, finishes = 0;
+                int from = m.SuccStart[c], to = m.SuccStart[c + 1];
+                for (int e = from; e < to && e < m.SuccNode.Length; e++)
+                {
+                    int t = m.SuccNode[e];
+                    if (t < 0 || t >= n) continue;
+                    Node nxt = _nodes[t];
+                    if (!nxt.InGoal) continue;                       // 只关心能推进清空的目标
+                    double need = m.SuccNeed != null && e < m.SuccNeed.Length ? m.SuccNeed[e] : 0.0;
+                    // 判定口径与游戏一致：owned > need 才算满足。
+                    // 只要这一买让「未满足 → 满足」，就是实打实的解锁进度 ——
+                    // 活动里的后置目标常有 2 个前置（生成器 + 链上前一个目标），
+                    // 一刀切要求「买完立刻归零」会让这类目标永远无人推进。
+                    bool nowOk = cand.Owned > need;
+                    bool afterOk = cand.Owned + 1.0 > need;
+                    if (afterOk && !nowOk)
+                    {
+                        unlocks++;
+                        if (nxt.Unmet <= 1) finishes++;               // 这一买直接把目标解锁
+                    }
+                }
+                if (unlocks <= 0) continue;
+                // 优先「能直接解锁目标」的，其次解锁进度多的，最后挑便宜的
+                if (finishes > bestFinishes ||
+                    (finishes == bestFinishes && unlocks > bestUnlocks) ||
+                    (finishes == bestFinishes && unlocks == bestUnlocks && cand.CostLog < bestCost))
+                {
+                    best = c; bestFinishes = finishes; bestUnlocks = unlocks; bestCost = cand.CostLog;
+                }
+            }
+            return best;
         }
 
         private double OwnedOf(object item)
@@ -1685,7 +1781,7 @@ namespace CtsAgent
                 tl = Math.Min(bankLog - incomeLog, 300.0) + delta + Math.Log10(1.0 - Math.Pow(10.0, -delta));
             }
             if (double.IsNaN(tl)) return double.PositiveInfinity;
-            const double capLog = 12.0; // TimeCap = 1e12
+            const double capLog = 18.0; // TimeCap = 1e18
             return tl > capLog ? capLog : tl;
         }
 
@@ -2147,6 +2243,8 @@ namespace CtsAgent
             if (double.IsNaN(seconds) || seconds <= 0)
             {
                 SimLeft = "非活动场景";
+                _simLeftValid = false;
+                _simLeftSeconds = double.NaN;
                 return false;
             }
             // LteServer 的倒计时在非活动场景下也会走，但那不是「本场活动」的剩余时间；
@@ -2154,9 +2252,13 @@ namespace CtsAgent
             if (!IsEventSim())
             {
                 SimLeft = "";
+                _simLeftValid = false;
+                _simLeftSeconds = double.NaN;
                 return false;
             }
             SimLeft = FormatDuration(seconds);
+            _simLeftSeconds = seconds;
+            _simLeftValid = true;
             return true;
         }
 
@@ -2518,9 +2620,22 @@ namespace CtsAgent
                     : h.ToString(CultureInfo.InvariantCulture) + " 小时 " + m.ToString(CultureInfo.InvariantCulture) + " 分";
             }
             long d = total / 86400, hh = (total % 86400) / 3600;
-            return hh == 0
-                ? d.ToString(CultureInfo.InvariantCulture) + " 天"
-                : d.ToString(CultureInfo.InvariantCulture) + " 天 " + hh.ToString(CultureInfo.InvariantCulture) + " 小时";
+            if (d < 365)
+            {
+                return hh == 0
+                    ? d.ToString(CultureInfo.InvariantCulture) + " 天"
+                    : d.ToString(CultureInfo.InvariantCulture) + " 天 " + hh.ToString(CultureInfo.InvariantCulture) + " 小时";
+            }
+            // 超过一年：改用「年」为主单位（活动后置节点的真实等待常到这个量级），
+            // 否则会输出「115740740740 天」这种没有意义的数字。
+            double years = seconds / 31557600.0;   // 365.25 天
+            if (years < 1e4)
+            {
+                return years >= 100
+                    ? years.ToString("0", CultureInfo.InvariantCulture) + " 年"
+                    : years.ToString("0.#", CultureInfo.InvariantCulture) + " 年";
+            }
+            return years.ToString("0.0e+0", CultureInfo.InvariantCulture) + " 年";
         }
 
         internal static string FormatClock(DateTime t)
@@ -2528,9 +2643,28 @@ namespace CtsAgent
             return t.ToString("HH:mm", CultureInfo.InvariantCulture);
         }
 
+        /// <summary>
+        /// 「预计清空用时」的人话表述。活动里时间是有上限的（本场结束），
+        /// 所以不能只丢一个「13 万年」出去，而要回答玩家真正关心的两件事：
+        /// 能不能在活动结束前清空；如果不能，大致需要多久。
+        /// </summary>
+        internal string FormatEtaDuration(double seconds)
+        {
+            if (double.IsNaN(seconds) || double.IsInfinity(seconds) || seconds >= TimeCap) return "无法估算";
+            double left = _simLeftValid ? _simLeftSeconds : double.NaN;
+            if (!double.IsNaN(left) && left > 0)
+            {
+                if (seconds <= left) return FormatDuration(seconds);
+                return "超出活动剩余时间（约需 " + FormatDuration(seconds) + "）";
+            }
+            return FormatDuration(seconds);
+        }
+
         internal string FormatEta()
         {
+            // 超过一年就不再给「预计完成时刻」：那是几十万年后，写出来只会误导
             if (double.IsNaN(EtaSeconds) || double.IsInfinity(EtaSeconds) || EtaSeconds >= TimeCap) return "";
+            if (EtaSeconds > 31557600.0 * 2) return "";
             DateTime now = DateTime.Now;
             DateTime at = now.AddSeconds(EtaSeconds);
             int dayDiff = (at.Date - now.Date).Days;
