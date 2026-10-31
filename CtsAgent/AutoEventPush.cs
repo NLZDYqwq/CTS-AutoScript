@@ -567,11 +567,20 @@ namespace CtsAgent
                     double pickPayback = double.PositiveInfinity;
                     for (int k = 0; k < _candIdx.Count; k++)
                     {
-                        Node g = _nodes[_candIdx[k]];
+                        int gi = _candIdx[k];
+                        Node g = _nodes[gi];
                         if (g.InGoal || g.Locked || !g.Afford || !g.Repeatable) continue;
                         if (double.IsNaN(g.PaybackLog) || double.IsInfinity(g.PaybackLog)) continue;
                         if (g.PaybackLog > limitLog) continue;      // 回本不够快，不值得
-                        if (g.PaybackLog < pickPayback) { pickPayback = g.PaybackLog; pick = _candIdx[k]; }
+
+                        // 只买「还能解开某个目标」的物品。真机踩过的坑：所有目标都卡在前置上时，
+                        // 它连续几小时买那些「前置需求早已满足」的物品——钱花了，一个门都没开。
+                        // 「开门钥匙」那件（回本慢、被窗口排除）由 PickUnlockerCandidate 负责，不走这里。
+                        int unlocks, finishes;
+                        UnlockProgress(gi, n, out unlocks, out finishes);
+                        if (unlocks <= 0) continue;
+
+                        if (g.PaybackLog < pickPayback) { pickPayback = g.PaybackLog; pick = gi; }
                     }
                     if (pick >= 0)
                     {
@@ -585,7 +594,7 @@ namespace CtsAgent
 
             if (!buyNow && _unmetGoalCount > 0)
             {
-                int unlocker = PickUnlockerCandidate(_candIdx, n);
+                int unlocker = PickUnlockerCandidate(n);
                 if (unlocker >= 0)
                 {
                     _decisionIndex = unlocker;
@@ -784,41 +793,51 @@ namespace CtsAgent
         /// 它就是把死锁打开的那一买。优先挑解锁数最多的；解锁数相同则挑到达最早的。
         /// 只为破解「全都在等前置」的死状态，正常轮次不会走到这里。
         /// </summary>
-        private int PickUnlockerCandidate(List<int> cands, int n)
+        /// <summary>
+        /// 买这一件能让多少个「待完成目标」的前置更靠近满足：unlocks = 跨过阈值的条数，
+        /// finishes = 其中能把目标直接解锁的条数。判定口径与游戏一致（owned > need 才算满足）。
+        /// </summary>
+        private void UnlockProgress(int idx, int n, out int unlocks, out int finishes)
         {
+            unlocks = 0; finishes = 0;
             RolloutModel m = _model;
-            if (m.SuccStart == null || m.SuccStart.Length < n + 1 || m.SuccNode == null) return -1;
+            if (m.SuccStart == null || m.SuccStart.Length < n + 1 || m.SuccNode == null) return;
+            if (idx < 0 || idx >= n) return;
+            Node cand = _nodes[idx];
+            int from = m.SuccStart[idx], to = m.SuccStart[idx + 1];
+            for (int e = from; e < to && e < m.SuccNode.Length; e++)
+            {
+                int t = m.SuccNode[e];
+                if (t < 0 || t >= n) continue;
+                Node nxt = _nodes[t];
+                if (!nxt.InGoal) continue;                        // 只关心能推进清空的目标
+                double need = m.SuccNeed != null && e < m.SuccNeed.Length ? m.SuccNeed[e] : 0.0;
+                bool nowOk = cand.Owned > need;
+                bool afterOk = cand.Owned + 1.0 > need;
+                if (afterOk && !nowOk)
+                {
+                    unlocks++;
+                    if (nxt.Unmet <= 1) finishes++;               // 这一买直接把目标解锁
+                }
+            }
+        }
 
+        /// <summary>
+        /// 挑一个「买了就能推进目标前置」的节点。**从全部节点里挑，不是从候选里挑**：
+        /// 真正卡住解锁的往往是回本很慢的生成器（真机实例：lte_cryptid_g_unfathomable 回本 5000 秒，
+        /// 被 600 秒回本窗口排除，于是所有目标永远锁着、脚本 6 小时原地踏步）。
+        /// 这类节点不是「用来赚钱的物品」，而是「开门钥匙」，不该受回本窗口约束。
+        /// </summary>
+        private int PickUnlockerCandidate(int n)
+        {
             int best = -1, bestUnlocks = 0, bestFinishes = 0;
             double bestCost = double.PositiveInfinity;
-            for (int k = 0; k < cands.Count; k++)
+            for (int c = 0; c < n; c++)
             {
-                int c = cands[k];
-                if (c < 0 || c >= n) continue;
                 Node cand = _nodes[c];
-                if (!cand.Afford || cand.Locked) continue;
-
-                int unlocks = 0, finishes = 0;
-                int from = m.SuccStart[c], to = m.SuccStart[c + 1];
-                for (int e = from; e < to && e < m.SuccNode.Length; e++)
-                {
-                    int t = m.SuccNode[e];
-                    if (t < 0 || t >= n) continue;
-                    Node nxt = _nodes[t];
-                    if (!nxt.InGoal) continue;                       // 只关心能推进清空的目标
-                    double need = m.SuccNeed != null && e < m.SuccNeed.Length ? m.SuccNeed[e] : 0.0;
-                    // 判定口径与游戏一致：owned > need 才算满足。
-                    // 只要这一买让「未满足 → 满足」，就是实打实的解锁进度 ——
-                    // 活动里的后置目标常有 2 个前置（生成器 + 链上前一个目标），
-                    // 一刀切要求「买完立刻归零」会让这类目标永远无人推进。
-                    bool nowOk = cand.Owned > need;
-                    bool afterOk = cand.Owned + 1.0 > need;
-                    if (afterOk && !nowOk)
-                    {
-                        unlocks++;
-                        if (nxt.Unmet <= 1) finishes++;               // 这一买直接把目标解锁
-                    }
-                }
+                if (!cand.Afford || cand.Locked || cand.Owned >= 0.5 && cand.InGoal) continue;
+                int unlocks, finishes;
+                UnlockProgress(c, n, out unlocks, out finishes);
                 if (unlocks <= 0) continue;
                 // 优先「能直接解锁目标」的，其次解锁进度多的，最后挑便宜的
                 if (finishes > bestFinishes ||
