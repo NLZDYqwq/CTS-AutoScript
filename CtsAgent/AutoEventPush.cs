@@ -237,6 +237,9 @@ namespace CtsAgent
         private readonly List<double> _growT = new List<double>();
         private readonly List<double[]> _growY = new List<double[]>();
         private readonly double[] _incomeGrowth = new double[4];
+        private readonly double[] _growthSeen = new double[4];      // 最近一次真实观测到的增长率
+        private readonly double[] _growthSeenAt = new double[4];    // 观测时刻（用于淡出）
+        private const float GrowHoldSeconds = 300f;                 // 观测值最多淡出 5 分钟
         private double _growSampleAt = -1.0;
         private const float GrowSampleSeconds = 2f;     // 采样间隔
         private const float GrowWindowSeconds = 180f;   // 只用最近 3 分钟的数据拟合
@@ -547,9 +550,12 @@ namespace CtsAgent
             // 退化成一个可判定的近似：物品的回本时间 vs 还能等多久（活动剩余时间）。
             // 只有回本比可等待期至少快 10 倍才买 —— 这就是「买它让整体更快」的保守判据；
             // 不是「只要买得起就买」，回本太久的物品依然会被跳过。
-            // 触发条件：推演给出的预计用时「超过可等待期」（活动剩余时间）——即按现状来不及，
-            // 这时唯一能缩短总时间的手段就是把钱投到产量上。若推演认为来得及，就不该牺牲进度去买物品。
-            if (!buyNow && _candIdx.Count > 0)
+            // 物品的买/不买首先交给推演真比较（每个物品候选都会跑一次 RolloutAfterBuy，
+            // _decisionBest 就是「买它之后的最短清空用时」）。只有当推演本身退化、
+            // 给不出可比结果时，才退回下面这条启发式兜底。
+            bool bestComparable = !(double.IsNaN(_decisionBest) || double.IsPositiveInfinity(_decisionBest)
+                                    || _decisionBest >= TimeCap);
+            if (!buyNow && _candIdx.Count > 0 && !bestComparable)
             {
                 double horizon = (_simLeftValid && _simLeftSeconds > 0) ? _simLeftSeconds : double.NaN;
                 bool behindSchedule = !wait.Estimable || double.IsNaN(wait.Seconds)
@@ -1640,6 +1646,14 @@ namespace CtsAgent
             return v.ToString("0.######", CultureInfo.InvariantCulture);
         }
 
+        /// <summary>诊断用：不买分支的预计用时。推演退化（0 / 撞顶）时说清楚，别写「0 秒」误导排查。</summary>
+        private string FormatWaitBranch()
+        {
+            if (double.IsNaN(_decisionWait) || double.IsPositiveInfinity(_decisionWait)) return "无法估算";
+            if (_decisionWait <= 0.0 && _goalCount > 0) return "推演退化（0 秒），见预计清空用时";
+            return FormatDuration(_decisionWait);
+        }
+
         private string DescribeIncomeGrowth()
         {
             var sb = new StringBuilder();
@@ -2279,8 +2293,21 @@ namespace CtsAgent
             double t = 0;
             int bought = 0;
             int genBuys = 0;
+            bool genBlocked = false;
             for (int step = 0; step < budget; step++)
             {
+                // 【给目标预留步数】预算 = 目标数 + 物品额度，但每次买物品也吃掉一步却不减少 count。
+                // 物品回本很快时贪心会连买几百次，把留给目标的步数吃光，于是「买物品这支」被判成
+                // 推演不下去（真机现象：不买分支剩 0 项、最优买分支剩 17 项）——两支不可比，
+                // 「买它是否更快」就永远算不出来。这里保证：剩余步数不多于剩余目标数时，停买物品。
+                if (allowGen && !genBlocked && (budget - step) <= count)
+                {
+                    genBlocked = true;
+                    genLimitLog = double.NegativeInfinity;      // -inf 门槛让生成器分支全部跳过
+                    for (int s0b = 0; s0b < 4; s0b++)
+                        ScanSlot(m, s0b, banks, income, remaining, repeat, genLimitLog, unmet, extOk);
+                }
+
                 int best = -1;
                 double bestLog = double.PositiveInfinity;
                 for (int s0 = 0; s0 < 4; s0++)
@@ -2485,7 +2512,7 @@ namespace CtsAgent
 
             Decide(false);
             lines.Add("当前决策=" + (string.IsNullOrEmpty(Plan) ? "(无)" : Plan) +
-                      " · 不买分支预计=" + FormatDuration(_decisionWait) +
+                      " · 不买分支预计=" + FormatWaitBranch() +
                       (double.IsPositiveInfinity(_decisionBest) || _decisionBest >= TimeCap
                           ? " · 最优买分支不可估算"
                           : " · 最优买分支预计=" + FormatDuration(_decisionBest)));
@@ -2665,7 +2692,26 @@ namespace CtsAgent
                 double slope = cov / varT;
                 if (double.IsNaN(slope) || slope < 0) slope = 0.0;      // 收入下降不当作增长率
                 if (slope > GrowMaxPerSec) slope = GrowMaxPerSec;
-                _incomeGrowth[s] = slope;
+
+                // 平滑：单次采样抖动不该让 ETA 在两个数量级之间跳
+                double prev = _incomeGrowth[s];
+                double smoothed = slope > 0 ? (prev > 0 ? prev * 0.6 + slope * 0.4 : slope) : 0.0;
+
+                // 淡出保底：刚买过物品、现在只是在攒钱时，收入曲线在窗口内是平的，
+                // 观测斜率会掉到 0 —— 但那不代表「以后不涨了」。用最近一次真实观测值
+                // 按 5 分钟线性淡出，避免 ETA 从「13 小时」瞬间跳回「1.2e+5 年」。
+                if (smoothed > 0)
+                {
+                    _growthSeen[s] = smoothed;
+                    _growthSeenAt[s] = now;
+                }
+                else if (_growthSeen[s] > 0)
+                {
+                    double age = now - _growthSeenAt[s];
+                    if (age < GrowHoldSeconds) smoothed = _growthSeen[s] * (1.0 - age / GrowHoldSeconds);
+                    else { _growthSeen[s] = 0.0; }
+                }
+                _incomeGrowth[s] = smoothed;
             }
         }
 
