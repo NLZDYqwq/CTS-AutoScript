@@ -12,6 +12,7 @@
     <RootNamespace>CtsStudio</RootNamespace>
     <Version>1.0.0</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- 程序图标（exe / 任务栏 / 窗口都取这里），由 build/make-icon.py 生成 -->
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <InvariantGlobalization>false</InvariantGlobalization>
@@ -22,6 +23,15 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+  </ItemGroup>
+
+  <!-- 图标：ApplicationIcon 决定 exe 图标，同时作为窗口图标的资源 -->
+  <PropertyGroup>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets\app.ico" />
+    <None Include="Assets\app-icon.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- www 静态资源随程序输出（排除调试期的预览快照 _v_*.html 与截图目录 _check） -->

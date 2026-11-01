@@ -5,6 +5,7 @@
         Title="CTS AutoScript" Height="820" Width="1280"
         MinHeight="520" MinWidth="680"
         Background="#F5F4EF"
+        Icon="Assets/app.ico"
         WindowStartupLocation="CenterScreen">
     <Grid>
         <wv2:WebView2 x:Name="Web" DefaultBackgroundColor="#F5F4EF" />
