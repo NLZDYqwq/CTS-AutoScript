@@ -190,6 +190,8 @@ namespace CtsAgent
 
         public void Tick(float dt)
         {
+            string gateReason;
+            if (AutomationGate.Blocked(out gateReason)) return;   // 重启/转场期间谁都不许动游戏
             // 生命/文明功能关着的时候不巡检；重新开启后第一个 tick 立刻比对一次。
             if (!GardenEnabled)
             {

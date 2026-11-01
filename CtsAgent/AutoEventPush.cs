@@ -314,6 +314,8 @@ namespace CtsAgent
         // ==================================================================
         public void Tick(float dt)
         {
+            string gateReason;
+            if (AutomationGate.Blocked(out gateReason)) return;   // 重启/转场期间谁都不许动游戏
             if (!Enabled)
             {
                 State = "已关闭";

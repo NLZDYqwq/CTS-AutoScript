@@ -1000,6 +1000,7 @@ namespace CtsAgent
             // ⚠ 顺序：先置 pending 再调用。BigResetWithoutTransition 会立刻让 stat_ascend +1，
             //    也就是重启计数在调用点就变了。AscensionSaveCommand 返回 void，Invoke 的结果
             //    不是成功判据 —— 成功与否由后续 tick 的 isAscending / RebootCount 读数决定。
+            AutomationGate.MarkReboot();   // 打点：此后一段时间内其它模块必须停手
             Invoke(m, null, new object[] { true, false });
             LastAction = how + "触发重启（跳过动画）";
             LogInfo("自动重启 → 已触发重启（" + how + " · 跳过动画 · 飞升罐 " + Num(Fills) + " / " + Num(FillsNeeded) +
