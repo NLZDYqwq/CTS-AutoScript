@@ -615,7 +615,8 @@ namespace CtsAgent
                 _bankLog10Map = BuildBankLog10Map();
                 _banksText = BuildBanks();
                 // 罗吉特读的是静态方法（无存档、无写入），但同样只在采样块里读，不每帧读。
-                try { GuardLogits(0.5f); } catch { }   // 本块每 0.5 秒执行一次，传 0.5 而不是帧间隔 dt
+                try { GuardLogits(0.5f); } catch { }
+                try { AutomationGate.SimIsBeyond = (_simType == "beyond"); } catch { }   // 本块每 0.5 秒执行一次，传 0.5 而不是帧间隔 dt
             double logits = ReadLogits();
                 _logitsValue = (double.IsNaN(logits) || double.IsInfinity(logits)) ? 0d : logits;
             }
@@ -4385,5 +4386,6 @@ namespace CtsAgent
         }
     }
 }
+
 
 

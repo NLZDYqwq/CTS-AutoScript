@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using UnityEngine;
 
 namespace CtsAgent
@@ -16,6 +16,13 @@ namespace CtsAgent
         private const float RebootGraceSeconds = 15f;   // 触发重启后的保护期
 
         private static float _lastRebootAt = -999f;
+
+        /// <summary>
+        /// 当前是否处于 Beyond（超越）模拟。由 Plugin 每帧同步。
+        /// 真机对照实验：插件停用时 Beyond 里的罗吉特不会坏；插件启用就会坏，
+        /// 所以在定位到具体触发动作之前，Beyond 里先整体停手（二分定位用）。
+        /// </summary>
+        public static bool SimIsBeyond;
 
         /// <summary>由 AutoReboot 在真正调用重启前打点。</summary>
         public static void MarkReboot()
@@ -36,6 +43,7 @@ namespace CtsAgent
         public static bool Blocked(out string reason)
         {
             reason = null;
+            if (SimIsBeyond) { reason = "Beyond 保护模式（排查罗吉特异常）"; return true; }
             if (InRebootGrace) { reason = "重启保护期内"; return true; }
             try
             {
@@ -101,3 +109,4 @@ namespace CtsAgent
         }
     }
 }
+
