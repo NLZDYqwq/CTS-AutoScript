@@ -2266,9 +2266,29 @@
      八、自动点击（代理控制）
      ====================================================================== */
 
+  function renderRebootChecklist(raw) {
+    var box = document.getElementById('rebootChecklist');
+    if (!box) return;
+    if (!raw) { box.textContent = '—'; return; }
+    var rows = String(raw).split('
+').filter(function (l) { return l.indexOf('|') > 0; });
+    var html = '';
+    for (var i = 0; i < rows.length; i++) {
+      var p = rows[i].split('|');
+      var ok = p[1] === '1';
+      var color = ok ? 'var(--ok)' : 'var(--bad)';
+      html += '<div style="display:flex;gap:8px;align-items:baseline;">' +
+        '<span style="color:' + color + ';flex:0 0 auto;">' + (ok ? '✔' : '✘') + '</span>' +
+        '<span style="flex:0 0 132px;">' + (p[0] || '') + '</span>' +
+        '<span style="opacity:.72;">' + (p[2] || '') + '</span></div>';
+    }
+    box.innerHTML = html || '—';
+  }
+
   function applyAgentStatus(s) {
     state.connected = !!s.connected;
     if (s.logits !== undefined && window.updateDebugLogits) window.updateDebugLogits(s.logits);
+    renderRebootChecklist(s.rebootChecklist);
     var a = state.agent;
     a.connected = !!s.connected;
     // 仅在宿主明确提供字段时覆盖，避免状态回退成 0

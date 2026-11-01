@@ -285,6 +285,7 @@ namespace CtsAgent
         /// <summary>当前是否处于活动场景。</summary>
         public bool EventPushInSim;
         public string PluginDir = "";
+        public string RebootChecklist = "";
 
         // ---- 函数注册表（顺序固定，前端按 id 索引）----
         /// <summary>
@@ -395,6 +396,7 @@ namespace CtsAgent
             c.EventPushSimLeft = EventPushSimLeft;
             c.EventPushInSim = EventPushInSim;
             c.PluginDir = PluginDir;
+            c.RebootChecklist = RebootChecklist;
             c.NanobotRecharge = NanobotRecharge;
             c.UpgradeInterval = UpgradeInterval;
             // 列表是引用类型，必须逐项复制，否则后台线程会和主线程共享同一个 List
@@ -886,6 +888,7 @@ namespace CtsAgent
             sb.Append(",\"eventPushSimLeft\":").Append(MiniJson.Quote(s.EventPushSimLeft ?? ""));
             sb.Append(",\"eventPushInSim\":").Append(s.EventPushInSim ? "true" : "false");
             sb.Append(",\"pluginDir\":").Append(MiniJson.Quote(s.PluginDir ?? ""));
+            sb.Append(",\"rebootChecklist\":").Append(MiniJson.Quote(s.RebootChecklist ?? ""));
             AppendFunctions(sb, s.Functions);
             if (!ok)
             {

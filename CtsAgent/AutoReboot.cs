@@ -1934,6 +1934,44 @@ namespace CtsAgent
             return mant * Math.Pow(10.0, exp);
         }
 
+        /// <summary>
+        /// 重启条件清单：每行 "名称|是否满足(1/0)|当前值/说明"，供界面逐条显示，
+        /// 让用户直接看到「到底卡在哪一条」。
+        /// </summary>
+        public string RebootChecklist()
+        {
+            var sb = new System.Text.StringBuilder();
+            Action<string, bool, string> add = (name, ok, detail) =>
+                sb.Append(name).Append('|').Append(ok ? "1" : "0").Append('|').Append(detail ?? "").Append((char)10);
+
+            add("功能开关", Enabled, Enabled ? "已开启" : "已关闭");
+            add("非干跑模式", !DryRun, DryRun ? "当前是干跑，只记录不执行" : "正常执行");
+
+            bool ascending = false;
+            try { ascending = IsAscending(); } catch { }
+            add("游戏未在飞升中", !ascending, ascending ? "正在飞升，稍后重试" : "正常");
+
+            bool warp = false;
+            try { warp = TimeWarpInProgress(); } catch { }
+            add("时光流动未播放", !warp, warp ? "时光流动中，等播完再重启" : "无");
+
+            string gateReason;
+            bool gated = AutomationGate.Blocked(out gateReason);
+            add("闸门放行", !gated, gated ? gateReason : "放行");
+
+            float lastAny = Math.Max(_lastRebootAt, _lastAnyRebootAt);
+            double cdLeft = RebootCooldownSeconds - (Time.realtimeSinceStartup - lastAny);
+            if (cdLeft < 0) cdLeft = 0;
+            add("冷却结束", cdLeft <= 0, cdLeft <= 0 ? "已结束" : "还需 " + cdLeft.ToString("0") + " 秒");
+
+            double left = TimeLeftSecondsRaw();
+            add("重启时间已到", left <= 0, left <= 0 ? "已到" : "还需 " + FormatLeft(left));
+
+            add("飞升罐已满", FillsNeeded > 0 && Fills > FillsNeeded, Num(Fills) + " / " + Num(FillsNeeded));
+
+            return sb.ToString();
+        }
+
         private static bool IsAscending()
         {
             try
