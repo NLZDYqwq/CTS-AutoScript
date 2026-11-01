@@ -43,7 +43,50 @@ namespace CtsAgent
                 if (Time.timeScale <= 0.0001f) { reason = "游戏暂停中（timeScale=0）"; return true; }
             }
             catch { }
+
+            // 【模拟尚未开始】真机现象：重启后停在「开始模拟」界面时，自动购买仍在买，
+            // 数值（熵比特/想法比特）照样上涨，把新宇宙的数据写坏。
+            // 该界面由 StartUniverse 组件承载，它存在就说明本局还没开始，任何自动化都不许动。
+            try
+            {
+                Type su = FindType("StartUniverse");
+                if (su != null && FindAnyObject(su) != null)
+                {
+                    reason = "模拟尚未开始（开始模拟界面）";
+                    return true;
+                }
+            }
+            catch { }
+
             return false;
+        }
+
+        /// <summary>找一个已激活的场景对象；优先用新 API，旧版本 Unity 回退到 FindObjectOfType。</summary>
+        private static object FindAnyObject(Type type)
+        {
+            try
+            {
+                var args = new[] { typeof(Type) };
+                System.Reflection.MethodInfo m = typeof(UnityEngine.Object).GetMethod("FindAnyObjectByType", args);
+                if (m != null) return m.Invoke(null, new object[] { type });
+                m = typeof(UnityEngine.Object).GetMethod("FindObjectOfType", args);
+                return m == null ? null : m.Invoke(null, new object[] { type });
+            }
+            catch { return null; }
+        }
+
+        private static Type FindType(string name)
+        {
+            try
+            {
+                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    Type t = asm.GetType(name, false);
+                    if (t != null) return t;
+                }
+            }
+            catch { }
+            return null;
         }
 
         public static string Describe()
