@@ -233,10 +233,19 @@ namespace CtsAgent
         // ---- 实测收入增长率（log10(收入)/秒）----
         // 挂机时收入不是常数：买生成器、拿强化都会让它持续上涨。推演要按这个复利外推，
         // 否则「先花钱买物品提产量」这件明显更快的事在模型里永远算不出收益。
+        // ---- 决策追踪（只读审计用）----
+        private bool _trace;
+        private readonly List<string> _traceLines = new List<string>();
+
         private readonly List<float> _clearAt = new List<float>();   // 每清掉一个目标的时刻（realtime）
         private readonly List<double> _growT = new List<double>();
         private readonly List<double[]> _growY = new List<double[]>();
         private readonly double[] _incomeGrowth = new double[4];
+        // 点击收益与产量收益的比值（log10）：买物品会同时抬高产量与点击值
+        // （活动里点击值 = f(CalculateEnhancementEffect)），而 incomeIncreaseFromPurchase 只覆盖产量，
+        // 所以「买一件的真实边际收益」= 产量增量 ×(1 + 点击占比)。这个比值每轮快照重算。
+        private readonly double[] _prodIncomeLog = new double[4];
+        private readonly double[] _incomeBoostLog = new double[4];
         private readonly double[] _growthSeen = new double[4];      // 最近一次真实观测到的增长率
         private readonly double[] _growthSeenAt = new double[4];    // 观测时刻（用于淡出）
         private const float GrowHoldSeconds = 300f;                 // 观测值最多淡出 5 分钟
@@ -465,6 +474,13 @@ namespace CtsAgent
                 if (OverBudget()) { _overBudget = true; break; }
                 int i = _candIdx[k];
                 RolloutResult r = RolloutAfterBuy(i);
+                if (_trace)
+                {
+                    Node cn = _nodes[i];
+                    _traceLines.Add("  候选 " + i + " " + cn.Id + " inGoal=" + (cn.InGoal ? "1" : "0") +
+                                    " 预测=" + FormatDuration(r.Seconds) + " 剩=" + r.Left +
+                                    " 回本=" + FormatPayback(cn.PaybackLog) + "s");
+                }
                 if (r.Seconds < _decisionBest)
                 {
                     _decisionBest = r.Seconds;
@@ -625,6 +641,14 @@ namespace CtsAgent
                     _decisionFallback = true;
                     buyNow = true;
                 }
+            }
+
+            if (_trace)
+            {
+                _traceLines.Add("  等分支=" + FormatDuration(_decisionWait) + "（推进 " + _decisionWaitBought +
+                                " 步/剩 " + _decisionWaitLeft + " 项）");
+                _traceLines.Add("  => 选中=" + (_decisionIndex >= 0 ? _nodes[_decisionIndex].Id : "(不买)") +
+                                " 买?=" + (buyNow ? "是" : "否") + " 兜底=" + (_decisionFallback ? "是" : "否"));
             }
 
             if (buyNow && _decisionIndex >= 0)
@@ -1089,6 +1113,7 @@ namespace CtsAgent
             _genCount = 0;
             for (int i = 0; i < _nodes.Length; i++) if (_nodes[i].Repeatable) _genCount++;
 
+            for (int s = 0; s < 4; s++) _prodIncomeLog[s] = _income[s];   // 此刻只有产量收入
             if (_calc != null)
             {
                 for (int s = 0; s < 4; s++)
@@ -1097,6 +1122,19 @@ namespace CtsAgent
                     if (tapLog > NegInf && ClicksPerSecond > 0)
                         _income[s] = LogAdd(_income[s], tapLog + Math.Log10(ClicksPerSecond));
                 }
+            }
+            // 放大系数 = 总收入 / 产量收入（≥1）。买物品抬高强化等级时，点击收益同比上涨，
+            // 用这个比值把「点击那半截」补进单位收益，避免长期低估买物品的收益。
+            for (int s = 0; s < 4; s++)
+            {
+                double boost = 0.0;
+                if (_prodIncomeLog[s] > NegInf && _income[s] > NegInf)
+                {
+                    boost = _income[s] - _prodIncomeLog[s];
+                    if (boost < 0) boost = 0;              // 收入全来自点击时也不放大
+                    if (boost > 6.0) boost = 6.0;          // 上限 1e6 倍，防异常放大
+                }
+                _incomeBoostLog[s] = boost;
             }
 
             for (int i = 0; i < _nodes.Length; i++)
@@ -1676,7 +1714,15 @@ namespace CtsAgent
             if (EnsureIncomeInc(itemType, item, r))
             {
                 double l = r.IncLog[slotIdx];
-                if (l > NegInf) { _profIncHits++; src = "incomeIncreaseFromPurchase(1)"; return l; }
+                // 补上「点击收益同步上涨」那一半：活动里点击值随强化等级涨，
+                // 而 incomeIncreaseFromPurchase 只算了产量。比值来自本轮快照的实测收入结构。
+                double boost = slotIdx >= 0 && slotIdx < 4 ? _incomeBoostLog[slotIdx] : 0.0;
+                if (l > NegInf)
+                {
+                    _profIncHits++;
+                    src = boost > 0 ? "incomeIncreaseFromPurchase(1)+点击增量" : "incomeIncreaseFromPurchase(1)";
+                    return l + boost;
+                }
                 // 少数条目收入落在别的槽（成本与收入不同槽）：取任意非零槽，别把生成器判成「买了不涨」
                 for (int s = 0; s < 4; s++)
                 {
@@ -2491,6 +2537,32 @@ namespace CtsAgent
         // ==================================================================
         // 诊断（只读，不买）
         // ==================================================================
+        /// <summary>
+        /// 只读审计：跑一轮真实决策，把每个候选的预测用时、等分支、最终选择全部打出来，
+        /// 用来核对「是否真的选了用时最短的那个」以及候选集是否漏掉了更好的动作。
+        /// </summary>
+        public List<string> TraceCandidates()
+        {
+            var lines = new List<string>();
+            _budgetSw.Restart();
+            InSim = IsEventSim();
+            RefreshSimLeft();
+            if (!BuildSnapshot()) { lines.Add("决策追踪：快照构建失败"); return lines; }
+            UpdateIncomeGrowth();
+
+            _traceLines.Clear();
+            _trace = true;
+            try { Decide(false); }
+            finally { _trace = false; }
+
+            int n = _nodes.Length;
+            lines.Add("决策追踪 · 目标 " + _goalCount + " / 分母 " + Total + " · 节点 " + n +
+                      " · 候选 " + _candIdx.Count + "（上限 " + MaxCandidateRollouts + " 目标 + 24 生成器）");
+            lines.AddRange(_traceLines);
+            lines.Add("  计划=" + Plan + " · 预计=" + Eta);
+            return lines;
+        }
+
         public List<string> Diagnose()
         {
             var lines = new List<string>();

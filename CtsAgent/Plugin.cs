@@ -1335,6 +1335,19 @@ namespace CtsAgent
                     }
                     break;
 
+                case "debugPushTrace":
+                    {
+                        // 只读审计：跑一轮真实决策，打印每个候选的预测用时与最终选择。
+                        if (_autoEventPush == null) { cmd.Error = "活动推图未初始化"; break; }
+                        SyncAutoEventPushContext();
+                        foreach (string line in _autoEventPush.TraceCandidates())
+                        {
+                            Log.LogInfo("[CTS Agent] " + line);
+                        }
+                        _statusDirty = true;
+                    }
+                    break;
+
                 case "debugProf":
                     {
                         // 只读性能探针：逐个字段测「读一遍全表」的耗时排名（value = 采样条数，默认 400）。
