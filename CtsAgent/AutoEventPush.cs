@@ -234,6 +234,7 @@ namespace CtsAgent
         // 挂机时收入不是常数：买生成器、拿强化都会让它持续上涨。推演要按这个复利外推，
         // 否则「先花钱买物品提产量」这件明显更快的事在模型里永远算不出收益。
         // ---- 决策追踪（只读审计用）----
+        private string _etaSuffix = "";
         private bool _trace;
         private readonly List<string> _traceLines = new List<string>();
 
@@ -536,8 +537,28 @@ namespace CtsAgent
                     }
                 }
             }
+            // 【只对已解锁的目标算用时】未解锁节点的 cost 是 baseCost × CalculateEnhancementMult()，
+            // 而 enhanceMult 会随进度膨胀到 1e40 量级，把它们算进去会得出「53 年 / 57.7 年」这种明显错误。
+            // 远端节点的价格此刻没有决策意义：它们是逐级解锁、逐级购买的，价格到那时才确定。
+            double nearEta; int nearCount, farCount;
+            ComputeNearTermEta(out nearEta, out nearCount, out farCount);
+            bool nearValid = !double.IsNaN(nearEta) && !double.IsPositiveInfinity(nearEta) && nearEta > 0;
+            bool etaUsable = !double.IsNaN(etaSource) && !double.IsPositiveInfinity(etaSource)
+                             && etaSource > 0 && etaSource <= 31557600.0;   // 一年以内才算可用
+            if (nearCount > 0 && nearValid && !etaUsable)
+            {
+                etaSource = nearEta;
+                _etaSuffix = farCount > 0
+                    ? "（已解锁 " + nearCount + " 项；另有 " + farCount + " 项待解锁）"
+                    : "";
+            }
+            else
+            {
+                _etaSuffix = "";
+            }
+
             EtaSeconds = etaSource;
-            Eta = FormatEtaDuration(etaSource);
+            Eta = FormatEtaDuration(etaSource) + _etaSuffix;
 
             if (_overBudget)
             {
@@ -3063,9 +3084,96 @@ namespace CtsAgent
             if (!double.IsNaN(left) && left > 0)
             {
                 if (seconds <= left) return FormatDuration(seconds);
-                return "超出活动剩余时间（约需 " + FormatDuration(seconds) + "）";
+
+                // 来不及的时候不要报「约需 57.7 年」这种数字：玩家拿它没用，
+                // 而且模型在活动后期价格随进度变化时会严重外推失真。
+                // 改报真正可用的信息：按当前节奏，活动结束前还能清掉几项。
+                int can = EstimateClearableByHorizon(left);
+                if (can >= 0)
+                    return "超出活动剩余时间（按当前节奏，结束前约能再清 " + can + " 项 / 剩 " + _goalCount + " 项）";
+                return "超出活动剩余时间";
             }
             return FormatDuration(seconds);
+        }
+
+        /// <summary>
+        /// 只统计「已解锁且前置已满足」的目标的推演用时。
+        /// 未解锁节点的价格由 baseCost × enhanceMult 决定，而 enhanceMult 随进度膨胀，
+        /// 把它们算进 ETA 会得到「几十年」这种明显失真的结果。
+        /// </summary>
+        private void ComputeNearTermEta(out double seconds, out int nearCount, out int farCount)
+        {
+            seconds = double.NaN; nearCount = 0; farCount = 0;
+            int n = _nodes.Length;
+            if (n == 0) return;
+            if (_remainScratch.Length < n) _remainScratch = new bool[n];
+
+            int cnt = 0;
+            for (int i = 0; i < n; i++)
+            {
+                Node node = _nodes[i];
+                bool near = node.InGoal && !node.Locked && node.Unmet == 0 && node.ExtOk;
+                _remainScratch[i] = near;
+                if (near) cnt++;
+                else if (node.InGoal) farCount++;
+            }
+            nearCount = cnt;
+            if (cnt <= 0) return;
+
+            Array.Copy(_banks, _banksScratch, 4);
+            Array.Copy(_income, _incomeScratch, 4);
+            RolloutResult r = Rollout(_model, _banksScratch, _incomeScratch, _remainScratch, cnt, -1, double.NaN);
+            seconds = r.Seconds;
+        }
+
+        /// <summary>
+        /// 按当前节奏估算「活动结束前还能清几项」：优先用实测清空速率（最近几次真实完成的间隔），
+        /// 没有样本时退回「下一个目标的到达时间」。返回 -1 表示估不出来。
+        /// </summary>
+        private int EstimateClearableByHorizon(double horizon)
+        {
+            if (_goalCount <= 0) return 0;
+            if (horizon <= 0 || double.IsNaN(horizon)) return -1;
+
+            if (_clearAt.Count >= 2)
+            {
+                float now;
+                try { now = Time.realtimeSinceStartup; } catch { now = 0f; }
+                if (now > 0f)
+                {
+                    float last = _clearAt[_clearAt.Count - 1];
+                    float first = _clearAt[_clearAt.Count - 1];
+                    int used = 0;
+                    for (int i = _clearAt.Count - 1; i >= 0; i--)
+                    {
+                        if (now - _clearAt[i] > 1800f) break;
+                        first = _clearAt[i];
+                        used++;
+                    }
+                    double span = last - first;
+                    if (used >= 2 && span > 1.0)
+                    {
+                        double perItem = span / (used - 1);
+                        int n = (int)(horizon / perItem);
+                        if (n < 0) n = 0;
+                        return n > _goalCount ? _goalCount : n;
+                    }
+                }
+            }
+
+            int nx = NextGoalByArrival();
+            if (nx >= 0)
+            {
+                Node node = _nodes[nx];
+                double one = TimeToReach(_banks[node.SlotIdx], _income[node.SlotIdx], node.CostLog);
+                if (!double.IsNaN(one) && one > 0 && !double.IsInfinity(one))
+                {
+                    int n = (int)(horizon / one);
+                    if (n < 1) n = 1;
+                    return n > _goalCount ? _goalCount : n;
+                }
+            }
+            return -1;
         }
 
         internal string FormatEta()
