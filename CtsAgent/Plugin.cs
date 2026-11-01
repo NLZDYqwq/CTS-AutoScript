@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
@@ -419,11 +419,41 @@ namespace CtsAgent
         /// 负数天文量级（真机：-7.1e163）导致界面显示错乱的情况。这里每 5 秒巡检一次，
         /// 一旦发现无效值就回滚到上一个正常值（没有则置 0）并记日志，避免坏值越滚越大。
         /// </summary>
+        /// <summary>
+        /// 把一行写进持久化诊断文件（%APPDATA%\CtsStudio\badlogits.log）。
+        /// 不能只写 BepInEx 日志：那本日志会在游戏重启时被清空，坏值现场就丢了。
+        /// </summary>
+        private static void AppendDiagnosticFile(string line)
+        {
+            try
+            {
+                string dir = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CtsStudio");
+                System.IO.Directory.CreateDirectory(dir);
+                System.IO.File.AppendAllText(System.IO.Path.Combine(dir, "badlogits.log"),
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + line + Environment.NewLine);
+            }
+            catch { }
+        }
+
         private void GuardLogits(float dt)
         {
             _logitsGuardTimer += dt;
             if (_logitsGuardTimer < 5f) return;
             _logitsGuardTimer = 0f;
+
+            // 变动日记：每 30 秒记一行当前值（正常值也记），用于事后看「什么时候开始不对劲」，
+            // 因为看门狗只在负数/NaN/Inf 时才会动作，光是"数值离谱"它不会触发。
+            _logitsJournalTimer += 5f;
+            if (_logitsJournalTimer >= 30f)
+            {
+                _logitsJournalTimer = 0f;
+                double cur;
+                try { cur = ReadLogits(); } catch { cur = double.NaN; }
+                AppendDiagnosticFile("journal  sim=" + (_simType ?? "?") +
+                                     " logits=" + cur.ToString("R", System.Globalization.CultureInfo.InvariantCulture) +
+                                     " uptime=" + Time.realtimeSinceStartup.ToString("0"));
+            }
 
             double v;
             try { v = ReadLogits(); } catch { return; }
@@ -445,6 +475,13 @@ namespace CtsAgent
             }
             catch (Exception e) { Log.LogWarning("[CTS Agent] 坏值现场采集失败：" + e.Message); }
 
+            // 同一份现场写进持久化文件，游戏重启也不会丢
+            AppendDiagnosticFile("BADVALUE sim=" + (_simType ?? "?") +
+                                 " uptime=" + Time.realtimeSinceStartup.ToString("0") +
+                                 " bad=" + v.ToString("R", System.Globalization.CultureInfo.InvariantCulture) +
+                                 " lastGood=" + _lastGoodLogits.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            try { AppendDiagnosticFile("BADVALUE stat_doober: " + Probe.Fields("stat_doober")); } catch { }
+
             double fix = _lastGoodLogits > 0 ? _lastGoodLogits : 0;
             try
             {
@@ -456,6 +493,7 @@ namespace CtsAgent
         }
 
         private float _logitsGuardTimer;
+        private float _logitsJournalTimer;
         private double _lastGoodLogits = -1;
 
         private void Update()
@@ -514,7 +552,7 @@ namespace CtsAgent
                 _bankLog10Map = BuildBankLog10Map();
                 _banksText = BuildBanks();
                 // 罗吉特读的是静态方法（无存档、无写入），但同样只在采样块里读，不每帧读。
-                try { GuardLogits(dt); } catch { }
+                try { GuardLogits(0.5f); } catch { }   // 本块每 0.5 秒执行一次，传 0.5 而不是帧间隔 dt
             double logits = ReadLogits();
                 _logitsValue = (double.IsNaN(logits) || double.IsInfinity(logits)) ? 0d : logits;
             }
@@ -4284,3 +4322,4 @@ namespace CtsAgent
         }
     }
 }
+
