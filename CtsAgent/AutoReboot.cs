@@ -133,6 +133,7 @@ namespace CtsAgent
         private float _lastRebootAt = -99999f;
         private bool _autoDoneOnce;      // 本开关周期内是否已经自动重启过一次
         private bool _autoDoneLogged;
+        private float _lastAnyRebootAt = -99999f;   // 任何人（手动/自动）触发的最近一次重启时刻
         private int _pendingFromCount = -1;
         private bool _pendingBuy;
         private float _realityBuyTimer;
@@ -274,13 +275,16 @@ namespace CtsAgent
                 return;
             }
 
-            if (Time.realtimeSinceStartup - _lastRebootAt < RebootCooldownSeconds)
+            // 冷却对「任何人触发的重启」都生效：手动刚重启过也不会马上被自动重启顶上去
+            float lastAny = Math.Max(_lastRebootAt, _lastAnyRebootAt);
+            if (Time.realtimeSinceStartup - lastAny < RebootCooldownSeconds)
             {
                 return;
             }
 
             _autoDoneOnce = true;
             TriggerReboot("自动");
+            _lastAnyRebootAt = Time.realtimeSinceStartup;
         }
 
         /// <summary>
@@ -474,6 +478,17 @@ namespace CtsAgent
             _externalRebootSeen = false;
             _lastRebootDoneUtc = DateTime.UtcNow;
             _gateReason = "";
+
+            // 【手动重启后本周期不再自动重启】真机 bug：玩家手动点重启后，自动重启不知道，
+            // 立刻又开一个新模拟（双重重启），状态被打坏（罗吉特变负数、UI 错乱）。
+            // 只要检测到「不是我们触发的」重启，就把本周期锁死，并计入冷却时间。
+            _lastAnyRebootAt = Time.realtimeSinceStartup;
+            if (!_autoDoneOnce)
+            {
+                _autoDoneOnce = true;
+                _autoDoneLogged = true;
+                LogInfo("自动重启 → 检测到手动重启，本周期不再自动重启（避免双重重启）");
+            }
         }
 
         private DateTime TimeBaseUtc()
