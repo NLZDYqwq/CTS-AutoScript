@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
@@ -2682,7 +2682,8 @@ namespace CtsAgent
                 status.EventPushSimLeft = _autoEventPush.SimLeft ?? "";
                 status.EventPushInSim = _autoEventPush.InSim;
             status.PluginDir = PluginDirectory() ?? "";
-            try { status.RebootChecklist = _autoReboot == null ? "" : _autoReboot.RebootChecklist(); } catch { }
+            // 暂时关闭：该字段曾导致管道响应异常（Pipe is broken）。排查后再启用。
+            status.RebootChecklist = "";
                 // 契约：eventPushRemaining = 预计清空用时（纯时长）；eventPushEta = 预计完成时刻（时钟）。
                 // 清空进度由前端用 eventPushBought / eventPushTotal 自行拼，不要挤进 Remaining。
                 status.EventPushRemaining = _autoEventPush.Eta ?? "";
@@ -4420,6 +4421,7 @@ namespace CtsAgent
         }
     }
 }
+
 
 
 
