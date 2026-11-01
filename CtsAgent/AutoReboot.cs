@@ -187,18 +187,9 @@ namespace CtsAgent
             // 而下面 _pendingBuy 分支会提前 return。
             TrackEnabledTransition();
 
-            // 【硬开关】本开关周期内已经重启过一次 → 整个模块不再执行任何逻辑。
-            // 之前只在若干入口加守卫，总有别的路径（StepPendingReboot 等）把新模拟开起来；
-            // 这里在最外层拦住，任何内部路径都跑不到。关掉开关再开会复位。
-            if (DoneThisCycle)
-            {
-                if (!_doneCycleLogged)
-                {
-                    _doneCycleLogged = true;
-                    LogInfo("自动重启 → 本周期已完成一次重启，模块暂停（关掉开关再开会重新开始）");
-                }
-                return;
-            }
+            // 【硬开关已停用】它让自动重启只工作一次，实际使用中不可接受（真机反馈"自动重启不干活"）。
+            // 现在只靠 90 秒冷却 + AutomationGate 闸门来约束，不再整体停摆。
+            // DoneThisCycle 字段保留但不再拦截。
 
             _readoutTimer += dt;
             if (_readoutTimer >= ReadoutSeconds)
