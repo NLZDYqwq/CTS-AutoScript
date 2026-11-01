@@ -433,6 +433,18 @@ namespace CtsAgent
                 if (v > 0) _lastGoodLogits = v;
                 return;
             }
+            // 【坏值现场】只在真正出问题时打一次，用来判断是「游戏自己写坏」还是「我们读错字段」：
+            // 罗吉特很可能是 BigDouble（尾数+指数）存储，而 stat_doober.owned 是 double 镜像，
+            // 两次坏值都是随机尾数的负数，符合「按错误类型读写二进制位」的特征。
+            try
+            {
+                Log.LogWarning("[CTS Agent] 罗吉特坏值现场 · 场景=" + (_simType ?? "?") +
+                               " · 运行 " + Time.realtimeSinceStartup.ToString("0") + " 秒" +
+                               " · 坏值=" + v.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+                Log.LogWarning("[CTS Agent] stat_doober 字段：" + Probe.Fields("stat_doober"));
+            }
+            catch (Exception e) { Log.LogWarning("[CTS Agent] 坏值现场采集失败：" + e.Message); }
+
             double fix = _lastGoodLogits > 0 ? _lastGoodLogits : 0;
             try
             {
