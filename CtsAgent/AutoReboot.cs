@@ -131,6 +131,9 @@ namespace CtsAgent
         // ---------------- 内部状态 ----------------
         private float _readoutTimer = ReadoutSeconds;
         private float _lastRebootAt = -99999f;
+        /// <summary>本开关周期内是否已经重启过（硬开关：为真时 Tick 直接返回）。</summary>
+        public bool DoneThisCycle;
+        private bool _doneCycleLogged;
         private bool _autoDoneOnce;      // 本开关周期内是否已经自动重启过一次
         private bool _autoDoneLogged;
         private float _lastAnyRebootAt = -99999f;   // 任何人（手动/自动）触发的最近一次重启时刻
@@ -183,6 +186,19 @@ namespace CtsAgent
             // 必须放在最前面：开关开启时刻是 time 模式的兜底起算点，
             // 而下面 _pendingBuy 分支会提前 return。
             TrackEnabledTransition();
+
+            // 【硬开关】本开关周期内已经重启过一次 → 整个模块不再执行任何逻辑。
+            // 之前只在若干入口加守卫，总有别的路径（StepPendingReboot 等）把新模拟开起来；
+            // 这里在最外层拦住，任何内部路径都跑不到。关掉开关再开会复位。
+            if (DoneThisCycle)
+            {
+                if (!_doneCycleLogged)
+                {
+                    _doneCycleLogged = true;
+                    LogInfo("自动重启 → 本周期已完成一次重启，模块暂停（关掉开关再开会重新开始）");
+                }
+                return;
+            }
 
             _readoutTimer += dt;
             if (_readoutTimer >= ReadoutSeconds)
@@ -283,6 +299,7 @@ namespace CtsAgent
             }
 
             _autoDoneOnce = true;
+            DoneThisCycle = true;
             TriggerReboot("自动");
             _lastAnyRebootAt = Time.realtimeSinceStartup;
         }
@@ -451,6 +468,8 @@ namespace CtsAgent
                 _enabledSeen = false;
                 _autoDoneOnce = false;   // 关掉开关即复位「本周期已重启过一次」
                 _autoDoneLogged = false;
+                DoneThisCycle = false;
+                _doneCycleLogged = false;
                 return;
             }
             if (_enabledSeen) return;
@@ -483,6 +502,7 @@ namespace CtsAgent
             // 立刻又开一个新模拟（双重重启），状态被打坏（罗吉特变负数、UI 错乱）。
             // 只要检测到「不是我们触发的」重启，就把本周期锁死，并计入冷却时间。
             _lastAnyRebootAt = Time.realtimeSinceStartup;
+            DoneThisCycle = true;      // 手动重启也算：本周期不再自动重启（避免双重重启）
             if (!_autoDoneOnce)
             {
                 _autoDoneOnce = true;
