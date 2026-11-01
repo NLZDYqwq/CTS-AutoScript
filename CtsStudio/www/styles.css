@@ -1859,3 +1859,15 @@ input[type="number"]::-webkit-inner-spin-button {
   .fn-intro-name { flex: 0 0 auto; }
 }
 
+
+
+/* ---------- 算法验证结论（活动推图页） ---------- */
+.algo-details { margin-top: 2px; border-top: 1px dashed rgba(127,127,127,.28); padding-top: 10px; }
+.algo-details > summary { cursor: pointer; font-size: 13px; opacity: .72; user-select: none; list-style: none; }
+.algo-details > summary::-webkit-details-marker { display: none; }
+.algo-details > summary::before { content: "▸ "; }
+.algo-details[open] > summary::before { content: "▾ "; }
+.algo-details[open] > summary { opacity: .9; margin-bottom: 4px; }
+.algo-details table { color: inherit; }
+.algo-details tbody tr + tr td { border-top: 1px solid rgba(127,127,127,.16); }
+

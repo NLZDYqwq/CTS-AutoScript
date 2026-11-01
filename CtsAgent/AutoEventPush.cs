@@ -261,6 +261,7 @@ namespace CtsAgent
             sorted.Sort();
             return sorted[sorted.Count / 2];
         }
+        private int _fullTreeUnknown;     // 全树推演里因价格读不到而排除的节点数
         private int _planNextGoal = -1;   // 计划行指向的下一个目标（用于与「场上」用时对齐）
         private bool _trace;
         private readonly List<string> _traceLines = new List<string>();
@@ -607,7 +608,13 @@ namespace CtsAgent
                 double fullEta = FullTreeEta(out totalGoals2, out reached);
                 bool fullValid = !double.IsNaN(fullEta) && !double.IsPositiveInfinity(fullEta) && fullEta > 0
                                  && fullEta <= 31557600.0;   // 一年以内才算可用
-                if (fullValid)
+                if (fullValid && _fullTreeUnknown > 0)
+                {
+                    // 有价格读不到的节点：只能说「已知价格的这些项」，不能报成整体用时
+                    totalPart = "全部" + _goalCount + "项 约 " + FormatDuration(SmoothEta(fullEta)) +
+                                "（另有" + _fullTreeUnknown + "项价格未定）";
+                }
+                else if (fullValid)
                 {
                     double left = _simLeftValid ? _simLeftSeconds : double.NaN;
                     // 说明其中有多少项还没解锁：模型若判定「买下当前这项后其余可连锁完成」，
@@ -3492,14 +3499,18 @@ namespace CtsAgent
             if (n == 0) return double.NaN;
             if (_remainScratch.Length < n) _remainScratch = new bool[n];
 
-            int cnt = 0;
+            int cnt = 0, priceUnknown = 0;
             for (int i = 0; i < n; i++)
             {
-                bool remain = _nodes[i].InGoal;
+                // 价格读不到的节点（通常是还没解锁、cost 为空）不能算进推演：
+                // 否则 TimeToReach 会把它当成「已经买得起」，算出「21 项 1 秒」这种假结果。
+                bool remain = _nodes[i].InGoal && _nodes[i].CostLog > NegInf;
+                if (_nodes[i].InGoal && _nodes[i].CostLog <= NegInf) priceUnknown++;
                 _remainScratch[i] = remain;
                 if (remain) cnt++;
             }
             totalGoals = cnt;
+            _fullTreeUnknown = priceUnknown;
             if (cnt <= 0) return 0.0;
 
             Array.Copy(_banks, _banksScratch, 4);
