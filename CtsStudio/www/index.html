@@ -1413,6 +1413,23 @@
       <!-- ---------------------- 设置 ---------------------- -->
       <section class="view" data-view="settings">
         <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">游戏内插件</h2>
+            <div class="card-actions"><span class="auto-state" id="pluginStateBadge">未检测</span></div>
+          </div>
+          <div class="field-row">
+            <span class="auto-state grow" id="pluginDirText">尚未探测到游戏目录</span>
+            <button class="btn" id="togglePluginBtn" disabled>停用插件</button>
+          </div>
+          <div class="auto-row">
+            <div class="auto-label">
+              <strong>插件导致游戏打不开时用这里</strong>
+              <span class="auto-state">停用后写入一个标记文件（BepInEx\plugins\CtsAgent.disabled），插件下次启动直接不加载；与游戏能否启动无关，随时可恢复</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
           <div class="card-head"><h2 class="card-title">存档位置</h2></div>
           <div class="field-row">
             <input class="input mono grow" id="saveDirInput" type="text" placeholder="C:\Users\…\AppData\LocalLow\…\CellToSingularity">

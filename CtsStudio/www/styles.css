@@ -325,11 +325,12 @@ body {
 .sub-toggle .ic-stop { display: none; }
 .sub-toggle[data-state="running"] .ic-play { display: none; }
 .sub-toggle[data-state="running"] .ic-stop { display: block; }
-.sub-toggle[data-state="running"] { border-color: var(--ok); color: var(--ok); }
+/* 运行态统一用品牌橙色（原来用绿色，与整体配色不统一） */
+.sub-toggle[data-state="running"] { border-color: var(--accent); color: var(--accent); }
 /* 一键启动按钮的「已开启」常驻态（与 data-state 同步设置，便于断言） */
-.sub-toggle.is-on { border-color: var(--ok); color: var(--ok); }
-.sub-toggle:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
-.sub-toggle[data-state="running"]:hover:not(:disabled) { border-color: var(--bad); color: var(--bad); }
+.sub-toggle.is-on { border-color: var(--accent); color: var(--accent); }
+.sub-toggle:hover:not(:disabled) { border-color: var(--accent-hover); color: var(--accent-hover); }
+.sub-toggle[data-state="running"]:hover:not(:disabled) { border-color: var(--accent-hover); color: var(--accent-hover); }
 .sub-toggle:active:not(:disabled) { transform: scale(.92); }
 .sub-toggle:disabled { opacity: .4; cursor: not-allowed; }
 

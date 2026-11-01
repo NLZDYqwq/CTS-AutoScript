@@ -491,6 +491,7 @@
       case 'log':          log(msg.level || 'INFO', msg.message || '', msg.time, !!msg.detail); break;
       case 'appInfo':      applyAppInfo(msg); break;
       case 'prereqStatus': applyPrereqStatus(msg); break;
+      case 'pluginState':  if (window.applyPluginState) window.applyPluginState(msg); break;
       case 'prereqProgress': applyPrereqProgress(msg); break;
       case 'updateResult': applyUpdateResult(msg); break;
       case 'error':        log('ERROR', msg.message || '宿主返回未知错误'); toast(msg.message || '发生错误', 'error'); break;
@@ -3313,6 +3314,32 @@
         send({ type: 'setUpdateRepo', repo: repo });
         log('INFO', repo ? '更新源已设为：' + repo : '更新源已清空');
         toast('已保存', 'ok');
+      });
+    }
+
+    /* —— 设置 · 游戏内插件 —— */
+    function applyPluginState(msg) {
+      state.pluginDir = msg.pluginDir || '';
+      state.pluginDisabled = !!msg.disabled;
+      var dirEl = $('#pluginDirText');
+      if (dirEl) dirEl.textContent = state.pluginDir || '尚未探测到游戏目录';
+      var badge = $('#pluginStateBadge');
+      if (badge) badge.textContent = state.pluginDisabled ? '已停用（下次启动生效）' : '已启用';
+      var btn = $('#togglePluginBtn');
+      if (btn) {
+        btn.disabled = !state.pluginDir;
+        btn.textContent = state.pluginDisabled ? '启用插件' : '停用插件';
+        btn.classList.toggle('btn-ghost', !!state.pluginDisabled);
+      }
+    }
+    try { window.applyPluginState = applyPluginState; } catch (e) {}
+
+    var togglePluginBtn = $('#togglePluginBtn');
+    if (togglePluginBtn) {
+      togglePluginBtn.addEventListener('click', function () {
+        var enable = !!state.pluginDisabled;   // 当前停用 → 点它表示启用
+        send({ type: 'setPluginEnabled', value: enable ? 'true' : 'false' });
+        toast(enable ? '正在启用游戏内插件…' : '正在停用游戏内插件…', 'ok');
       });
     }
 

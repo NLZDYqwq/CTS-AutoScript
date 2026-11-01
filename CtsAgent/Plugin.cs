@@ -184,9 +184,48 @@ namespace CtsAgent
 
         // ================= 生命周期 =================
 
+        /// <summary>插件 dll 所在目录（BepInEx/plugins）。</summary>
+        internal static string PluginDirectory()
+        {
+            try
+            {
+                System.Reflection.Assembly asm = System.Reflection.Assembly.GetExecutingAssembly();
+                string loc = asm == null ? null : asm.Location;
+                return string.IsNullOrEmpty(loc) ? null : System.IO.Path.GetDirectoryName(loc);
+            }
+            catch { return null; }
+        }
+
+        /// <summary>停用标记文件路径：放在这里就让插件下次开机不加载。</summary>
+        internal static string DisableMarkerPath()
+        {
+            string dir = PluginDirectory();
+            return string.IsNullOrEmpty(dir) ? null : System.IO.Path.Combine(dir, "CtsAgent.disabled");
+        }
+
+        private static bool DisabledByMarker()
+        {
+            try
+            {
+                string m = DisableMarkerPath();
+                return !string.IsNullOrEmpty(m) && System.IO.File.Exists(m);
+            }
+            catch { return false; }
+        }
+
         private void Awake()
         {
             Log = Logger;
+
+            // 【停用标记】插件出问题导致游戏打不开时，宿主可以在插件目录放一个
+            // CtsAgent.disabled 文件把它整个关掉（不注册补丁、不连管道、不碰任何游戏对象）。
+            // 必须放在最前面：此时插件还没做任何事，游戏能照常启动。
+            if (DisabledByMarker())
+            {
+                Log.LogWarning("[CTS Agent] 检测到 CtsAgent.disabled 标记，插件本次不加载。" +
+                               "删除该文件即可恢复（宿主「设置 → 游戏内插件」也能切换）。");
+                return;
+            }
 
             // 插件日志 → 宿主日志页：注册一个只收本插件日志源的监听器，
             // 宿主每秒用 agentLog 命令拉走新增行（普通 / 详细两档由 PluginLog 标注）。
@@ -2429,6 +2468,7 @@ namespace CtsAgent
                 status.EventPushLocked = _autoEventPush.EventPushLocked;
                 status.EventPushSimLeft = _autoEventPush.SimLeft ?? "";
                 status.EventPushInSim = _autoEventPush.InSim;
+            status.PluginDir = PluginDirectory() ?? "";
                 // 契约：eventPushRemaining = 预计清空用时（纯时长）；eventPushEta = 预计完成时刻（时钟）。
                 // 清空进度由前端用 eventPushBought / eventPushTotal 自行拼，不要挤进 Remaining。
                 status.EventPushRemaining = _autoEventPush.Eta ?? "";

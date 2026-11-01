@@ -566,6 +566,23 @@ namespace CtsStudio
                 }
                 return;
             }
+            // 顺手记下插件自报的目录，供「停用插件」开关定位标记文件
+            try
+            {
+                if (req.Response != null)
+                {
+                    var node = JsonNode.Parse(req.Response) as JsonObject;
+                    var dirNode = node?["pluginDir"];
+                    string dir = dirNode == null ? null : dirNode.ToString();
+                    if (!string.IsNullOrWhiteSpace(dir) && dir != _lastPluginDir)
+                    {
+                        _lastPluginDir = dir;
+                        PushPluginState();
+                    }
+                }
+            }
+            catch { }
+
             PostJson(AgentStatusMapper.ToFrontendJson(req.Response, _agent.Connected));
         }
 
@@ -658,6 +675,7 @@ namespace CtsStudio
                     PushAppInfo();
                     // 契约：启动后发一次 prereqStatus（探测在后台线程，不阻塞界面）
                     RefreshPrereqStatus();
+                    PushPluginState();
                     // 通知前端当前连接状态
                     if (_agent.Connected)
                     {
@@ -692,6 +710,14 @@ namespace CtsStudio
                         string value = valueNode == null ? null : ValueText(valueNode);
                         HostLog.Detail("代理指令：" + command + (value == null ? "" : " = " + value));
                         SendAgent(command, value);
+                    }
+                    break;
+
+                case "setPluginEnabled":
+                    {
+                        string flag = Str(msg, "value");
+                        bool enable = !(flag == "false" || flag == "0");
+                        SetPluginEnabled(enable);
                     }
                     break;
 
@@ -805,13 +831,32 @@ namespace CtsStudio
                     "，WebView2=" + (st.WebView2 ? "可用" : "缺失") +
                     (string.IsNullOrEmpty(st.Message) ? "" : "，" + st.Message));
                 var json = PrereqStatusJson(st);
-                Dispatcher.BeginInvoke(new Action(() => PostJson(json)));
+                // 探测到游戏目录后才能定位插件路径，这里补推一次（必须回 UI 线程再发）
+                Dispatcher.BeginInvoke(new Action(() => { PostJson(json); PushPluginState(); }));
             });
         }
 
-        /// <summary>把探测结果拼成契约要求的 prereqStatus JSON。</summary>
-        private static string PrereqStatusJson(PrereqStatus st)
+        /// <summary>游戏插件目录（BepInEx/plugins）。探测到游戏目录后自动更新，供「停用插件」开关使用。</summary>
+        private string PluginDir
         {
+            get
+            {
+                if (!string.IsNullOrWhiteSpace(_lastPluginDir)) return _lastPluginDir;   // 插件自报，最可靠
+                string game = null;
+                try { game = _settings.GameDir; } catch { }
+                if (string.IsNullOrWhiteSpace(game)) game = _lastGameDir;
+                if (string.IsNullOrWhiteSpace(game)) return null;
+                return Path.Combine(game, "BepInEx", "plugins");
+            }
+        }
+
+        private string _lastGameDir;
+        private string _lastPluginDir;   // 插件自报的目录（最可靠：直接来自运行中的插件）
+
+        /// <summary>把探测结果拼成契约要求的 prereqStatus JSON。</summary>
+        private string PrereqStatusJson(PrereqStatus st)
+        {
+            if (st != null && !string.IsNullOrWhiteSpace(st.GameDir)) _lastGameDir = st.GameDir;
             var obj = new JsonObject
             {
                 ["type"] = "prereqStatus",
@@ -823,6 +868,57 @@ namespace CtsStudio
                 ["message"] = st == null ? "未找到游戏目录，请手动指定" : (st.Message ?? "")
             };
             return obj.ToJsonString();
+        }
+
+        /// <summary>
+        /// 停用/启用游戏内插件：通过在插件目录写/删 CtsAgent.disabled 标记实现。
+        /// 关键点是它不依赖游戏能启动——插件坏了打不开游戏时，宿主照样能把这个文件删掉或写上。
+        /// </summary>
+        private void SetPluginEnabled(bool enable)
+        {
+            string dir = PluginDir;
+            if (string.IsNullOrWhiteSpace(dir))
+            {
+                PostError("尚未探测到游戏目录，无法定位插件路径；请先在设置里完成前置检测");
+                return;
+            }
+            string marker = Path.Combine(dir, "CtsAgent.disabled");
+            try
+            {
+                if (enable)
+                {
+                    if (File.Exists(marker)) File.Delete(marker);
+                    HostLog.Info("游戏内插件已启用（删除停用标记）" + (Directory.Exists(dir) ? "" : "（注意：插件目录当前不存在）"));
+                }
+                else
+                {
+                    Directory.CreateDirectory(dir);
+                    File.WriteAllText(marker, "CTS AutoScript 停用标记：删除此文件即可恢复插件加载。\n");
+                    HostLog.Warn("游戏内插件已停用（写入标记：" + marker + "），下次启动游戏即不加载插件");
+                }
+            }
+            catch (Exception ex)
+            {
+                PostError("切换插件开关失败：" + ex.Message);
+                HostLog.Error("切换插件开关失败", ex);
+                return;
+            }
+            PushPluginState();
+        }
+
+        private void PushPluginState()
+        {
+            string dir = PluginDir;
+            bool disabled = false;
+            try { disabled = !string.IsNullOrWhiteSpace(dir) && File.Exists(Path.Combine(dir, "CtsAgent.disabled")); } catch { }
+            var obj = new JsonObject
+            {
+                ["type"] = "pluginState",
+                ["pluginDir"] = dir ?? "",
+                ["disabled"] = disabled,
+                ["exists"] = !string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir)
+            };
+            PostJson(obj.ToJsonString());
         }
 
         /// <summary>契约：installPrereq —— 立即返回，进度靠 prereqProgress 推。</summary>
