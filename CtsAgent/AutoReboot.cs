@@ -1026,6 +1026,35 @@ namespace CtsAgent
 
         private void TriggerReboot(string how)
         {
+            // 【当场复核，不吃缓存】Tick 里 _ascending 要到后面才刷新，自动触发那一段读到的是旧值，
+            // 于是"手动重启正在进行"时它照样认为可以重启 → 双重重启 → 状态被打坏。
+            // 这里直接问游戏：正在飞升吗？重启计数变了没有？
+            try
+            {
+                if (IsAscending())
+                {
+                    LogInfo("自动重启 → 游戏正在重启/飞升中，跳过本次触发（" + how + "）");
+                    _autoDoneOnce = true;
+                    return;
+                }
+            }
+            catch { }
+
+            int freshCount = ReadPrestigeCount();
+            if (freshCount > 0 && _lastSeenRebootCount > 0 && freshCount > _lastSeenRebootCount)
+            {
+                // 别人（玩家手动）刚重启过：本周期不再自动重启
+                _lastSeenRebootCount = freshCount;
+                _lastAnyRebootAt = Time.realtimeSinceStartup;
+                if (!_autoDoneOnce)
+                {
+                    _autoDoneOnce = true;
+                    _autoDoneLogged = true;
+                    LogInfo("自动重启 → 检测到手动重启（重启计数 " + freshCount + "），本周期不再自动重启");
+                }
+                if (how != "手动") return;
+            }
+
             // 【时光流动中不要重启】时光流动（RowTimeWarpBoost / PayoutCR）播放期间打断它，
             // 会让重启后的 UI 动画状态错乱（真机现象：重启后整个界面乱掉）。
             // 已有清理只是把 timeWarpInProgress 置 false，动画本身仍被打断，所以这里改成「等它播完」。
