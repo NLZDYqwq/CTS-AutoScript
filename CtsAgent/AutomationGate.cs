@@ -24,10 +24,29 @@ namespace CtsAgent
         /// </summary>
         public static bool SimIsBeyond;
 
+        /// <summary>
+        /// 重启代数：每次重启 +1。模块可据此判断「世界已经换了一个」，从而作废自己的缓存。
+        /// </summary>
+        public static int RebootGeneration { get; private set; }
+
+        /// <summary>
+        /// 重启后是否还在等「新宇宙真的开始」。
+        /// 固定时间窗覆盖不了「停在开始模拟界面」的那种空窗，所以改为：重启后锁死，
+        /// 直到 Plugin 观察到银行存款在变化（说明新宇宙已经跑起来了）才放行。
+        /// </summary>
+        public static bool AwaitingStart { get; private set; }
+
+        public static void ConfirmStart()
+        {
+            AwaitingStart = false;
+        }
+
         /// <summary>由 AutoReboot 在真正调用重启前打点。</summary>
         public static void MarkReboot()
         {
             try { _lastRebootAt = Time.realtimeSinceStartup; } catch { _lastRebootAt = 0f; }
+            RebootGeneration++;
+            AwaitingStart = true;
         }
 
         public static bool InRebootGrace
@@ -45,6 +64,7 @@ namespace CtsAgent
             reason = null;
 
             if (InRebootGrace) { reason = "重启保护期内"; return true; }
+            if (AwaitingStart) { reason = "等待新宇宙开始"; return true; }
             try
             {
                 // 飞升/转场期间游戏会把 timeScale 置 0，此时购买与续 buff 都属于「抢跑」
@@ -109,6 +129,7 @@ namespace CtsAgent
         }
     }
 }
+
 
 
 

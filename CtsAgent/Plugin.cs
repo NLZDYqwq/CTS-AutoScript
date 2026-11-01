@@ -563,6 +563,8 @@ namespace CtsAgent
         internal static bool ReadLogitsEnabled = false;
         private bool _guardSuppressLogged;
 
+        private string _startProbeBanks;
+
         private float _logitsGuardTimer;
         private float _logitsJournalTimer;
         private double _lastGoodLogits = -1;
@@ -624,7 +626,21 @@ namespace CtsAgent
                 _banksText = BuildBanks();
                 // 罗吉特读的是静态方法（无存档、无写入），但同样只在采样块里读，不每帧读。
                 try { GuardLogits(0.5f); } catch { }
-                try { AutomationGate.SimIsBeyond = (_simType == "beyond"); } catch { }   // 本块每 0.5 秒执行一次，传 0.5 而不是帧间隔 dt
+                try { AutomationGate.SimIsBeyond = (_simType == "beyond"); } catch { }
+
+                // 重启后等「新宇宙真的开始」：以银行存款发生变化为判据（比固定秒数可靠，
+                // 能覆盖停在「开始模拟」界面那段时间）。开始后放行，其余模块才会恢复。
+                try
+                {
+                    if (AutomationGate.AwaitingStart)
+                    {
+                        string probe = BuildBanks();
+                        if (_startProbeBanks == null) _startProbeBanks = probe;
+                        else if (probe != _startProbeBanks) { AutomationGate.ConfirmStart(); _startProbeBanks = null; }
+                    }
+                    else { _startProbeBanks = null; }
+                }
+                catch { }   // 本块每 0.5 秒执行一次，传 0.5 而不是帧间隔 dt
             double logits = ReadLogits();
                 _logitsValue = (double.IsNaN(logits) || double.IsInfinity(logits)) ? 0d : logits;
             }
@@ -4394,6 +4410,7 @@ namespace CtsAgent
         }
     }
 }
+
 
 
 
