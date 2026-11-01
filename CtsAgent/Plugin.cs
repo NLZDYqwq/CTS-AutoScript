@@ -414,6 +414,38 @@ namespace CtsAgent
         ///   - 命令出队提前到时间基准判断之前（dt 为 0 时也必须能响应命令）；
         ///   - 自动点击的节流算法逐字保留。
         /// </summary>
+        /// <summary>
+        /// 罗吉特看门狗：Beyond 里罗吉特存在 stat_doober.owned 上，出现过被写成
+        /// 负数天文量级（真机：-7.1e163）导致界面显示错乱的情况。这里每 5 秒巡检一次，
+        /// 一旦发现无效值就回滚到上一个正常值（没有则置 0）并记日志，避免坏值越滚越大。
+        /// </summary>
+        private void GuardLogits(float dt)
+        {
+            _logitsGuardTimer += dt;
+            if (_logitsGuardTimer < 5f) return;
+            _logitsGuardTimer = 0f;
+
+            double v;
+            try { v = ReadLogits(); } catch { return; }
+            bool bad = double.IsNaN(v) || double.IsInfinity(v) || v < 0;
+            if (!bad)
+            {
+                if (v > 0) _lastGoodLogits = v;
+                return;
+            }
+            double fix = _lastGoodLogits > 0 ? _lastGoodLogits : 0;
+            try
+            {
+                AdjustLogits("set " + fix.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+                Log.LogWarning("[CTS Agent] 罗吉特异常（" + v.ToString("R", System.Globalization.CultureInfo.InvariantCulture) +
+                               "），已回滚到 " + fix.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            }
+            catch (Exception e) { Log.LogWarning("[CTS Agent] 罗吉特回滚失败：" + e.Message); }
+        }
+
+        private float _logitsGuardTimer;
+        private double _lastGoodLogits = -1;
+
         private void Update()
         {
             // ---- 时间基准（移植自原 Plugin.cs:164-172）----
@@ -470,7 +502,8 @@ namespace CtsAgent
                 _bankLog10Map = BuildBankLog10Map();
                 _banksText = BuildBanks();
                 // 罗吉特读的是静态方法（无存档、无写入），但同样只在采样块里读，不每帧读。
-                double logits = ReadLogits();
+                try { GuardLogits(dt); } catch { }
+            double logits = ReadLogits();
                 _logitsValue = (double.IsNaN(logits) || double.IsInfinity(logits)) ? 0d : logits;
             }
 
