@@ -479,6 +479,12 @@ namespace CtsAgent
 
         private void GuardLogits(float dt)
         {
+            // 【默认关闭】真机对照：插件停用时罗吉特完全正常，启用就出现负数坏值；
+            // 而 stat_doober 有 owned / ownedDouble / OwnedInt / BigOwned 多处镜像，
+            // 很可能 owned 的读取会触发一次同步换算，在巨量数值下把 int 镜像写爆。
+            // 既然它只用于展示，默认完全不读；需要时把 ReadLogitsEnabled 设为 true。
+            if (!ReadLogitsEnabled) return;
+
             _logitsGuardTimer += dt;
             if (_logitsGuardTimer < 5f) return;
             _logitsGuardTimer = 0f;
@@ -553,6 +559,8 @@ namespace CtsAgent
 
         /// <summary>是否允许看门狗写回修复值。默认关闭（先确认是不是我们把它放大的）。</summary>
         internal static bool GuardLogitsWriteBack = false;
+        /// <summary>是否允许读取罗吉特（stat_doober.owned）。默认关闭，见 GuardLogits 注释。</summary>
+        internal static bool ReadLogitsEnabled = false;
         private bool _guardSuppressLogged;
 
         private float _logitsGuardTimer;
@@ -4386,6 +4394,7 @@ namespace CtsAgent
         }
     }
 }
+
 
 
 

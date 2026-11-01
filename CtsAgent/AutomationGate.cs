@@ -43,7 +43,7 @@ namespace CtsAgent
         public static bool Blocked(out string reason)
         {
             reason = null;
-            if (SimIsBeyond) { reason = "Beyond 保护模式（排查罗吉特异常）"; return true; }
+
             if (InRebootGrace) { reason = "重启保护期内"; return true; }
             try
             {
@@ -109,4 +109,5 @@ namespace CtsAgent
         }
     }
 }
+
 
