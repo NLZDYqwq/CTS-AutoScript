@@ -198,7 +198,11 @@ namespace CtsAgent
 
             // 常态自动买现实升级（不等重启、也不吃「自动重启」总开关）：由「自动买现实升级」自己那一格决定。
             // 飞升界面里 bank.d / bank.g 才是确定在手的钱，所以只要那格开着、不在飞升动画里，就每 4 秒买一轮。
-            if (AutoBuyReality && !_ascending)
+            // 重启保护期内不买现实升级：新宇宙的 Calculator / 现实引擎面板还没重建完，
+            // 此时下单和「重启后乱买进化」是同一类问题（写到半初始化的状态上）。
+            // 注意这里只用保护期、不用 timeScale 判据 —— 现实升级界面本身就是 timeScale=0，
+            // 用 timeScale 会把正常的现实购买一起禁掉（那就是另一个 bug 了）。
+            if (AutoBuyReality && !_ascending && !AutomationGate.InRebootGrace)
             {
                 _realityBuyTimer += dt;
                 if (_realityBuyTimer >= RealityBuyIntervalSeconds)
@@ -206,6 +210,10 @@ namespace CtsAgent
                     _realityBuyTimer = 0f;
                     TickRealityBuy();
                 }
+            }
+            else if (AutoBuyReality)
+            {
+                _realityBuyTimer = 0f;   // 被挡住时不攒计时，免得一放行就立刻连买
             }
             else
             {
