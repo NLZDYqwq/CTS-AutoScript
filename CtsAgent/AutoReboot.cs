@@ -270,17 +270,8 @@ namespace CtsAgent
                 return;
             }
 
-            // 【每次开启只自动重启一次】用户明确要求：不要在同一个开关周期里反复重启。
-            // 想再来一次就关掉开关再打开（TrackEnabledTransition 会复位）。
-            if (_autoDoneOnce)
-            {
-                if (!_autoDoneLogged)
-                {
-                    _autoDoneLogged = true;
-                    LogInfo("自动重启 → 本次开启已完成过一次重启，后续不再自动触发（关掉开关再开会重新计）");
-                }
-                return;
-            }
+            // 【已停用】「每次开启只重启一次」的守卫会让自动重启在第一次之后失效
+            // （真机反馈：到时间了不重启）。改由 90 秒冷却 + 闸门约束，不再限制总次数。
 
             // 冷却对「任何人触发的重启」都生效：手动刚重启过也不会马上被自动重启顶上去
             float lastAny = Math.Max(_lastRebootAt, _lastAnyRebootAt);
