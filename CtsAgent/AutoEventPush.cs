@@ -246,7 +246,6 @@ namespace CtsAgent
         // 挂机时收入不是常数：买生成器、拿强化都会让它持续上涨。推演要按这个复利外推，
         // 否则「先花钱买物品提产量」这件明显更快的事在模型里永远算不出收益。
         // ---- 决策追踪（只读审计用）----
-        private string _etaSuffix = "";
         // ETA 去抖：保存最近几次的估计值，对外用中位数，避免边攒钱边刷新导致数字来回跳
         private readonly List<double> _etaHist = new List<double>();
         private const int EtaHistSize = 5;
@@ -569,26 +568,55 @@ namespace CtsAgent
             // 远端节点的价格此刻没有决策意义：它们是逐级解锁、逐级购买的，价格到那时才确定。
             double nearEta; int nearCount, farCount;
             ComputeNearTermEta(out nearEta, out nearCount, out farCount);
+
             bool nearValid = !double.IsNaN(nearEta) && !double.IsPositiveInfinity(nearEta) && nearEta > 0;
-            bool etaUsable = !double.IsNaN(etaSource) && !double.IsPositiveInfinity(etaSource)
-                             && etaSource > 0 && etaSource <= 31557600.0;   // 一年以内才算可用
-            if (nearCount > 0 && nearValid && (!etaUsable || farCount > 0))
+            bool totalValid = !double.IsNaN(etaSource) && !double.IsPositiveInfinity(etaSource)
+                              && etaSource > 0 && etaSource <= 31557600.0;   // 一年以内才算可用
+
+            // 同时给出两个口径：
+            //   场上 = 现在已解锁、能买的那几项清完要多久（玩家马上能感知的进度）
+            //   全部 = 把剩余所有目标（含被前置锁住的）清完要多久（整体目标）
+            // 全部口径在活动后期会因远端价格未定而失真，所以超过可等待期时如实写「超出活动剩余时间」。
+            string nearPart;
+            if (nearCount > 0 && nearValid)
+                nearPart = "场上" + nearCount + "项 " + FormatDuration(SmoothEta(nearEta));
+            else if (_goalCount <= 0)
+                nearPart = "场上：已清空";
+            else
+                nearPart = "场上" + nearCount + "项 无法估算";
+
+            // 「全部」不能直接用推演总时长：推演把还被前置锁住的目标也当成可直接买，
+            // 会算出比「场上」还短的荒谬结果（实测两者都是 1 分 32 秒）。
+            // 正确做法：场上用时 + 待解锁部分按「实测清空速率」外推；没有样本就如实说时间未定。
+            string totalPart;
+            if (_goalCount <= 0)
             {
-                // 有被锁的远端目标时，一律报「当前这一段要多久」并注明还剩多少待解锁：
-                // 只报已解锁那几项的用时（例如 1 分 30 秒）而不说还剩 9 项，是误导。
-                etaSource = nearEta;
-                _etaSuffix = farCount > 0
-                    ? "（已解锁 " + nearCount + " 项；另有 " + farCount + " 项待解锁）"
-                    : "";
+                totalPart = "全部：已清空";
+            }
+            else if (farCount <= 0)
+            {
+                totalPart = "全部" + _goalCount + "项 " + FormatDuration((nearCount > 0 && nearValid) ? nearEta : etaSource);
             }
             else
             {
-                _etaSuffix = "";
+                double rate = ObservedClearRate();   // 项/秒
+                if (rate > 0)
+                {
+                    double est = (nearCount > 0 && nearValid ? nearEta : 0.0) + farCount / rate;
+                    double left = _simLeftValid ? _simLeftSeconds : double.NaN;
+                    totalPart = (!double.IsNaN(left) && left > 0 && est > left)
+                        ? "全部" + _goalCount + "项 超出活动时限"
+                        : "全部" + _goalCount + "项 " + FormatDuration(est);
+                }
+                else
+                {
+                    totalPart = "全部" + _goalCount + "项（另有" + farCount + "项待解锁，时间未定）";
+                }
             }
 
-            etaSource = SmoothEta(etaSource);   // 去抖：取最近几次的中位数
-            EtaSeconds = etaSource;
-            Eta = FormatEtaDuration(etaSource) + _etaSuffix;
+            // 完成时刻按「场上」那一段算：那是玩家真正能等到的下一个里程碑
+            EtaSeconds = (nearCount > 0 && nearValid) ? nearEta : etaSource;
+            Eta = nearPart + " · " + totalPart;
 
             if (_overBudget)
             {
@@ -717,7 +745,9 @@ namespace CtsAgent
                 if (next >= 0)
                 {
                     Node node = _nodes[next];
-                    double need = TimeToReach(_banks[node.SlotIdx], _income[node.SlotIdx], node.CostLog);
+                    // 与推演同口径（复利）：否则会出现「计划说还需 11 分钟、场上预计 1 分半」这种矛盾
+                    double need = TimeToReachGrow(_banks[node.SlotIdx], _income[node.SlotIdx], node.CostLog,
+                                                  _incomeGrowth[node.SlotIdx]);
                     string suffix;
                     if (_banks[node.SlotIdx] >= node.CostLog) suffix = "（已够钱，等推演给出更优解）";
                     else if (double.IsInfinity(need) || need >= TimeCap) suffix = "（当前收入无法估算）";
@@ -784,7 +814,8 @@ namespace CtsAgent
                     if (nx2 >= 0 && !double.IsNaN(gen.PaybackLog) && !double.IsInfinity(gen.PaybackLog))
                     {
                         Node nextGoal = _nodes[nx2];
-                        double goalNeed = TimeToReach(_banks[nextGoal.SlotIdx], _income[nextGoal.SlotIdx], nextGoal.CostLog);
+                        double goalNeed = TimeToReachGrow(_banks[nextGoal.SlotIdx], _income[nextGoal.SlotIdx], nextGoal.CostLog,
+                                                          _incomeGrowth[nextGoal.SlotIdx]);
                         if (!double.IsNaN(goalNeed) && !double.IsInfinity(goalNeed)
                             && Math.Log10(Math.Max(goalNeed, 1.0)) < gen.PaybackLog + Math.Log10(2.0))
                         {
@@ -3303,6 +3334,27 @@ namespace CtsAgent
             seconds = r.Seconds;
         }
 
+        /// <summary>实测清空速率（项/秒）：最近 30 分钟内真实清掉目标的平均间隔；样本不足返回 0。</summary>
+        private double ObservedClearRate()
+        {
+            if (_clearAt.Count < 2) return 0.0;
+            float now;
+            try { now = Time.realtimeSinceStartup; } catch { return 0.0; }
+            if (now <= 0f) return 0.0;
+            float last = _clearAt[_clearAt.Count - 1];
+            float first = _clearAt[_clearAt.Count - 1];
+            int used = 0;
+            for (int i = _clearAt.Count - 1; i >= 0; i--)
+            {
+                if (now - _clearAt[i] > 1800f) break;
+                first = _clearAt[i];
+                used++;
+            }
+            double span = last - first;
+            if (used < 2 || span <= 1.0) return 0.0;
+            return (used - 1) / span;
+        }
+
         /// <summary>
         /// 按当前节奏估算「活动结束前还能清几项」：优先用实测清空速率（最近几次真实完成的间隔），
         /// 没有样本时退回「下一个目标的到达时间」。返回 -1 表示估不出来。
@@ -3342,7 +3394,8 @@ namespace CtsAgent
             if (nx >= 0)
             {
                 Node node = _nodes[nx];
-                double one = TimeToReach(_banks[node.SlotIdx], _income[node.SlotIdx], node.CostLog);
+                double one = TimeToReachGrow(_banks[node.SlotIdx], _income[node.SlotIdx], node.CostLog,
+                                             _incomeGrowth[node.SlotIdx]);
                 if (!double.IsNaN(one) && one > 0 && !double.IsInfinity(one))
                 {
                     int n = (int)(horizon / one);
