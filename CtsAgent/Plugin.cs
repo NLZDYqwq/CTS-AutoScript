@@ -689,7 +689,11 @@ namespace CtsAgent
             }
 
             // ---- 自动购买（进化/技术、生命/文明）----
-            if (_autoBuy != null && _autoBuy.AnyEnabled)
+            // 【互斥兜底】自动重启开着时，购买模块一律不调用。
+            // 放在调用处而不是只靠配置同步：配置同步只在开关变化时跑，
+            // 重启后开关没变，屏蔽就会失效（真机复现过：重启后立刻又开始买）。
+            bool buyBlockedByReboot = _cfgRebootEnabled != null && _cfgRebootEnabled.Value;
+            if (_autoBuy != null && _autoBuy.AnyEnabled && !buyBlockedByReboot)
             {
                 _autoBuy.Tick(dt);
             }
