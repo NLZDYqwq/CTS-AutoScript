@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
@@ -368,12 +368,12 @@ namespace CtsAgent
                             return true;
                         }
                         ReadySource = "fills";
-                        return Fills > FillsNeeded && FillsNeeded > 0;
+                        return Fills >= FillsNeeded && FillsNeeded > 0;
                     }
                 }
             }
             ReadySource = "fills";
-            return FillsNeeded > 0 && Fills > FillsNeeded;
+            return FillsNeeded > 0 && Fills >= FillsNeeded;
         }
 
         /// <summary>
@@ -1942,7 +1942,7 @@ namespace CtsAgent
         public bool IsAscendingNow() { try { return IsAscending(); } catch { return false; } }
         public bool TimeWarpNow() { try { return TimeWarpInProgress(); } catch { return false; } }
         public bool TimeConditionMet() { try { return TimeLeftSecondsRaw() <= 0; } catch { return true; } }
-        public bool FillsConditionMet() { try { return FillsNeeded > 0 && Fills > FillsNeeded; } catch { return false; } }
+        public bool FillsConditionMet() { try { return FillsNeeded > 0 && Fills >= FillsNeeded; } catch { return false; } }
         public double CooldownLeftSeconds()
         {
             try
@@ -1983,7 +1983,7 @@ namespace CtsAgent
             double left = TimeLeftSecondsRaw();
             add("重启时间已到", left <= 0, left <= 0 ? "已到" : "还需 " + FormatLeft(left));
 
-            add("飞升罐已满", FillsNeeded > 0 && Fills > FillsNeeded, Num(Fills) + " / " + Num(FillsNeeded));
+            add("飞升罐已满", FillsNeeded > 0 && Fills >= FillsNeeded, Num(Fills) + " / " + Num(FillsNeeded));
 
             return sb.ToString();
         }
@@ -2018,4 +2018,5 @@ namespace CtsAgent
         }
     }
 }
+
 
