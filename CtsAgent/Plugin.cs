@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
@@ -436,6 +436,47 @@ namespace CtsAgent
             catch { }
         }
 
+        /// <summary>
+        /// 把 stat_doober 的镜像字段校正到同一个值（owned / ownedDouble / OwnedInt）。
+        /// 真机证据：坏值现场 OwnedInt = -2147483648（int.MinValue），是整数溢出后的残留。
+        /// BigDouble 这类复杂类型不碰，交给游戏自己按 owned 重算。
+        /// </summary>
+        private static void RepairDooberFields(double value)
+        {
+            Type itemType = FindType("ItemInfo");
+            if (itemType == null) return;
+            MethodInfo find = null;
+            try
+            {
+                find = itemType.GetMethod("FindItem", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(string) }, null);
+            }
+            catch { }
+            if (find == null) return;
+            object item = null;
+            try { item = find.Invoke(null, new object[] { "stat_doober" }); } catch { }
+            if (item == null) return;
+
+            Type t = item.GetType();
+            int intVal = value >= int.MaxValue ? int.MaxValue : (value <= 0 ? 0 : (int)value);
+            SetFieldIfPresent(t, item, "owned", value);
+            SetFieldIfPresent(t, item, "ownedDouble", value);
+            SetFieldIfPresent(t, item, "OwnedInt", intVal);
+        }
+
+        private static void SetFieldIfPresent(Type t, object obj, string name, object value)
+        {
+            try
+            {
+                FieldInfo f = t.GetField(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                if (f == null) return;
+                if (f.FieldType == typeof(int)) f.SetValue(obj, Convert.ToInt32(value));
+                else if (f.FieldType == typeof(double)) f.SetValue(obj, Convert.ToDouble(value));
+                else if (f.FieldType == typeof(float)) f.SetValue(obj, (float)Convert.ToDouble(value));
+                // 其它类型（BigDouble 等）不动
+            }
+            catch { }
+        }
+
         private void GuardLogits(float dt)
         {
             _logitsGuardTimer += dt;
@@ -483,6 +524,11 @@ namespace CtsAgent
             try { AppendDiagnosticFile("BADVALUE stat_doober: " + Probe.Fields("stat_doober")); } catch { }
 
             double fix = _lastGoodLogits > 0 ? _lastGoodLogits : 0;
+
+            // 【四个字段一起校正】stat_doober 有 owned / ownedDouble / OwnedInt 等多处镜像，
+            // 只写 owned 会让 OwnedInt 停留在 int.MinValue（溢出残留），界面仍可能显示乱码。
+            try { RepairDooberFields(fix); }
+            catch (Exception e) { Log.LogWarning("[CTS Agent] 修正 stat_doober 其余字段失败：" + e.Message); }
             try
             {
                 AdjustLogits("set " + fix.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
