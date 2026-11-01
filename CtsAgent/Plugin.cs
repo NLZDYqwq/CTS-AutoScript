@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
@@ -628,6 +628,9 @@ namespace CtsAgent
                 // 罗吉特读的是静态方法（无存档、无写入），但同样只在采样块里读，不每帧读。
                 try { GuardLogits(0.5f); } catch { }
                 try { AutomationGate.SimIsBeyond = (_simType == "beyond"); } catch { }
+                // 重启检测放在这里（每 0.5 秒），不依赖 AutoReboot.Tick —— 后者在
+                // 「本周期已完成一次重启」后会提前 return，检测会失效（真机：首次正常、之后每次都提前买）。
+                try { if (_autoReboot != null) _autoReboot.PollRebootForGate(); } catch { }
 
                 // 重启后等「新宇宙真的开始」：以银行存款发生变化为判据（比固定秒数可靠，
                 // 能覆盖停在「开始模拟」界面那段时间）。开始后放行，其余模块才会恢复。

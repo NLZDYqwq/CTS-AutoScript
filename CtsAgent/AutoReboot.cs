@@ -486,6 +486,32 @@ namespace CtsAgent
         /// 只在「上次读数 &gt; 0 且本次更大」时采信：ReadPrestigeCount 反射失败时返回 0，
         /// 直接比较会让倒计时被反复重置。
         /// </summary>
+        /// <summary>
+        /// 供 Plugin 每帧调用：只做「重启检测 + 闸门打点」，不参与任何重启决策。
+        /// 必须独立于 Tick —— Tick 在「本周期已完成一次重启」后会提前 return，
+        /// 若把检测留在 Tick 里，第一次重启之后就再也检测不到重启，闸门永远不会 armed，
+        /// 购买就会在新模拟还没开始时开始（真机现象：首次正常，之后每次都提前买）。
+        /// </summary>
+        public void PollRebootForGate()
+        {
+            try
+            {
+                int cur = ReadPrestigeCount();
+                if (cur > 0 && _lastSeenRebootCount > 0 && cur > _lastSeenRebootCount)
+                {
+                    _lastSeenRebootCount = cur;
+                    _lastAnyRebootAt = Time.realtimeSinceStartup;
+                    AutomationGate.MarkReboot();
+                    LogInfo("检测到重启（计数 " + cur + "）：已进入闸门保护期，等待新宇宙开始");
+                }
+                else if (cur > 0 && _lastSeenRebootCount <= 0)
+                {
+                    _lastSeenRebootCount = cur;
+                }
+            }
+            catch { }
+        }
+
         private void TrackExternalReboot()
         {
             if (_lastSeenRebootCount > 0 && RebootCount > _lastSeenRebootCount && !_pendingBuy)
