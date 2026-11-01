@@ -487,10 +487,20 @@ namespace CtsAgent
             // 线性外推必然得到「几万年」甚至退化出 0 这种无效值。改用「实测清空速率」：
             // 用最近真的清掉的那几项算出「每项平均耗时」，再乘剩余项数。
             // 它随时会随实际推进（尤其是买物品提速之后）自动变小，比任何静态模型都更贴近现实。
-            if (double.IsNaN(etaSource) || double.IsPositiveInfinity(etaSource) || etaSource <= 0)
+            // 推演给的用时超过活动剩余时间时，也改用实测速率：
+            // 模型的「目标价恒定」假设在活动后期不成立（价格会随进度变），
+            // 而实测速率天然包含了玩家真实的推进节奏，比模型外推可信。
+            bool overHorizon = _simLeftValid && _simLeftSeconds > 0
+                               && !double.IsNaN(etaSource) && !double.IsPositiveInfinity(etaSource)
+                               && etaSource > _simLeftSeconds;
+            if (double.IsNaN(etaSource) || double.IsPositiveInfinity(etaSource) || etaSource <= 0 || overHorizon)
             {
                 double rateEta = EtaByObservedRate();
-                if (!double.IsNaN(rateEta) && rateEta > 0) etaSource = rateEta;
+                if (!double.IsNaN(rateEta) && rateEta > 0)
+                {
+                    // 有真实样本时，取两者较小者：既不让模型的重口拖住，也不假装比实测更快
+                    etaSource = overHorizon ? Math.Min(rateEta, etaSource) : rateEta;
+                }
             }
 
             // 最后一道兜底：推演退化（返回 0 / 撞顶）且还没有清空速率样本时，
