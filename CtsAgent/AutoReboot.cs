@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
@@ -1130,7 +1130,23 @@ namespace CtsAgent
             //    也就是重启计数在调用点就变了。AscensionSaveCommand 返回 void，Invoke 的结果
             //    不是成功判据 —— 成功与否由后续 tick 的 isAscending / RebootCount 读数决定。
             AutomationGate.MarkReboot();   // 打点：此后一段时间内其它模块必须停手
-            Invoke(m, null, new object[] { true, false });
+
+            // 【优先走游戏官方重启序列】原来用 AscensionSaveCommand(skipReboot:true) 跳过官方流程，
+            // 重启后停在「半重启」状态：官方负责的重置/结算没跑。
+            // 此时自动购买每买一次都经 AfterBuy → SaveSystem.QueueSave() 把这个不一致状态存进存档，
+            // 下次重算时 stat_doober 的 int 镜像溢出（int.MinValue）→ 罗吉特变负数、界面错乱。
+            // 只开重启（没人存档）或只开购买（状态一致）都不出问题，只有叠加才坏。
+            bool official = false;
+            try { official = CallStatic("StartUniverse", "RebootUniverse", 0); } catch { }
+            if (official)
+            {
+                LogInfo("自动重启 → 走游戏官方重启序列（StartUniverse.RebootUniverse）");
+            }
+            else
+            {
+                LogInfo("自动重启 → 官方入口不可用，回退快路径 AscensionSaveCommand(skipReboot:true)");
+                Invoke(m, null, new object[] { true, false });
+            }
             LastAction = how + "触发重启（跳过动画）";
             LogInfo("自动重启 → 已触发重启（" + how + " · 跳过动画 · 飞升罐 " + Num(Fills) + " / " + Num(FillsNeeded) +
                     " · 熵比特 " + Num(Entrobits) + " · 想法比特 " + Num(Ideabits) + "）");

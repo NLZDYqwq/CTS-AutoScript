@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
@@ -689,11 +689,7 @@ namespace CtsAgent
             }
 
             // ---- 自动购买（进化/技术、生命/文明）----
-            // 【互斥兜底】自动重启开着时，购买模块一律不调用。
-            // 放在调用处而不是只靠配置同步：配置同步只在开关变化时跑，
-            // 重启后开关没变，屏蔽就会失效（真机复现过：重启后立刻又开始买）。
-            bool buyBlockedByReboot = _cfgRebootEnabled != null && _cfgRebootEnabled.Value;
-            if (_autoBuy != null && _autoBuy.AnyEnabled && !buyBlockedByReboot)
+            if (_autoBuy != null && _autoBuy.AnyEnabled)
             {
                 _autoBuy.Tick(dt);
             }
@@ -2040,19 +2036,8 @@ namespace CtsAgent
             // 真机二分：只开购买正常、只开重启正常，两个一起开 5 次里 4 次把罗吉特写成负数、
             // 界面错乱（OwnedInt 溢出成 int.MinValue）。三道闸门都没挡住，说明是两者叠加时的深层交互，
             // 在定位到根因之前先做确定性隔离：重启开着就暂停购买。
-            bool rebootOn = _cfgRebootEnabled != null && _cfgRebootEnabled.Value;
-            _autoBuy.UpgradeEnabled = (_cfgBuyUpgrade != null && _cfgBuyUpgrade.Value) && !rebootOn;
-            _autoBuy.GardenEnabled = (_cfgBuyGarden != null && _cfgBuyGarden.Value) && !rebootOn;
-            if (rebootOn && ((_cfgBuyUpgrade != null && _cfgBuyUpgrade.Value) || (_cfgBuyGarden != null && _cfgBuyGarden.Value)))
-            {
-                if (!_buyRebootConflictLogged)
-                {
-                    _buyRebootConflictLogged = true;
-                    Log.LogWarning("[CTS Agent] 自动重启开启中：已自动暂停「购买·进化技术/生命文明」，" +
-                                   "避免两者叠加写坏数据（关掉自动重启即可恢复购买）");
-                }
-            }
-            else { _buyRebootConflictLogged = false; }
+            _autoBuy.UpgradeEnabled = _cfgBuyUpgrade != null && _cfgBuyUpgrade.Value;
+            _autoBuy.GardenEnabled = _cfgBuyGarden != null && _cfgBuyGarden.Value;
             _autoBuy.GardenDefaultAmount = _cfgGardenAmount == null ? 0 : _cfgGardenAmount.Value;
             _autoBuy.GardenInterval = _cfgGardenInterval == null ? 1f : _cfgGardenInterval.Value;
             string orderMode = _cfgGardenOrderMode == null ? "manual" : (_cfgGardenOrderMode.Value ?? "manual").Trim().ToLowerInvariant();
@@ -4431,6 +4416,7 @@ namespace CtsAgent
         }
     }
 }
+
 
 
 
