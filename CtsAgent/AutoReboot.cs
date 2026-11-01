@@ -1938,6 +1938,22 @@ namespace CtsAgent
         /// 重启条件清单：每行 "名称|是否满足(1/0)|当前值/说明"，供界面逐条显示，
         /// 让用户直接看到「到底卡在哪一条」。
         /// </summary>
+        // ---- 供界面「重启条件摘要」使用的只读探针（都做异常兜底）----
+        public bool IsAscendingNow() { try { return IsAscending(); } catch { return false; } }
+        public bool TimeWarpNow() { try { return TimeWarpInProgress(); } catch { return false; } }
+        public bool TimeConditionMet() { try { return TimeLeftSecondsRaw() <= 0; } catch { return true; } }
+        public bool FillsConditionMet() { try { return FillsNeeded > 0 && Fills > FillsNeeded; } catch { return false; } }
+        public double CooldownLeftSeconds()
+        {
+            try
+            {
+                float lastAny = Math.Max(_lastRebootAt, _lastAnyRebootAt);
+                double left = RebootCooldownSeconds - (Time.realtimeSinceStartup - lastAny);
+                return left < 0 ? 0 : left;
+            }
+            catch { return 0; }
+        }
+
         public string RebootChecklist()
         {
             var sb = new System.Text.StringBuilder();

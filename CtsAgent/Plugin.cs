@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
@@ -2815,6 +2815,51 @@ namespace CtsAgent
         }
 
         /// <summary>自动重启的 Detail：就绪进度（飞升罐 3 / 2 · 熵比特 41），必要时追加已买项数。</summary>
+        /// <summary>
+        /// 把重启条件压成一行摘要，形如「开关✔ 飞升✘ 时光✔ 闸门✘(等待新宇宙) 冷却✘42s 时间✔ 罐✔」。
+        /// 全部读取都包在 try 里：这里的任何异常都不能冒出去影响状态推送。
+        /// </summary>
+        private string RebootConditionSummary()
+        {
+            var sb = new System.Text.StringBuilder();
+            Action<string, bool, string> tag = (name, ok, extra) =>
+            {
+                sb.Append(' ').Append(ok ? '✔' : '✘');
+                // ✔/✘ 放在名字前面更省宽度，但可读性差；这里用「名字+符号」
+                sb.Length -= 2;
+                sb.Append(name).Append(ok ? "✔" : "✘");
+                if (!ok && !string.IsNullOrEmpty(extra)) sb.Append('(').Append(extra).Append(')');
+            };
+
+            tag("开关", _cfgRebootEnabled != null && _cfgRebootEnabled.Value, "已关");
+
+            bool ascending = false;
+            try { ascending = _autoReboot != null && _autoReboot.IsAscendingNow(); } catch { }
+            tag("飞升", !ascending, "进行中");
+
+            bool warp = false;
+            try { warp = _autoReboot != null && _autoReboot.TimeWarpNow(); } catch { }
+            tag("时光", !warp, "播放中");
+
+            string gateReason;
+            bool gated = AutomationGate.Blocked(out gateReason);
+            tag("闸门", !gated, gateReason);
+
+            double cd = 0;
+            try { cd = _autoReboot == null ? 0 : _autoReboot.CooldownLeftSeconds(); } catch { }
+            tag("冷却", cd <= 0, cd.ToString("0") + "s");
+
+            bool timeUp = true;
+            try { timeUp = _autoReboot == null || _autoReboot.TimeConditionMet(); } catch { }
+            tag("时间", timeUp, "未到");
+
+            bool fillsOk = false;
+            try { fillsOk = _autoReboot != null && _autoReboot.FillsConditionMet(); } catch { }
+            tag("罐", fillsOk, "未满");
+
+            return "条件" + sb.ToString();
+        }
+
         private string DescribeRebootDetail(bool on)
         {
             if (_autoReboot == null) return "飞升罐 0 / 0";
@@ -2829,6 +2874,14 @@ namespace CtsAgent
             {
                 text += " · 重启收尾中";
             }
+            // 重启条件逐条摘要：拼进这行已有文案，不改状态协议、不改前端脚本
+            // （之前新增状态字段曾把管道写坏，前端回调也曾卡死整个界面）。
+            try
+            {
+                string cond = RebootConditionSummary();
+                if (!string.IsNullOrEmpty(cond)) text += " ｜ " + cond;
+            }
+            catch { }
             return text;
         }
 
