@@ -637,12 +637,26 @@ namespace CtsAgent
             // 结果是「接下来该买的那个目标明明够钱，却一直等推演给出更优解」——真机里表现为
             // 计划挂着一句「已够钱，等推演给出更优解」，进度却一动不动。
             // 口径：够钱买一个目标 = 必然推进进度，直接买；只有推演能证明「等更优」时才不买。
-            if (!buyNow && _decisionIndex >= 0)
+            // 【够钱的目标无条件买】买一个够钱的目标就是推进进度本身，没有「亏」这回事；
+            // 推演的两支在极端量级下经常都不可信（甚至算出「还需 0 秒」却判定不买）。
+            // 之前这里带 (!waitEst || !bestEst) 条件，两支都能估算时反而不买，真机表现为
+            // 「下一步计划写着买，却一直不动」。
+            if (!buyNow)
             {
-                Node cand = _nodes[_decisionIndex];
-                bool waitEst = wait.Estimable;
-                bool bestEst = !(double.IsNaN(_decisionBest) || double.IsPositiveInfinity(_decisionBest) || _decisionBest >= TimeCap);
-                if (cand.InGoal && cand.Afford && (!waitEst || !bestEst)) buyNow = true;
+                int bestAffordable = -1;
+                double cheapest = double.PositiveInfinity;
+                for (int gi = 0; gi < n; gi++)
+                {
+                    Node g2 = _nodes[gi];
+                    if (!g2.InGoal || g2.Locked || !g2.Afford) continue;
+                    if (g2.Unmet > 0 || !g2.ExtOk) continue;
+                    if (g2.CostLog < cheapest) { cheapest = g2.CostLog; bestAffordable = gi; }
+                }
+                if (bestAffordable >= 0)
+                {
+                    _decisionIndex = bestAffordable;
+                    buyNow = true;
+                }
             }
 
             // 【解锁死锁破除】推送里最要命的失败模式：剩下的目标全都「前置未满足」，
@@ -1070,22 +1084,55 @@ namespace CtsAgent
 
         private bool Buy(Node node)
         {
-            if (_calc == null || node.Item == null) return false;
+            string reason;
+            bool ok = TryBuy(node, out reason);
+            if (!ok) LogBuySkip(node, reason);
+            return ok;
+        }
+
+        /// <summary>同一条目的「未成交」日志最多每 10 秒一条，避免刷屏。</summary>
+        private void LogBuySkip(Node node, string reason)
+        {
+            if (string.IsNullOrEmpty(reason)) return;
+            if (!ItemLogAllowed("skip:" + node.Id, _runSeconds + 5.0)) return;
+            Log("活动推图 → 未成交 " + node.Id + "(" + node.Name + ")：" + reason);
+        }
+
+        private bool TryBuy(Node node, out string reason)
+        {
+            reason = "未知";
+            if (_calc == null || node.Item == null) { reason = "Calculator/条目为空"; return false; }
             double ownedBefore = OwnedOf(node.Item);
             try
             {
-                if (_pLocked != null && _pLocked.GetValue(node.Item, null) is bool locked && locked) return false;
+                if (_pLocked != null && _pLocked.GetValue(node.Item, null) is bool locked && locked)
+                {
+                    reason = "游戏仍判定为锁着";
+                    return false;
+                }
                 // 活动场景走 BuyItemBackground：BuyItem 的 UI/音效路径在 EventGame 里会抛
                 // TargetInvocationException，游戏自己的 EventAutomationManager 也用 background 路径。
                 bool inEvent = IsEventSim();
                 MethodInfo buy = inEvent ? _mBuyBg : _mBuy;
-                if (_mAfford == null || buy == null) return false;
+                if (_mAfford == null || buy == null)
+                {
+                    reason = "反射方法缺失（BuyItem=" + (_mBuy != null) + " BuyItemBackground=" + (_mBuyBg != null) +
+                             " CanPlayerAffordItem=" + (_mAfford != null) + "）";
+                    return false;
+                }
                 object ok = _mAfford.Invoke(_calc, new object[] { node.Item, 1 });
-                if (!(ok is bool canBuy) || !canBuy) return false;
+                if (!(ok is bool canBuy) || !canBuy)
+                {
+                    reason = "游戏判定买不起（bank a=" + FormatLog(_banks[0]) + " 花费 a=" + FormatLog(node.CostLog) + "）";
+                    return false;
+                }
                 object r = inEvent
                     ? buy.Invoke(_calc, new object[] { node.Item, 1, true })
                     : buy.Invoke(_calc, new object[] { node.Item, 1, true, false, true, true });
-                return r is bool bought && bought;
+                bool done = r is bool bought && bought;
+                if (!done) reason = "购买方法返回 false";
+                else reason = "";
+                return done;
             }
             catch (Exception ex)
             {
@@ -1102,6 +1149,7 @@ namespace CtsAgent
                     }
                     return true;
                 }
+                reason = inner.GetType().Name + " " + inner.Message;
                 Log("活动推图 → 购买失败 " + node.Id + "：" + inner.GetType().Name + " " + inner.Message);
                 if (inner != ex && !string.IsNullOrEmpty(inner.StackTrace))
                 {
