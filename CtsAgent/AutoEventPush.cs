@@ -744,6 +744,22 @@ namespace CtsAgent
                                 " 买?=" + (buyNow ? "是" : "否") + " 兜底=" + (_decisionFallback ? "是" : "否"));
             }
 
+            // 【5% 改善阈值】只在「买了确实明显更快」时才买物品。
+            // 推演在极端量级下分辨力只有几秒（真机抓过 52:35 / 52:35 / 52:36 三个选项差 1 秒），
+            // 拿这种噪声驱动购买会让钱在物品和目标之间反复摇摆。
+            // 注意：必须放在「写死 Plan」之前 —— 之前放在其后，导致卡片写着「买物品」，
+            // 实际每轮都被这里取消、一个都没买（真机现象：owned 99 一直不动）。
+            if (buyNow && _decisionIndex >= 0 && !_nodes[_decisionIndex].InGoal && !_decisionFallback)
+            {
+                double baseWait = Math.Max(_decisionWait, 1e-9);
+                if (!double.IsNaN(_decisionBest) && !double.IsPositiveInfinity(_decisionBest)
+                    && _decisionBest / baseWait > 0.95)
+                {
+                    buyNow = false;
+                    _decisionIndex = -1;
+                }
+            }
+
             if (buyNow && _decisionIndex >= 0)
             {
                 Node node = _nodes[_decisionIndex];
@@ -777,20 +793,6 @@ namespace CtsAgent
                 else
                 {
                     Plan = "攒钱等升级";
-                }
-            }
-
-            // 【5% 改善阈值】只在「买了确实明显更快」时才买物品。
-            // 推演在极端量级下分辨力只有几秒（真机抓过 52:35 / 52:35 / 52:36 三个选项差 1 秒），
-            // 拿这种噪声驱动购买会让钱在物品和目标之间反复摇摆。
-            if (buyNow && _decisionIndex >= 0 && !_nodes[_decisionIndex].InGoal && !_decisionFallback)
-            {
-                double baseWait = Math.Max(_decisionWait, 1e-9);
-                if (!double.IsNaN(_decisionBest) && !double.IsPositiveInfinity(_decisionBest)
-                    && _decisionBest / baseWait > 0.95)
-                {
-                    buyNow = false;
-                    _decisionIndex = -1;
                 }
             }
 
@@ -861,7 +863,14 @@ namespace CtsAgent
                 return;
             }
 
-            if (Buy(target))
+            // 每次真正走到购买这一步都记一条（节流 5 秒）：用来区分「没走到这里」和「走到了但没买成」。
+            string buyReason;
+            bool boughtOk = TryBuy(target, out buyReason);
+            if (ItemLogAllowed("try:" + target.Id, _runSeconds))
+                Log("活动推图 → 尝试购买 " + target.Id + "(" + target.Name + ") 结果=" +
+                    (boughtOk ? "成功" : "失败（" + buyReason + "）") + " · 剩 " + _goalCount + " 项");
+
+            if (boughtOk)
             {
                 if (isGenerator)
                 {
