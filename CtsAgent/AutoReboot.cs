@@ -1058,31 +1058,19 @@ namespace CtsAgent
             // 【当场复核，不吃缓存】Tick 里 _ascending 要到后面才刷新，自动触发那一段读到的是旧值，
             // 于是"手动重启正在进行"时它照样认为可以重启 → 双重重启 → 状态被打坏。
             // 这里直接问游戏：正在飞升吗？重启计数变了没有？
+            // 【已停用】这里原本有两条「当场复核」守卫（IsAscending / 重启计数变大就跳过），
+            // 命中时只记日志、不重启，实际导致「时间到了也不重启」（真机反馈）。
+            // 重复重启的问题改由 90 秒冷却 + 闸门解决，不再在触发点静默拦截。
+            // 仅保留一条最小保护：正在飞升中就不要叠加第二次（记日志但不锁死后续）。
             try
             {
                 if (IsAscending())
                 {
-                    LogInfo("自动重启 → 游戏正在重启/飞升中，跳过本次触发（" + how + "）");
-                    _autoDoneOnce = true;
+                    LogInfo("自动重启 → 游戏正在飞升中，本次跳过（" + how + "）");
                     return;
                 }
             }
             catch { }
-
-            int freshCount = ReadPrestigeCount();
-            if (freshCount > 0 && _lastSeenRebootCount > 0 && freshCount > _lastSeenRebootCount)
-            {
-                // 别人（玩家手动）刚重启过：本周期不再自动重启
-                _lastSeenRebootCount = freshCount;
-                _lastAnyRebootAt = Time.realtimeSinceStartup;
-                if (!_autoDoneOnce)
-                {
-                    _autoDoneOnce = true;
-                    _autoDoneLogged = true;
-                    LogInfo("自动重启 → 检测到手动重启（重启计数 " + freshCount + "），本周期不再自动重启");
-                }
-                if (how != "手动") return;
-            }
 
             // 【时光流动中不要重启】时光流动（RowTimeWarpBoost / PayoutCR）播放期间打断它，
             // 会让重启后的 UI 动画状态错乱（真机现象：重启后整个界面乱掉）。
