@@ -599,18 +599,35 @@ namespace CtsAgent
             }
             else
             {
-                double rate = ObservedClearRate();   // 项/秒
-                if (rate > 0)
+                // 全树推演：把未解锁的目标也带上，按解锁链算完整体要多久
+                int totalGoals2, reached;
+                double fullEta = FullTreeEta(out totalGoals2, out reached);
+                bool fullValid = !double.IsNaN(fullEta) && !double.IsPositiveInfinity(fullEta) && fullEta > 0
+                                 && fullEta <= 31557600.0;   // 一年以内才算可用
+                if (fullValid)
                 {
-                    double est = (nearCount > 0 && nearValid ? nearEta : 0.0) + farCount / rate;
                     double left = _simLeftValid ? _simLeftSeconds : double.NaN;
-                    totalPart = (!double.IsNaN(left) && left > 0 && est > left)
-                        ? "全部" + _goalCount + "项 超出活动时限"
-                        : "全部" + _goalCount + "项 " + FormatDuration(est);
+                    string head = "全部" + _goalCount + "项 ";
+                    totalPart = (!double.IsNaN(left) && left > 0 && fullEta > left)
+                        ? head + "超出活动时限（约需 " + FormatDuration(fullEta) + "）"
+                        : head + FormatDuration(SmoothEta(fullEta));
                 }
                 else
                 {
-                    totalPart = "全部" + _goalCount + "项（另有" + farCount + "项待解锁，时间未定）";
+                    // 全树推演也给不出可用值时，退回实测速率外推
+                    double rate = ObservedClearRate();
+                    if (rate > 0)
+                    {
+                        double est = (nearCount > 0 && nearValid ? nearEta : 0.0) + farCount / rate;
+                        double left = _simLeftValid ? _simLeftSeconds : double.NaN;
+                        totalPart = (!double.IsNaN(left) && left > 0 && est > left)
+                            ? "全部" + _goalCount + "项 超出活动时限"
+                            : "全部" + _goalCount + "项 " + FormatDuration(est);
+                    }
+                    else
+                    {
+                        totalPart = "全部" + _goalCount + "项（另有" + farCount + "项待解锁，时间未定）";
+                    }
                 }
             }
 
@@ -3389,6 +3406,45 @@ namespace CtsAgent
             Array.Copy(_income, _incomeScratch, 4);
             RolloutResult r = Rollout(_model, _banksScratch, _incomeScratch, _remainScratch, cnt, -1, double.NaN);
             seconds = r.Seconds;
+        }
+
+        /// <summary>
+        /// 全树推演：把「所有还没买的目标（含尚未解锁的）」作为一个整体跑一次完整推演，
+        /// 按当前余额/收入/增长率/解锁链，算出把整棵树买完要多久。
+        /// 判死阈值用绝对上限（不按活动剩余时间截断），否则远端节点会被提前判死、答不出「全部要多久」。
+        /// </summary>
+        private double FullTreeEta(out int totalGoals, out int reached)
+        {
+            totalGoals = 0; reached = 0;
+            int n = _nodes.Length;
+            if (n == 0) return double.NaN;
+            if (_remainScratch.Length < n) _remainScratch = new bool[n];
+
+            int cnt = 0;
+            for (int i = 0; i < n; i++)
+            {
+                bool remain = _nodes[i].InGoal;
+                _remainScratch[i] = remain;
+                if (remain) cnt++;
+            }
+            totalGoals = cnt;
+            if (cnt <= 0) return 0.0;
+
+            Array.Copy(_banks, _banksScratch, 4);
+            Array.Copy(_income, _incomeScratch, 4);
+
+            double savedHorizon = _model.Horizon;
+            _model.Horizon = double.PositiveInfinity;   // 全局口径：不按活动剩余时间截断
+            try
+            {
+                RolloutResult r = Rollout(_model, _banksScratch, _incomeScratch, _remainScratch, cnt, -1, double.NaN);
+                reached = cnt - r.Left;
+                return r.Seconds;
+            }
+            finally
+            {
+                _model.Horizon = savedHorizon;
+            }
         }
 
         /// <summary>实测清空速率（项/秒）：最近 30 分钟内真实清掉目标的平均间隔；样本不足返回 0。</summary>
