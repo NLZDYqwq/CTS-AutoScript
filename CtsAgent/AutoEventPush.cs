@@ -118,6 +118,9 @@ namespace CtsAgent
             // 每槽「实测收入增长率」：log10(收入)/秒。挂机时收入本身在涨（活动里 10 分钟能涨两个数量级），
             // 推演若只按当前收入线性累加，会把 ETA 算成几万年，也会让「买物品提速」看起来毫无价值。
             public readonly double[] IncomeGrowth = new double[4];
+            // 可等待的时间跨度：活动场景 = 活动剩余时间；非活动 = +inf（用绝对上限兜底）。
+            // 用它代替「固定 1e18 秒」判死：活动里 1e14 秒是真实需要，而「超过活动结束」才是真正的来不及。
+            public double Horizon = double.PositiveInfinity;
             // 购买型产量效果：买 i 之后，EffTarget[e] 的产量乘 10^EffBoostLog[e]
             public int[] EffStart = new int[0];
             public int[] EffTarget = new int[0];
@@ -244,6 +247,21 @@ namespace CtsAgent
         // 否则「先花钱买物品提产量」这件明显更快的事在模型里永远算不出收益。
         // ---- 决策追踪（只读审计用）----
         private string _etaSuffix = "";
+        // ETA 去抖：保存最近几次的估计值，对外用中位数，避免边攒钱边刷新导致数字来回跳
+        private readonly List<double> _etaHist = new List<double>();
+        private const int EtaHistSize = 5;
+
+        /// <summary>把本次 ETA 放进滑动窗口并返回中位数（样本不足时返回原值）。</summary>
+        private double SmoothEta(double v)
+        {
+            if (double.IsNaN(v) || double.IsPositiveInfinity(v) || v <= 0) return v;
+            _etaHist.Add(v);
+            while (_etaHist.Count > EtaHistSize) _etaHist.RemoveAt(0);
+            if (_etaHist.Count < 3) return v;
+            var sorted = new List<double>(_etaHist);
+            sorted.Sort();
+            return sorted[sorted.Count / 2];
+        }
         private bool _trace;
         private readonly List<string> _traceLines = new List<string>();
 
@@ -554,8 +572,10 @@ namespace CtsAgent
             bool nearValid = !double.IsNaN(nearEta) && !double.IsPositiveInfinity(nearEta) && nearEta > 0;
             bool etaUsable = !double.IsNaN(etaSource) && !double.IsPositiveInfinity(etaSource)
                              && etaSource > 0 && etaSource <= 31557600.0;   // 一年以内才算可用
-            if (nearCount > 0 && nearValid && !etaUsable)
+            if (nearCount > 0 && nearValid && (!etaUsable || farCount > 0))
             {
+                // 有被锁的远端目标时，一律报「当前这一段要多久」并注明还剩多少待解锁：
+                // 只报已解锁那几项的用时（例如 1 分 30 秒）而不说还剩 9 项，是误导。
                 etaSource = nearEta;
                 _etaSuffix = farCount > 0
                     ? "（已解锁 " + nearCount + " 项；另有 " + farCount + " 项待解锁）"
@@ -566,6 +586,7 @@ namespace CtsAgent
                 _etaSuffix = "";
             }
 
+            etaSource = SmoothEta(etaSource);   // 去抖：取最近几次的中位数
             EtaSeconds = etaSource;
             Eta = FormatEtaDuration(etaSource) + _etaSuffix;
 
@@ -712,6 +733,20 @@ namespace CtsAgent
                 else
                 {
                     Plan = "攒钱等升级";
+                }
+            }
+
+            // 【5% 改善阈值】只在「买了确实明显更快」时才买物品。
+            // 推演在极端量级下分辨力只有几秒（真机抓过 52:35 / 52:35 / 52:36 三个选项差 1 秒），
+            // 拿这种噪声驱动购买会让钱在物品和目标之间反复摇摆。
+            if (buyNow && _decisionIndex >= 0 && !_nodes[_decisionIndex].InGoal && !_decisionFallback)
+            {
+                double baseWait = Math.Max(_decisionWait, 1e-9);
+                if (!double.IsNaN(_decisionBest) && !double.IsPositiveInfinity(_decisionBest)
+                    && _decisionBest / baseWait > 0.95)
+                {
+                    buyNow = false;
+                    _decisionIndex = -1;
                 }
             }
 
@@ -1647,6 +1682,7 @@ namespace CtsAgent
                 m.RepeatInit[i] = node.Repeatable ? node.RepeatLeft : 0;
             }
             for (int s = 0; s < 4; s++) m.IncomeGrowth[s] = _incomeGrowth[s];
+            m.Horizon = (_simLeftValid && _simLeftSeconds > 0) ? _simLeftSeconds : double.PositiveInfinity;
             for (int i = 0; i < n; i++)
             {
                 Node node = _nodes[i];
@@ -2569,10 +2605,12 @@ namespace CtsAgent
                 // 只按当前收入线性累加会把 ETA 算成几万年，也会让「先买物品提产量」看不出收益。
                 double growth = m.IncomeGrowth != null && m.IncomeGrowth.Length > bs ? m.IncomeGrowth[bs] : 0.0;
                 double bestTime = TimeToReachGrow(banks[bs], income[bs], cost[best], growth);
-                if (double.IsInfinity(bestTime) || bestTime >= RolloutUnreachable) return Unreachable(t, bought, count);
+                // 判死口径：活动里按「活动剩余时间」，超过就意味着这局来不及；非活动用绝对上限兜底。
+                double limit = (m.Horizon > 0 && !double.IsInfinity(m.Horizon)) ? m.Horizon : RolloutUnreachable;
+                if (double.IsInfinity(bestTime) || bestTime >= limit) return Unreachable(t, bought, count);
 
                 t += bestTime;
-                if (t >= TimeCap) return Unreachable(t, bought, count);
+                if (t >= limit || t >= TimeCap) return Unreachable(t, bought, count);
 
                 int s = bs;
                 // 等待期间挣到的钱：按等待「中点」的收入估算（有增长率时中点比起点高）。
