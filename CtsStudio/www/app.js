@@ -3319,6 +3319,55 @@
       });
     }
 
+    /* —— 调试页（默认隐藏：连点「设置」10 次解锁）—— */
+    (function debugAccess() {
+      var KEY = 'cts.debugUnlocked';
+      var _clickCount = 0;
+      var _lastClickAt = 0;
+
+      function setUnlocked(on) {
+        var nav = $('#navDebug');
+        var card = $('#debugAccessCard');
+        var view = document.querySelector('.view[data-view="debug"]');
+        if (nav) { nav.hidden = !on; nav.style.display = on ? '' : 'none'; }
+        if (card) { card.hidden = !on; card.style.display = on ? '' : 'none'; }
+        if (view) view.hidden = !on;
+        try { if (on) localStorage.setItem(KEY, '1'); else localStorage.removeItem(KEY); } catch (e) {}
+        if (!on && state.view === 'debug') switchView('settings');
+      }
+
+      function isUnlocked() {
+        try { return localStorage.getItem(KEY) === '1'; } catch (e) { return false; }
+      }
+
+      // 启动时按已保存状态恢复
+      setUnlocked(isUnlocked());
+
+      // 连点「设置」10 次解锁（相邻两次超过 1.5 秒就重新计数）
+      var settingsNav = document.querySelector('.nav-item[data-view="settings"]');
+      if (settingsNav) {
+        settingsNav.addEventListener('click', function () {
+          var now = Date.now();
+          if (now - _lastClickAt > 1500) _clickCount = 0;
+          _lastClickAt = now;
+          _clickCount++;
+          if (_clickCount >= 10) {
+            _clickCount = 0;
+            if (!isUnlocked()) {
+              setUnlocked(true);
+              if (typeof toast === 'function') toast('调试页已解锁', 'ok');
+            }
+          }
+        });
+      }
+
+      var lockBtn = $('#debugLockBtn');
+      if (lockBtn) lockBtn.addEventListener('click', function () {
+        setUnlocked(false);
+        if (typeof toast === 'function') toast('调试页已隐藏', 'ok');
+      });
+    })();
+
     /* —— 调试页 —— */
     (function bindDebugPage() {
       function logitsValue() {

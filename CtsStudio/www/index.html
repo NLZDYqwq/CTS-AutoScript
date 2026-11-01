@@ -131,7 +131,7 @@
         </svg>
         <span>更新</span>
       </button>
-      <button class="nav-item" data-view="debug">
+      <button class="nav-item" data-view="debug" id="navDebug" hidden style="display:none">
         <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
           <path d="M6.2 5.2a2.8 2.8 0 1 1 5.6 0v.6h1a1.8 1.8 0 0 1 1.8 1.8v5.6a1.8 1.8 0 0 1-1.8 1.8H5.2a1.8 1.8 0 0 1-1.8-1.8V7.6a1.8 1.8 0 0 1 1.8-1.8h1z"></path>
           <path d="M7 10h4M7 12.6h2.4"></path>
@@ -1419,7 +1419,7 @@
 
       <!-- ---------------------- 设置 ---------------------- -->
       <!-- ---------------------- 调试 ---------------------- -->
-      <section class="view" data-view="debug">
+      <section class="view" data-view="debug" hidden>
         <div class="card">
           <div class="card-head">
             <h2 class="card-title">货币调试 · 罗吉特</h2>
@@ -1456,6 +1456,17 @@
       </section>
 
       <section class="view" data-view="settings">
+        <div class="card" id="debugAccessCard" hidden style="display:none">
+          <div class="card-head">
+            <h2 class="card-title">调试入口</h2>
+            <div class="card-actions"><span class="auto-state">仅测试使用</span></div>
+          </div>
+          <div class="field-row">
+            <span class="auto-state grow">调试页已解锁；再次隐藏后需要重新连点「设置」10 次才能打开</span>
+            <button class="btn" id="debugLockBtn">隐藏调试页</button>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-head">
             <h2 class="card-title">游戏内插件</h2>
