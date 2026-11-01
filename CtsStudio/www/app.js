@@ -3365,6 +3365,14 @@
     }
     try { window.applyPluginState = applyPluginState; } catch (e) {}
 
+    var dirSave = $('#pluginGameDirSave');
+    if (dirSave) dirSave.addEventListener('click', function () {
+      var v = ($('#pluginGameDirInput').value || '').trim();
+      if (!v) { toast('请填游戏目录', 'error'); return; }
+      send({ type: 'setGameDir', value: v });
+      toast('已提交游戏目录', 'ok');
+    });
+
     var togglePluginBtn = $('#togglePluginBtn');
     if (togglePluginBtn) {
       togglePluginBtn.addEventListener('click', function () {

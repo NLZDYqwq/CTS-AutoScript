@@ -733,6 +733,20 @@ namespace CtsStudio
                     }
                     break;
 
+                case "setGameDir":
+                    {
+                        string dir = Str(msg, "value");
+                        if (string.IsNullOrWhiteSpace(dir)) { PostError("游戏目录不能为空"); break; }
+                        dir = dir.Trim().TrimEnd('\\');
+                        _settings.GameDir = dir;
+                        _settings.Save();
+                        _lastGameDir = dir;
+                        _lastPluginDir = null;      // 让 PluginDir 重新按新目录推导
+                        HostLog.Info("游戏目录已设为：" + dir);
+                        PushPluginState();
+                    }
+                    break;
+
                 case "setPluginEnabled":
                     {
                         string flag = Str(msg, "value");
@@ -876,7 +890,22 @@ namespace CtsStudio
         /// <summary>把探测结果拼成契约要求的 prereqStatus JSON。</summary>
         private string PrereqStatusJson(PrereqStatus st)
         {
-            if (st != null && !string.IsNullOrWhiteSpace(st.GameDir)) _lastGameDir = st.GameDir;
+            if (st != null && !string.IsNullOrWhiteSpace(st.GameDir))
+            {
+                _lastGameDir = st.GameDir;
+                // 把探测到的游戏目录持久化：「游戏内插件」开关要靠它定位插件路径，
+                // 只放在内存里的话，下次启动（或探测失败时）按钮又是灰的。
+                try
+                {
+                    if (string.IsNullOrWhiteSpace(_settings.GameDir))
+                    {
+                        _settings.GameDir = st.GameDir;
+                        _settings.Save();
+                        HostLog.Info("已记住游戏目录：" + st.GameDir);
+                    }
+                }
+                catch { }
+            }
             var obj = new JsonObject
             {
                 ["type"] = "prereqStatus",
