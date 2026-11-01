@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
@@ -502,6 +502,7 @@ namespace CtsAgent
             // 立刻又开一个新模拟（双重重启），状态被打坏（罗吉特变负数、UI 错乱）。
             // 只要检测到「不是我们触发的」重启，就把本周期锁死，并计入冷却时间。
             _lastAnyRebootAt = Time.realtimeSinceStartup;
+            AutomationGate.MarkReboot();   // 手动重启也计入闸门保护期：此后 30 秒所有模块停手
             DoneThisCycle = true;      // 手动重启也算：本周期不再自动重启（避免双重重启）
             if (!_autoDoneOnce)
             {
@@ -1958,3 +1959,4 @@ namespace CtsAgent
         }
     }
 }
+

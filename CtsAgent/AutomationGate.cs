@@ -13,7 +13,7 @@ namespace CtsAgent
     /// </summary>
     internal static class AutomationGate
     {
-        private const float RebootGraceSeconds = 15f;   // 触发重启后的保护期
+        private const float RebootGraceSeconds = 30f;   // 触发重启后的保护期
 
         private static float _lastRebootAt = -999f;
 
@@ -109,5 +109,6 @@ namespace CtsAgent
         }
     }
 }
+
 
 
