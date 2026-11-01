@@ -131,6 +131,8 @@ namespace CtsAgent
         // ---------------- 内部状态 ----------------
         private float _readoutTimer = ReadoutSeconds;
         private float _lastRebootAt = -99999f;
+        private bool _autoDoneOnce;      // 本开关周期内是否已经自动重启过一次
+        private bool _autoDoneLogged;
         private int _pendingFromCount = -1;
         private bool _pendingBuy;
         private float _realityBuyTimer;
@@ -260,11 +262,24 @@ namespace CtsAgent
                 return;
             }
 
+            // 【每次开启只自动重启一次】用户明确要求：不要在同一个开关周期里反复重启。
+            // 想再来一次就关掉开关再打开（TrackEnabledTransition 会复位）。
+            if (_autoDoneOnce)
+            {
+                if (!_autoDoneLogged)
+                {
+                    _autoDoneLogged = true;
+                    LogInfo("自动重启 → 本次开启已完成过一次重启，后续不再自动触发（关掉开关再开会重新计）");
+                }
+                return;
+            }
+
             if (Time.realtimeSinceStartup - _lastRebootAt < RebootCooldownSeconds)
             {
                 return;
             }
 
+            _autoDoneOnce = true;
             TriggerReboot("自动");
         }
 
@@ -430,6 +445,8 @@ namespace CtsAgent
             if (!Enabled)
             {
                 _enabledSeen = false;
+                _autoDoneOnce = false;   // 关掉开关即复位「本周期已重启过一次」
+                _autoDoneLogged = false;
                 return;
             }
             if (_enabledSeen) return;
