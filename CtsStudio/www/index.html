@@ -131,6 +131,13 @@
         </svg>
         <span>更新</span>
       </button>
+      <button class="nav-item" data-view="debug">
+        <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6.2 5.2a2.8 2.8 0 1 1 5.6 0v.6h1a1.8 1.8 0 0 1 1.8 1.8v5.6a1.8 1.8 0 0 1-1.8 1.8H5.2a1.8 1.8 0 0 1-1.8-1.8V7.6a1.8 1.8 0 0 1 1.8-1.8h1z"></path>
+          <path d="M7 10h4M7 12.6h2.4"></path>
+        </svg>
+        <span>调试</span>
+      </button>
       <button class="nav-item" data-view="settings">
         <svg class="nav-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
           <path d="M2.5 5.5h13M2.5 12.5h13"></path><circle cx="7" cy="5.5" r="2"></circle><circle cx="12" cy="12.5" r="2"></circle>
@@ -1411,6 +1418,43 @@
       </section>
 
       <!-- ---------------------- 设置 ---------------------- -->
+      <!-- ---------------------- 调试 ---------------------- -->
+      <section class="view" data-view="debug">
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">货币调试 · 罗吉特</h2>
+            <div class="card-actions"><span class="auto-state" id="debugLogitsLive">—</span></div>
+          </div>
+          <div class="field-row">
+            <input class="input mono grow" id="debugLogitsInput" type="text" placeholder="输入数值，例如 1e180 或 719">
+            <button class="btn" id="debugLogitsQuery">查询</button>
+            <button class="btn" id="debugLogitsSet">设为</button>
+            <button class="btn btn-ghost" id="debugLogitsAdd">增加</button>
+          </div>
+          <div class="auto-row">
+            <div class="auto-label">
+              <strong>改完立即存档</strong>
+              <span class="auto-state">罗吉特存在游戏的 stat_doober.owned 上；操作结果会写到「日志」页（游戏内插件日志）</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2 class="card-title">通用调试命令</h2></div>
+          <div class="field-row">
+            <input class="input mono" id="debugCmdName" type="text" placeholder="命令，例如 debugLogits / debugItem" style="flex:0 0 240px">
+            <input class="input mono grow" id="debugCmdValue" type="text" placeholder="参数（可留空）">
+            <button class="btn" id="debugCmdSend">执行</button>
+          </div>
+          <div class="auto-row">
+            <div class="auto-label">
+              <strong>直接发给游戏内插件</strong>
+              <span class="auto-state">等同于前端 agent 通道；输出在「日志」页查看</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section class="view" data-view="settings">
         <div class="card">
           <div class="card-head">

@@ -766,6 +766,7 @@
     stats:     { title: '统计',   sub: '当前模拟、货币存量与各项累计数据' },
     news:      { title: '更新',   sub: '版本信息、更新内容与功能一览' },
     logs:      { title: '日志',   sub: '运行记录，可切换普通 / 详细两档' },
+    debug:     { title: '调试',   sub: '货币数值与插件命令的调试工具' },
     settings:  { title: '设置',   sub: '存档位置、外观、游戏集成与更新源' }
   };
 
@@ -2267,6 +2268,7 @@
 
   function applyAgentStatus(s) {
     state.connected = !!s.connected;
+    if (s.logits !== undefined && window.updateDebugLogits) window.updateDebugLogits(s.logits);
     var a = state.agent;
     a.connected = !!s.connected;
     // 仅在宿主明确提供字段时覆盖，避免状态回退成 0
@@ -3316,6 +3318,35 @@
         toast('已保存', 'ok');
       });
     }
+
+    /* —— 调试页 —— */
+    (function bindDebugPage() {
+      function logitsValue() {
+        var input = $('#debugLogitsInput');
+        return input ? input.value.trim() : '';
+      }
+      function sendLogits(prefix) {
+        var v = logitsValue();
+        if (prefix && !v) { toast('请先填入数值', 'error'); return; }
+        var payload = prefix ? (prefix + ' ' + v) : '';
+        send({ type: 'agent', command: 'debugLogits', value: payload });
+        toast(prefix ? '已提交修改，结果见日志页' : '已发送查询', 'ok');
+      }
+      var q = $('#debugLogitsQuery'); if (q) q.addEventListener('click', function () { sendLogits(''); });
+      var s = $('#debugLogitsSet');   if (s) s.addEventListener('click', function () { sendLogits('set'); });
+      var a = $('#debugLogitsAdd');   if (a) a.addEventListener('click', function () { sendLogits('add'); });
+      var send2 = $('#debugCmdSend');
+      if (send2) send2.addEventListener('click', function () {
+        var name = ($('#debugCmdName').value || '').trim();
+        if (!name) { toast('请填命令名', 'error'); return; }
+        send({ type: 'agent', command: name, value: ($('#debugCmdValue').value || '').trim() || null });
+        toast('已发送：' + name, 'ok');
+      });
+      try { window.updateDebugLogits = function (v) {
+        var el = document.querySelector('#debugLogitsLive');
+        if (el && v !== undefined && v !== null && v !== '') el.textContent = '当前罗吉特 ' + v;
+      }; } catch (e) {}
+    })();
 
     /* —— 设置 · 游戏内插件 —— */
     function applyPluginState(msg) {
