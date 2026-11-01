@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
@@ -525,6 +525,19 @@ namespace CtsAgent
 
             double fix = _lastGoodLogits > 0 ? _lastGoodLogits : 0;
 
+            // 默认只诊断不写回：真机显示修复后 5 秒内会再次变坏且数值放大，
+            // 高度怀疑「我们写 owned、游戏按 OwnedInt(int.MinValue) 反算回来」的回写循环。
+            // 想恢复写回行为：把 GuardLogitsWriteBack 设为 true。
+            if (!GuardLogitsWriteBack)
+            {
+                if (!_guardSuppressLogged)
+                {
+                    _guardSuppressLogged = true;
+                    AppendDiagnosticFile("guard 只记录不写回（若需写回请启用 GuardLogitsWriteBack）");
+                }
+                return;
+            }
+
             // 【四个字段一起校正】stat_doober 有 owned / ownedDouble / OwnedInt 等多处镜像，
             // 只写 owned 会让 OwnedInt 停留在 int.MinValue（溢出残留），界面仍可能显示乱码。
             try { RepairDooberFields(fix); }
@@ -537,6 +550,10 @@ namespace CtsAgent
             }
             catch (Exception e) { Log.LogWarning("[CTS Agent] 罗吉特回滚失败：" + e.Message); }
         }
+
+        /// <summary>是否允许看门狗写回修复值。默认关闭（先确认是不是我们把它放大的）。</summary>
+        internal static bool GuardLogitsWriteBack = false;
+        private bool _guardSuppressLogged;
 
         private float _logitsGuardTimer;
         private float _logitsJournalTimer;
@@ -4368,4 +4385,5 @@ namespace CtsAgent
         }
     }
 }
+
 
