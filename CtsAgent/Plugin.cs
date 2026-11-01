@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
@@ -564,6 +564,7 @@ namespace CtsAgent
         private bool _guardSuppressLogged;
 
         private string _startProbeBanks;
+        private bool _buyRebootConflictLogged;
 
         private float _logitsGuardTimer;
         private float _logitsJournalTimer;
@@ -2030,8 +2031,24 @@ namespace CtsAgent
         private void ApplyAutoBuyConfig()
         {
             if (_autoBuy == null) return;
-            _autoBuy.UpgradeEnabled = _cfgBuyUpgrade != null && _cfgBuyUpgrade.Value;
-            _autoBuy.GardenEnabled = _cfgBuyGarden != null && _cfgBuyGarden.Value;
+
+            // 【互斥】自动重启与自动购买不能同时开。
+            // 真机二分：只开购买正常、只开重启正常，两个一起开 5 次里 4 次把罗吉特写成负数、
+            // 界面错乱（OwnedInt 溢出成 int.MinValue）。三道闸门都没挡住，说明是两者叠加时的深层交互，
+            // 在定位到根因之前先做确定性隔离：重启开着就暂停购买。
+            bool rebootOn = _cfgRebootEnabled != null && _cfgRebootEnabled.Value;
+            _autoBuy.UpgradeEnabled = (_cfgBuyUpgrade != null && _cfgBuyUpgrade.Value) && !rebootOn;
+            _autoBuy.GardenEnabled = (_cfgBuyGarden != null && _cfgBuyGarden.Value) && !rebootOn;
+            if (rebootOn && ((_cfgBuyUpgrade != null && _cfgBuyUpgrade.Value) || (_cfgBuyGarden != null && _cfgBuyGarden.Value)))
+            {
+                if (!_buyRebootConflictLogged)
+                {
+                    _buyRebootConflictLogged = true;
+                    Log.LogWarning("[CTS Agent] 自动重启开启中：已自动暂停「购买·进化技术/生命文明」，" +
+                                   "避免两者叠加写坏数据（关掉自动重启即可恢复购买）");
+                }
+            }
+            else { _buyRebootConflictLogged = false; }
             _autoBuy.GardenDefaultAmount = _cfgGardenAmount == null ? 0 : _cfgGardenAmount.Value;
             _autoBuy.GardenInterval = _cfgGardenInterval == null ? 1f : _cfgGardenInterval.Value;
             string orderMode = _cfgGardenOrderMode == null ? "manual" : (_cfgGardenOrderMode.Value ?? "manual").Trim().ToLowerInvariant();
