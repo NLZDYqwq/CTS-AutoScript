@@ -2862,6 +2862,60 @@ namespace CtsAgent
         /// 只读审计：跑一轮真实决策，把每个候选的预测用时、等分支、最终选择全部打出来，
         /// 用来核对「是否真的选了用时最短的那个」以及候选集是否漏掉了更好的动作。
         /// </summary>
+        /// <summary>
+        /// 盘点游戏里所有活动（按条目 id 的 lte_&lt;事件&gt;_ 前缀分组）的结构：
+        /// 每个活动有多少生成器/研究节点、成本量级分布、样例 id。
+        /// 用来建立「活动长什么样」的总体认识，而不是只看当前这一个。
+        /// </summary>
+        public List<string> EventInventory()
+        {
+            var lines = new List<string>();
+            Type itemType = FindType("ItemInfo");
+            if (itemType == null) { lines.Add("盘点：找不到 ItemInfo"); return lines; }
+
+            object itemsObj = ReadMember(itemType, null, "items");
+            System.Collections.IDictionary dict = itemsObj as System.Collections.IDictionary;
+            if (dict == null) { lines.Add("盘点：ItemInfo.items 不是字典"); return lines; }
+
+            var groups = new Dictionary<string, List<string>>();
+            foreach (object key in dict.Keys)
+            {
+                string id = key as string;
+                if (id == null || !id.StartsWith("lte_")) continue;
+                string[] parts = id.Split('_');
+                if (parts.Length < 2) continue;
+                string evt = parts[0] + "_" + parts[1];
+                List<string> list;
+                if (!groups.TryGetValue(evt, out list)) { list = new List<string>(); groups[evt] = list; }
+                list.Add(id);
+            }
+
+            lines.Add("活动盘点：共 " + groups.Count + " 个活动 · 条目 " + dict.Count + " 条");
+            var keys = new List<string>(groups.Keys);
+            keys.Sort(StringComparer.Ordinal);
+            foreach (string evt in keys)
+            {
+                List<string> ids = groups[evt];
+                int gen = 0, research = 0, trophy = 0, other = 0;
+                string sample = "";
+                for (int i = 0; i < ids.Count; i++)
+                {
+                    object item = null;
+                    try { item = dict[ids[i]]; } catch { }
+                    string cat = "";
+                    if (item != null) cat = ReadMember(item.GetType(), item, "category")?.ToString() ?? "";
+                    if (cat == "UPGRADE") gen++;
+                    else if (cat == "RESEARCH" || cat == "RESEARCH_TECH") research++;
+                    else if (cat == "TROPHY") trophy++;
+                    else other++;
+                    if (i < 3) sample += ids[i] + " ";
+                }
+                lines.Add("  " + evt + " · 条目 " + ids.Count + " · 生成器 " + gen + " · 研究 " + research +
+                          " · 奖励 " + trophy + " · 其它 " + other + " · 样例 " + sample.Trim());
+            }
+            return lines;
+        }
+
         public List<string> TraceCandidates()
         {
             var lines = new List<string>();

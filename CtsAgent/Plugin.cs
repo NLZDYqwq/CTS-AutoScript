@@ -1335,6 +1335,15 @@ namespace CtsAgent
                     }
                     break;
 
+                case "debugEventInventory":
+                    {
+                        if (_autoEventPush == null) { cmd.Error = "活动推图未初始化"; break; }
+                        foreach (string line in _autoEventPush.EventInventory())
+                            Log.LogInfo("[CTS Agent] " + line);
+                        _statusDirty = true;
+                    }
+                    break;
+
                 case "debugPushTrace":
                     {
                         // 只读审计：跑一轮真实决策，打印每个候选的预测用时与最终选择。
