@@ -977,8 +977,47 @@ namespace CtsAgent
 
         // ================= 重启 =================
 
+        /// <summary>时光流动是否正在播放（PayoutCR 期间没人把它复位）。</summary>
+        private bool TimeWarpInProgress()
+        {
+            try
+            {
+                object v = ReadStaticValue("RowTimeWarpBoost", "timeWarpInProgress");
+                return v is bool b && b;
+            }
+            catch { return false; }
+        }
+
+        private const float TimeWarpMaxWaitSeconds = 60f;   // 最多等这么久，超时仍按原流程重启
+        private float _timeWarpWaitAt;
+        private bool _timeWarpWaitedLogged;
+
         private void TriggerReboot(string how)
         {
+            // 【时光流动中不要重启】时光流动（RowTimeWarpBoost / PayoutCR）播放期间打断它，
+            // 会让重启后的 UI 动画状态错乱（真机现象：重启后整个界面乱掉）。
+            // 已有清理只是把 timeWarpInProgress 置 false，动画本身仍被打断，所以这里改成「等它播完」。
+            if (TimeWarpInProgress())
+            {
+                if (_timeWarpWaitAt <= 0f) _timeWarpWaitAt = Time.realtimeSinceStartup;
+                float waited = Time.realtimeSinceStartup - _timeWarpWaitAt;
+                if (waited < TimeWarpMaxWaitSeconds)
+                {
+                    if (!_timeWarpWaitedLogged)
+                    {
+                        _timeWarpWaitedLogged = true;
+                        LogInfo("自动重启 → 时光流动进行中，先等它播放结束再重启（避免打断动画导致界面错乱）");
+                    }
+                    return;
+                }
+                LogInfo("自动重启 → 时光流动已持续 " + waited.ToString("0") + " 秒仍未见结束，按原流程强制清理后重启");
+            }
+            else
+            {
+                _timeWarpWaitAt = 0f;
+                _timeWarpWaitedLogged = false;
+            }
+
             var ar = TypeOf("AssendReset");
             MethodInfo m = ar == null ? null : FindMethod(ar, "AscensionSaveCommand", 2);
             if (m == null)
