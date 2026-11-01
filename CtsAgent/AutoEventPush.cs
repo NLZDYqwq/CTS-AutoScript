@@ -46,6 +46,7 @@ namespace CtsAgent
         private const double NegInf = -1e9;          // -inf 哨兵（log10 空间）
 
         private static readonly string[] SlotNames = { "a", "b", "e", "f" };
+        private static readonly string[] EmptyStrings = new string[0];
         private static readonly string[] SlotTargets = { "evo", "idea", "sci", "dino" };
 
         private sealed class Node
@@ -73,6 +74,10 @@ namespace CtsAgent
             public bool Repeatable;             // 生成器：可反复购买
             public int RepeatLeft;              // 生成器剩余可买次数（快照值，单个推演内最多 RepeatBudgetCap）
             public double SuccMaxNeed;          // 以后置身份被要求拥有的最大件数（其出边 need 的最大值）
+        // 条目自带的产量效果：买下它之后，EffIds[i] 这个条目的产量 ×(1+EffProd[i])。
+        // 活动里的「升级」节点就是靠这个给生成器加成（例如 capelobo：uncanny ×10）。
+        public string[] EffIds = EmptyStrings;
+        public double[] EffProd = EmptyDoubles;
             public double PaybackLog = double.PositiveInfinity;  // 回本时间 log10(秒) = costLog - UnitIncomeLog
 
             // ---- 全树快照 + 前置解锁（闭包）----
@@ -113,6 +118,10 @@ namespace CtsAgent
             // 每槽「实测收入增长率」：log10(收入)/秒。挂机时收入本身在涨（活动里 10 分钟能涨两个数量级），
             // 推演若只按当前收入线性累加，会把 ETA 算成几万年，也会让「买物品提速」看起来毫无价值。
             public readonly double[] IncomeGrowth = new double[4];
+            // 购买型产量效果：买 i 之后，EffTarget[e] 的产量乘 10^EffBoostLog[e]
+            public int[] EffStart = new int[0];
+            public int[] EffTarget = new int[0];
+            public double[] EffBoostLog = new double[0];
             public int[][] SlotNodes = new int[][] { new int[0], new int[0], new int[0], new int[0] };
             public double[] ScratchCost = new double[0];
             public int[] RepeatInit = new int[0];        // 每节点可反复购买次数（生成器 = MaxGeneratorBuys，其余 0）
@@ -952,6 +961,40 @@ namespace CtsAgent
             return best;
         }
 
+        /// <summary>
+        /// 读条目自带的产量效果：effects[i].id 是受益条目，effects[i].production 是倍率，
+        /// 游戏里按 <c>受益条目.incomeRate() × (production + 1)</c> 加成。
+        /// 活动里「买升级让生成器产量翻倍」就是这条链，不读它就会长期低估买升级。
+        /// </summary>
+        private void ReadNodeEffects(Type itemType, object item, Node node)
+        {
+            try
+            {
+                object arr = ReadMember(itemType, item, "effects");
+                Array effects = arr as Array;
+                if (effects == null || effects.Length == 0) return;
+
+                var ids = new List<string>();
+                var prods = new List<double>();
+                for (int i = 0; i < effects.Length; i++)
+                {
+                    object e = effects.GetValue(i);
+                    if (e == null) continue;
+                    Type et = e.GetType();
+                    string id = ReadMember(et, e, "id") as string;
+                    if (string.IsNullOrEmpty(id)) continue;
+                    double prod = ToDouble(ReadMember(et, e, "production"));
+                    if (double.IsNaN(prod) || prod <= 0) continue;
+                    ids.Add(id);
+                    prods.Add(prod);
+                }
+                if (ids.Count == 0) return;
+                node.EffIds = ids.ToArray();
+                node.EffProd = prods.ToArray();
+            }
+            catch { }
+        }
+
         private double OwnedOf(object item)
         {
             if (_pOwned == null || item == null) return -1.0;
@@ -1130,6 +1173,7 @@ namespace CtsAgent
                 node.Owned = owned;
                 node.TargetEligible = targetEligible;
                 node.Mult = si.Mult;
+                ReadNodeEffects(itemType, item, node);
                 long uiTicks = System.Diagnostics.Stopwatch.GetTimestamp();
                 node.UnitIncomeLog = UnitIncomeLogFor(itemType, item, si, reading, slotIdx, owned, out node.IncomeSrc);
                 _profUnitIncMs += (System.Diagnostics.Stopwatch.GetTimestamp() - uiTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
@@ -1611,6 +1655,43 @@ namespace CtsAgent
                 if (node.Reachable && (node.InGoal || node.Repeatable)) bySlot[node.SlotIdx].Add(i);
             }
             for (int s = 0; s < 4; s++) m.SlotNodes[s] = bySlot[s].ToArray();
+
+            // 产量效果边：买 i 之后，受益条目所在槽位的收入乘 10^log10(1+production)。
+            // 只保留受益条目也在节点集合里的情况（外部条目的产量本来就没进我们的收入模型）。
+            if (m.EffStart.Length < n + 1) m.EffStart = new int[n + 1];
+            for (int i = 0; i <= n; i++) m.EffStart[i] = 0;
+            int effTotal = 0;
+            for (int i = 0; i < n; i++)
+            {
+                Node nd = _nodes[i];
+                if (nd.EffIds == null || nd.EffIds.Length == 0) continue;
+                for (int k = 0; k < nd.EffIds.Length; k++)
+                {
+                    int ti;
+                    if (!_nodeIndexById.TryGetValue(nd.EffIds[k], out ti)) continue;
+                    effTotal++;
+                }
+                m.EffStart[i + 1] = effTotal;
+            }
+            if (m.EffTarget.Length < effTotal)
+            {
+                m.EffTarget = new int[effTotal];
+                m.EffBoostLog = new double[effTotal];
+            }
+            int effCur = 0;
+            for (int i = 0; i < n; i++)
+            {
+                Node nd = _nodes[i];
+                if (nd.EffIds == null || nd.EffIds.Length == 0) continue;
+                for (int k = 0; k < nd.EffIds.Length; k++)
+                {
+                    int ti;
+                    if (!_nodeIndexById.TryGetValue(nd.EffIds[k], out ti)) continue;
+                    m.EffTarget[effCur] = ti;
+                    m.EffBoostLog[effCur] = Math.Log10(1.0 + nd.EffProd[k]);
+                    effCur++;
+                }
+            }
         }
 
         // 单位产量（每买 1 件增加的每秒收入，log10）。src 记录最终用的是哪条来源，供诊断/探针核对。
@@ -1795,6 +1876,27 @@ namespace CtsAgent
             if (double.IsNaN(_decisionWait) || double.IsPositiveInfinity(_decisionWait)) return "无法估算";
             if (_decisionWait <= 0.0 && _goalCount > 0) return "推演退化（0 秒），见预计清空用时";
             return FormatDuration(_decisionWait);
+        }
+
+        /// <summary>诊断：多少个节点带产量效果、最大倍率多少（活动里「买升级让生成器翻倍」就靠它）。</summary>
+        private string DescribeEffects()
+        {
+            int nodes = 0, edges = 0;
+            double maxBoost = 0;
+            for (int i = 0; i < _nodes.Length; i++)
+            {
+                Node nd = _nodes[i];
+                if (nd.EffIds == null || nd.EffIds.Length == 0) continue;
+                nodes++;
+                for (int k = 0; k < nd.EffIds.Length; k++)
+                {
+                    if (!_nodeIndexById.ContainsKey(nd.EffIds[k])) continue;
+                    edges++;
+                    if (nd.EffProd[k] > maxBoost) maxBoost = nd.EffProd[k];
+                }
+            }
+            return nodes + " 个节点 / " + edges + " 条边 / 最大 ×" +
+                   (1.0 + maxBoost).ToString("0.#", CultureInfo.InvariantCulture);
         }
 
         private string DescribeIncomeGrowth()
@@ -2483,6 +2585,19 @@ namespace CtsAgent
                 // 等待期间收入本身也随增长率先复利上涨，再加上这次购买带来的边际提升
                 if (bestTime > 0 && growth > 0) income[s] += growth * bestTime;
                 income[s] = LogAdd(income[s], m.UnitIncome[best]);
+
+                // 条目自带的产量效果：买下它会让受益条目所在槽位的收入成倍上涨
+                // （活动里「买升级让生成器产量 ×10」就是这条，漏了就会一直低估买升级）。
+                if (m.EffStart != null && m.EffStart.Length > best && m.EffTarget != null)
+                {
+                    int eFrom = m.EffStart[best], eTo = m.EffStart[best + 1];
+                    for (int e = eFrom; e < eTo && e < m.EffTarget.Length; e++)
+                    {
+                        int effNode = m.EffTarget[e];
+                        if (effNode < 0 || effNode >= n) continue;
+                        income[m.SlotOf[effNode]] += m.EffBoostLog[e];
+                    }
+                }
                 cost[best] += m.MultLog[best];
                 if (remaining[best])
                 {
@@ -2651,7 +2766,7 @@ namespace CtsAgent
             }
             lines.Add("各槽 bank 对数：" + bankSb);
             lines.Add("各槽 income 对数(每秒)：" + incomeSb);
-            lines.Add("实测收入增长率(每分)：" + DescribeIncomeGrowth()
+            lines.Add("产量效果：" + DescribeEffects() + " · 实测收入增长率(每分)：" + DescribeIncomeGrowth()
                       + " · 采样 " + _growT.Count + " 点/最近 " + GrowWindowSeconds.ToString("0") + " 秒");
             lines.Add("活动推图口径：币槽=a,b,e,f 首个非零 · 收入=incomeRate()/incomeIncreaseFromPurchase(1) · 可买=!locked && CanPlayerAffordItem");
             lines.Add("点击每击产量对数：" + DescribeTapValues());
