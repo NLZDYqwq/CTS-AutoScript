@@ -261,6 +261,7 @@ namespace CtsAgent
             sorted.Sort();
             return sorted[sorted.Count / 2];
         }
+        private int _planNextGoal = -1;   // 计划行指向的下一个目标（用于与「场上」用时对齐）
         private bool _trace;
         private readonly List<string> _traceLines = new List<string>();
 
@@ -577,9 +578,11 @@ namespace CtsAgent
             //   场上 = 现在已解锁、能买的那几项清完要多久（玩家马上能感知的进度）
             //   全部 = 把剩余所有目标（含被前置锁住的）清完要多久（整体目标）
             // 全部口径在活动后期会因远端价格未定而失真，所以超过可等待期时如实写「超出活动剩余时间」。
+            // 只平滑一次并复用：计划行与「场上」若各自调 SmoothEta，会拿到不同样本，仍然对不上
+            double nearShown = (nearCount > 0 && nearValid) ? SmoothEta(nearEta) : double.NaN;
             string nearPart;
             if (nearCount > 0 && nearValid)
-                nearPart = "场上" + nearCount + "项 " + FormatDuration(SmoothEta(nearEta));
+                nearPart = "场上" + nearCount + "项 " + FormatDuration(nearShown);
             else if (_goalCount <= 0)
                 nearPart = "场上：已清空";
             else
@@ -607,7 +610,11 @@ namespace CtsAgent
                 if (fullValid)
                 {
                     double left = _simLeftValid ? _simLeftSeconds : double.NaN;
-                    string head = "全部" + _goalCount + "项 ";
+                    // 说明其中有多少项还没解锁：模型若判定「买下当前这项后其余可连锁完成」，
+                    // 全部用时会与场上接近，不注明会被当成算错。
+                    string head = farCount > 0
+                        ? "全部" + _goalCount + "项（含" + farCount + "项未解锁） "
+                        : "全部" + _goalCount + "项 ";
                     totalPart = (!double.IsNaN(left) && left > 0 && fullEta > left)
                         ? head + "超出活动时限（约需 " + FormatDuration(fullEta) + "）"
                         : head + FormatDuration(SmoothEta(fullEta));
@@ -789,6 +796,7 @@ namespace CtsAgent
             {
                 _decisionIndex = -1;
                 int next = NextGoalByArrival();
+                _planNextGoal = next;
                 if (next >= 0)
                 {
                     Node node = _nodes[next];
@@ -859,6 +867,16 @@ namespace CtsAgent
                         }
                     }
                 }
+            }
+
+            // 计划行与「场上」必须同源：计划行用单目标到达时间、场上用带优化的整段推演，
+            // 两者会给出两个数（真机：1 分 8 秒 vs 1 分 15 秒）。
+            // 必须放在 Plan 赋值之后 —— ETA 段在 Plan 之前，放在那里会被新 Plan 覆盖。
+            if (nearCount == 1 && nearValid && _planNextGoal >= 0 && Plan != null && Plan.Contains("还需"))
+            {
+                Node ng = _nodes[_planNextGoal];
+                Plan = "攒钱等升级：下一个 " + ng.Id + "(" + ng.Name + ")（还需 " +
+                       FormatDuration(nearShown) + "）";
             }
 
             if (!allowBuy || _decisionIndex < 0) return;
