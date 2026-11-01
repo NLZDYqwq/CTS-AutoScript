@@ -236,6 +236,26 @@ namespace CtsStudio
             // 先记几何，再 Dispose（Dispose 之后窗口尺寸可能已不可读）
             SaveGeometry();
 
+            // 关闭软件前先让游戏侧把自动化全部停掉：否则宿主走了、游戏里的自动购买/推图还在跑，
+            // 既会继续花钱，也可能在退出游戏时把游戏卡住。给一点时间让插件刷配置。
+            try
+            {
+                if (_agent.Connected)
+                {
+                    SendAgent("stopAllFunctions", null);
+                    HostLog.Info("已请求游戏内插件关闭全部自动化功能");
+                    for (int i = 0; i < 30; i++)      // 最多等 ~600ms
+                    {
+                        System.Threading.Thread.Sleep(20);
+                        if (!_agent.Connected) break;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                HostLog.Warn("关闭前通知插件失败（忽略）：" + ex.Message);
+            }
+
             _agent.Dispose();
             _settings.Save();
             HostLog.Info("CTS AutoScript 宿主退出");

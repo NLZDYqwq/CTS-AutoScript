@@ -574,6 +574,7 @@ namespace CtsAgent
 
         private void OnDestroy()
         {
+            try { StopAllFunctions("插件销毁"); } catch { }
             FlushConfig();
             StopServer();
             UnhookLogBridge();
@@ -581,9 +582,34 @@ namespace CtsAgent
 
         private void OnApplicationQuit()
         {
+            // 游戏退出前必须先停掉所有自动化：自动购买/推图如果正在调用游戏方法，
+            // 关闭过程中会卡住（真机现象：退出时卡死）。顺序：先停功能，再停管道，最后刷配置。
+            StopAllFunctions("游戏即将退出");
             FlushConfig();
             StopServer();
             UnhookLogBridge();
+        }
+
+        /// <summary>
+        /// 把全部功能一次性关掉（宿主关闭、游戏退出、或宿主主动发 stopAllFunctions 时调用）。
+        /// 返回实际被关掉的功能数。异常逐个吞掉：退出路径上宁可漏一个也不能抛。
+        /// </summary>
+        private int StopAllFunctions(string reason)
+        {
+            string[] ids =
+            {
+                FunctionAutoTap, FunctionAutoReward, FunctionAutoNanobot, FunctionAutoBuyUpgrade,
+                FunctionAutoBuyGarden, FunctionAutoReboot, FunctionAutoPredict, FunctionAutoEventPush,
+            };
+            int stopped = 0;
+            for (int i = 0; i < ids.Length; i++)
+            {
+                try { if (ApplyFunctionSwitch(ids[i], false) == null) stopped++; }
+                catch (Exception e) { Log.LogWarning("[CTS Agent] 关闭功能 " + ids[i] + " 失败：" + e.Message); }
+            }
+            try { FlushConfig(); } catch { }
+            if (stopped > 0) Log.LogInfo("[CTS Agent] 已关闭全部自动化功能（" + reason + "）：" + stopped + " 项");
+            return stopped;
         }
 
         /// <summary>
@@ -1357,6 +1383,13 @@ namespace CtsAgent
                         }
                         _statusDirty = true;
                         Log.LogInfo($"[CTS Agent] 桌面程序：活动推图 = {on}");
+                    }
+                    break;
+
+                case "stopAllFunctions":
+                    {
+                        int n = StopAllFunctions("宿主请求停机");
+                        Log.LogInfo("[CTS Agent] stopAllFunctions：已关闭 " + n + " 项功能");
                     }
                     break;
 
