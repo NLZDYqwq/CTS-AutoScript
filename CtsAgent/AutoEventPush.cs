@@ -713,18 +713,42 @@ namespace CtsAgent
             if (buyNow && _decisionIndex >= 0 && !_nodes[_decisionIndex].InGoal)
             {
                 Node gen = _nodes[_decisionIndex];
-                int nx2 = NextGoalByArrival();
-                if (nx2 >= 0 && !double.IsNaN(gen.PaybackLog) && !double.IsInfinity(gen.PaybackLog))
+
+                // ① 只要有目标「现在就买得起」，立刻改买目标：买目标能推进清空，
+                //    而且目标往往还带解锁/加成，绝不该拿这笔钱去买物品。
+                //    （这里必须覆盖 goalNeed==0 的情况 —— TimeToReach 对「已经够钱」返回 0，
+                //     老代码用 goalNeed > 0 判断，恰好把最该买的情况漏掉了。）
+                int affordableGoal = -1;
+                double cheapestGoalCost = double.PositiveInfinity;
+                for (int gi = 0; gi < n; gi++)
                 {
-                    Node nextGoal = _nodes[nx2];
-                    double goalNeed = TimeToReach(_banks[nextGoal.SlotIdx], _income[nextGoal.SlotIdx], nextGoal.CostLog);
-                    if (!double.IsNaN(goalNeed) && goalNeed > 0 && !double.IsInfinity(goalNeed)
-                        && Math.Log10(goalNeed) < gen.PaybackLog + Math.Log10(2.0))
+                    Node g = _nodes[gi];
+                    if (!g.InGoal || g.Locked || !g.Afford) continue;
+                    if (g.Unmet > 0 || !g.ExtOk) continue;
+                    if (g.CostLog < cheapestGoalCost) { cheapestGoalCost = g.CostLog; affordableGoal = gi; }
+                }
+                if (affordableGoal >= 0)
+                {
+                    _decisionIndex = affordableGoal;
+                    buyNow = true;
+                    Plan = "买目标（够钱优先）：" + _nodes[affordableGoal].Id + "(" + _nodes[affordableGoal].Name + ")";
+                }
+                else
+                {
+                    // ② 目标还买不起：只有当它在「物品回本 ×2」之内就要买时，才停下攒钱。
+                    int nx2 = NextGoalByArrival();
+                    if (nx2 >= 0 && !double.IsNaN(gen.PaybackLog) && !double.IsInfinity(gen.PaybackLog))
                     {
-                        buyNow = false;
-                        _decisionIndex = -1;
-                        Plan = "攒钱买目标：下一个 " + nextGoal.Id + "(" + nextGoal.Name + ")" +
-                               "（还需 " + FormatDuration(goalNeed) + "，暂不买物品）";
+                        Node nextGoal = _nodes[nx2];
+                        double goalNeed = TimeToReach(_banks[nextGoal.SlotIdx], _income[nextGoal.SlotIdx], nextGoal.CostLog);
+                        if (!double.IsNaN(goalNeed) && !double.IsInfinity(goalNeed)
+                            && Math.Log10(Math.Max(goalNeed, 1.0)) < gen.PaybackLog + Math.Log10(2.0))
+                        {
+                            buyNow = false;
+                            _decisionIndex = -1;
+                            Plan = "攒钱买目标：下一个 " + nextGoal.Id + "(" + nextGoal.Name + ")" +
+                                   "（还需 " + FormatDuration(goalNeed) + "，暂不买物品）";
+                        }
                     }
                 }
             }
