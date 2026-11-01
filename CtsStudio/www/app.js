@@ -1043,7 +1043,32 @@
       var dt = $("#fnDetail-" + id);
       if (dt) {
         var d = (item && item.detail) ? item.detail : fnDetailText(id, s);
-        if (d) dt.textContent = d;
+        if (d) {
+          // 自动重启：把「条件…」从这行正文里拆出来，放到下面单独一块、字号放大。
+          // 只在 id === 'autoReboot' 时生效，其他功能不受影响；整段包 try，出错也不影响界面。
+          try {
+            if (id === 'autoReboot' && d.indexOf('｜') > 0) {
+              var parts = d.split('｜');
+              dt.textContent = parts[0];
+              var box = document.getElementById('rebootCondBox');
+              if (!box) {
+                box = document.createElement('div');
+                box.id = 'rebootCondBox';
+                box.style.cssText = 'margin-top:10px;font-size:14px;line-height:2.1;font-weight:500;letter-spacing:.2px;';
+                if (dt.parentNode) dt.parentNode.appendChild(box);
+              }
+              // 着色：✔ 绿、✘ 红；先转义再加标签，避免把用户文案当 HTML 解析
+              var txt = parts.slice(1).join('｜').trim();
+              var esc = String(txt).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+              esc = esc.replace(/✔/g, '<span style="color:var(--ok);font-weight:800">✔</span>')
+                       .replace(/✘/g, '<span style="color:var(--bad);font-weight:800">✘</span>');
+              esc = esc.replace(/ (开关|飞升|时光|闸门|冷却|时间|罐)/g, '&nbsp;&nbsp;$1');
+              box.innerHTML = esc;
+            } else {
+              dt.textContent = d;
+            }
+          } catch (e) { dt.textContent = d; }
+        }
       }
     });
 
