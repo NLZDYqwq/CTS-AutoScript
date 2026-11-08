@@ -68,21 +68,27 @@
       connected: false, running: false, rate: 10, respectLimit: true,
       tapCount: 0, verifiedTaps: 0, notReadySkips: 0, limitSkips: 0,
       failCount: 0, lastError: '', lastRate: 0,
-      // 自动点击的目标货币（多选，逗号分隔，如 "evo,idea"；可选 evo / idea / sci / dino）
+      // 旧版代理还会下发 tapTargets（多选目标），前端已改为只读展示、不再消费该字段
       tapTargets: 'evo',
+   // 用户手选的货币（空 = 全部适用）；点击货币条目的选中态来自它
+   tapTargetsSelected: '',
+   // 是否自动点进度条节点（活动里蜜蜂那种）
+   tapProgressBar: true,
       // 当前仿真类型：main / dino / beyond / event / invalid / ''（未知）
       simType: '',
       // 因所选目标全部不适用当前仿真而跳过的次数
       simSkips: 0,
       bankALog10: '',
-      // 各目标货币量级，形如 "evo:1.61e168,idea:2.57e152"（多选时逐个显示用）
+      // 各货币量级，形如 "evo:1.61e168,idea:2.57e152"（banks 缺失时的兜底数据源）
       bankLog10: '',
       // 宿主下发的货币显示名，形如 "evo=熵,idea=想法,sci=突变,dino=化石"（活动场景是活动自己的币名）
       currencyNames: '',
-      // 当前模拟适用的货币 key，逗号分隔，如 "evo,idea"；空串表示没有下发（回落到 TARGET_SIMS）
+      // 当前模拟适用的货币 key，逗号分隔，如 "evo,idea"；空串表示没有下发
       currencyApplicable: '',
       // 当前模拟的货币数量（活动场景来自游戏数据，1..4）
-      currencyCount: 0
+      currencyCount: 0,
+      // 货币存量，形如 "熵 1.61e168;想法 2.57e152"（宿主已按当前模拟过滤好，前端只按 ; 拆）
+      banks: ''
     },
 
     // 计时器
@@ -106,43 +112,10 @@
     settings: { theme: 'light', detectGame: true, autoLoad: true }
   };
 
-  /** 点击目标货币 → 中文名（槽位随事件场景互换，故标签只写货币名） */
-  var TARGET_LABEL = {
-    evo: '熵 / 星尘', idea: '理念 / 能量', sci: '突变 / 物质', dino: '化石 / 感知'
-  };
-  /** 点击目标 → 状态栏里显示的「当前量级」前缀 */
-  var TARGET_BANK_LABEL = {
-    evo: 'EVO', idea: 'IDEA', sci: 'SCI', dino: 'DINO'
-  };
-  var TARGET_KEYS = ['evo', 'idea', 'sci', 'dino'];
-
   /** 仿真类型 → 中文名（与代理侧 DescribeSim 一致） */
   var SIM_LABEL = {
     main: '主进化', dino: '恐龙', beyond: '超越', event: '事件', invalid: '未知'
   };
-
-  /**
-   * 货币适用范围（与代理侧 TargetAppliesToSim 一致）。
-   * 依据游戏 Calculator.UpdateStat()：主进化用 a/b；恐龙用 f/e；超越用 a/e/b；事件用 a/b。
-   */
-  var TARGET_SIMS = {
-    evo:  { main: true,  dino: false, beyond: true,  event: true  },
-    idea: { main: true,  dino: false, beyond: true,  event: true  },
-    sci:  { main: false, dino: true,  beyond: true,  event: false },
-    dino: { main: false, dino: true,  beyond: false, event: false }
-  };
-
-  /** #targetHint 的默认说明：「所选目标全部不适用当前仿真」时换成别的文案，这里存原文，避免两处写死 */
-  var TARGET_HINT_DEFAULT = '可同时选中多个货币，自动点击会按顺序轮流点击它们。不属于当前模拟的货币会隐藏，名称随当前模拟变化。';
-
-  /** 该货币是否适用于当前仿真（仿真未知时一律视为适用，避免误灰） */
-  function targetApplies(target) {
-    var sim = state.agent.simType;
-    if (!sim || sim === 'invalid') return true;
-    var row = TARGET_SIMS[target];
-    if (!row) return true;
-    return row[sim] === true;
-  }
 
   /**
    * 解析宿主下发的货币名串 "evo=熵,idea=想法" → {evo:'熵', idea:'想法'}。
@@ -162,57 +135,25 @@
     return out;
   }
 
-  /** 货币的显示名：宿主下发的优先，旧版代理没这个字段时回落到写死的表 */
-  function currencyName(target) {
-    var n = parseCurrencyNames(state.agent.currencyNames)[target];
-    return n || TARGET_LABEL[target] || '';
-  }
-
-  /** 界面上用的短名：兜底表里是「熵 / 星尘」这种双名写法，chip 与状态栏只留第一个 */
-  function currencyShortName(target) {
-    return String(currencyName(target)).split('/')[0].trim();
-  }
-
   /**
-   * 该货币是否适用于当前模拟。宿主下发了 currencyApplicable 就以它为准
-   * （活动场景的适用表由游戏数据决定），否则回落到 TARGET_SIMS 静态表（旧版代理）。
+   * 把宿主下发的逗号分隔 key 串拆成数组（去重、保序）。
+   * 这里**不做白名单校验**：活动场景的货币种数由游戏数据决定，不一定还是那四种。
    */
-  function currencyApplies(target) {
-    var raw = state.agent.currencyApplicable;
-    if (raw && String(raw).trim()) return parseTargets(raw).indexOf(target) >= 0;
-    return targetApplies(target);
-  }
-
-  /** 把代理回报的逗号分隔串拆成合法 key 数组（去重、保序、未知值丢弃） */
-  function parseTargets(raw) {
+  function parseKeyList(raw) {
     var parts = String(raw === undefined || raw === null ? '' : raw).toLowerCase().split(/[,;|\s]+/);
     var out = [];
     for (var i = 0; i < parts.length; i++) {
-      var p = parts[i];
-      if (TARGET_KEYS.indexOf(p) >= 0 && out.indexOf(p) < 0) out.push(p);
+      var p = parts[i].trim();
+      if (p && out.indexOf(p) < 0) out.push(p);
     }
     return out;
   }
 
-  /** 选中集合 → 发送给代理的字符串（按固定顺序，保证比较稳定） */
-  function joinTargets(list) {
-    var set = list || [];
-    var out = [];
-    TARGET_KEYS.forEach(function (k) { if (set.indexOf(k) >= 0) out.push(k); });
-    return out.join(',');
-  }
-
-  /** 把代理回报的多选串归一化；空集回落到 evo（与代理侧 NormalizeTapTargets 一致） */
-  function normalizeTargets(raw) {
-    var list = parseTargets(raw);
-    return list.length ? joinTargets(list) : 'evo';
-  }
-
   /**
-   * 解析代理回报的各目标量级串 "evo:1.61e168,idea:2.57e152" → {evo:'1.61e168', ...}
-   * 单值（旧版代理只发 bankALog10）时由调用方兜底，这里只处理映射形式。
+   * 解析宿主回报的各货币量级串 "evo:1.61e168,idea:2.57e152" → {evo:'1.61e168', ...}
+   * （banks 字段缺失时的兜底数据源，同样不限定 key 名）
    */
-  function parseBankMap(raw) {
+  function parseKeyValueMap(raw) {
     var out = {};
     var s = String(raw === undefined || raw === null ? '' : raw);
     if (!s) return out;
@@ -221,7 +162,7 @@
       if (i <= 0) return;
       var k = pair.slice(0, i).trim().toLowerCase();
       var v = pair.slice(i + 1).trim();
-      if (TARGET_KEYS.indexOf(k) >= 0 && v) out[k] = v;
+      if (k && v) out[k] = v;
     });
     return out;
   }
@@ -317,7 +258,7 @@
   /** 参与探针的元素（覆盖所有可点击/可输入的控件，含以后新增的） */
   var PROBE_SELECTOR = [
     'button', 'input', 'select', 'textarea',
-    '.nav-item[data-view]', '.nav-sub-item[data-view]', '[data-target]', '[data-rate]', '[data-sort]',
+    '.nav-item[data-view]', '.nav-sub-item[data-view]', '[data-rate]', '[data-sort]',
     '[data-theme-value]', '[role="radio"]',
     '.chip', '.segment', '.switch-row',
     // 只读「读数」元素：不可点击但测试要断言其数值（如统计卡片 #mTapCount）。
@@ -336,7 +277,7 @@
   function probeKey(el, index) {
     if (el.id) return '#' + el.id;
 
-    var attrs = ['data-view', 'data-target', 'data-rate', 'data-sort', 'data-theme-value',
+    var attrs = ['data-view', 'data-rate', 'data-sort', 'data-theme-value',
                  'data-mode', 'data-amount'];
     for (var i = 0; i < attrs.length; i++) {
       var v = el.getAttribute(attrs[i]);
@@ -918,7 +859,11 @@
       case "autoTap":
         return !!s.running;
       case "autoReward":
-        return modeOf(s.autoBoost) > 0 || modeOf(s.autoOffline) > 0;
+        // ★ 用总开关的权威值，不要拿子模式反推：
+        //   以前是 modeOf(autoBoost) > 0 || modeOf(autoOffline) > 0，
+        //   结果「自动领奖励」明明关着，只要把「自动加速」改成「仅免费」，
+        //   界面就自己变成已开启（真机 bug）。
+        return !!s.autoRewardOn;
       case "autoNanobot":
         return (s.nanobotEnabled === undefined || s.nanobotEnabled === null)
           ? modeOf(s.autoNanobot) > 0 : !!s.nanobotEnabled;
@@ -1152,8 +1097,19 @@
     var ro = $("#rebootOrderText");
     if (ro) {
       var orderSrc = String(s.rebootOrderSource || "none").toLowerCase();
-      ro.textContent = REBOOT_ORDER_LABEL[orderSrc] || "—";
+      var orderText = REBOOT_ORDER_LABEL[orderSrc] || "—";
+      // auto 模式走过降价兜底时点明，否则用户会疑惑「明明设了推荐优先，怎么买了便宜的」
+      if (s.realityFallbackToCost) orderText += "（推荐项买不起，已按价格兜底）";
+      ro.textContent = orderText;
     }
+    // 购买模式三选一：独立命令 setRealityBuyMode，不进 setFunction 表
+    $$("#realityModeRow [data-reality-mode]").forEach(function (c) {
+      var m = c.getAttribute("data-reality-mode");
+      var on = String(s.realityBuyMode || "auto").toLowerCase() === m;
+      c.disabled = !connected;
+      c.classList.toggle("is-active", on);
+      c.setAttribute("aria-pressed", on ? "true" : "false");
+    });
     var rb = $("#rebootBoughtText");
     if (rb) rb.textContent = formatInt(s.realityBought || 0) + " 项";
     var rn = $("#rebootCountText");
@@ -1514,6 +1470,24 @@
         toast((on ? "已开启：" : "已关闭：") + "自动购买现实升级");
       });
     }
+
+    // 现实升级购买模式（推荐优先 / 只按推荐 / 价格优先）：独立命令，不进 setFunction 表。
+    $$("#realityModeRow [data-reality-mode]").forEach(function (c) {
+      c.addEventListener("click", function () {
+        if (c.disabled) return;
+        var mode = c.getAttribute("data-reality-mode");
+        if (String(lastAgentStatus && lastAgentStatus.realityBuyMode || "auto").toLowerCase() === mode) return;
+        send({ type: "agent", command: "setRealityBuyMode", value: mode });
+        if (lastAgentStatus) lastAgentStatus.realityBuyMode = mode;
+        $$("#realityModeRow [data-reality-mode]").forEach(function (x) {
+          var on = x.getAttribute("data-reality-mode") === mode;
+          x.classList.toggle("is-active", on);
+          x.setAttribute("aria-pressed", on ? "true" : "false");
+        });
+        var label = { auto: "推荐优先", priority: "只按推荐", cost: "价格优先" }[mode] || mode;
+        toast("现实升级购买模式：" + label);
+      });
+    });
 
     // 预测矩阵：代理侧是独立命令 setPredictAuto（不进 setFunction 的六项表），
     // 所以大按钮与侧栏一键启动各自绑一条，命令与其它函数不同、交互与它们一致。
@@ -2307,7 +2281,9 @@
     if (s.failCount !== undefined) a.failCount = Number(s.failCount) || 0;
     a.lastError = s.lastError || '';
     if (s.lastRate !== undefined) a.lastRate = Number(s.lastRate) || 0;
-    if (s.tapTargets !== undefined) a.tapTargets = normalizeTargets(s.tapTargets);
+    if (s.tapTargets !== undefined) a.tapTargets = String(s.tapTargets || '');   // 实际生效的点击集合（只读展示）
+    if (s.tapTargetsSelected !== undefined) a.tapTargetsSelected = String(s.tapTargetsSelected || '');
+    if (s.tapProgressBar !== undefined) a.tapProgressBar = !!s.tapProgressBar;
     if (s.simType !== undefined) a.simType = String(s.simType || '');
     if (s.simSkips !== undefined) a.simSkips = Number(s.simSkips) || 0;
     if (s.bankALog10 !== undefined) a.bankALog10 = String(s.bankALog10 || '');
@@ -2315,10 +2291,110 @@
     if (s.currencyNames !== undefined) a.currencyNames = String(s.currencyNames || '');
     if (s.currencyApplicable !== undefined) a.currencyApplicable = String(s.currencyApplicable || '');
     if (s.currencyCount !== undefined) a.currencyCount = Number(s.currencyCount) || 0;
+    if (s.banks !== undefined) a.banks = String(s.banks || '');
 
     renderAgent();
     renderConnUI();
     applyAutoStatus(s);
+  }
+
+  /**
+   * 点击货币清单（可多选）。
+   * 数据源优先级：
+   *   1) banks（"熵 1.61e168;想法 2.57e152"）——宿主已按当前模拟过滤好，直接按 ; 拆即可；
+   *   2) banks 为空时退回 currencyNames（"evo=熵,idea=想法"）+ bankLog10（"evo:1.61e168,…"），
+   *      再用 currencyApplicable / currencyCount 限定范围。
+   * 每个条目带 data-currency-key（evo/idea/sci/dino），点击切换选中并把多选串发给插件。
+   * 选中态来自 tapTargetsSelected（空 = 全部适用）。
+   * 每 0.5 秒会跑一次，所以用「签名相同就不重建 DOM」的方式省掉无意义重排。
+   */
+  var lastCurrencyKey = null;
+
+  function renderCurrencies(a) {
+    var listEl = $('#currencyList');
+    if (!listEl) return;
+
+    var connected = !!a.connected;
+    var banksRaw = String(a.banks === undefined || a.banks === null ? '' : a.banks);
+    var namesRaw = String(a.currencyNames || '');
+    var mapRaw = String(a.bankLog10 || '');
+    var selectedRaw = String(a.tapTargetsSelected || '');
+    var key = (connected ? '1' : '0') + '|' + banksRaw + '|' + namesRaw + '|' + mapRaw +
+      '|' + String(a.currencyApplicable || '') + '|' + String(a.currencyCount || 0) +
+      '|' + selectedRaw;
+    if (key === lastCurrencyKey) return;
+    lastCurrencyKey = key;
+
+    var names = parseCurrencyNames(namesRaw);
+    var keys = parseKeyList(a.currencyApplicable);
+    var rows = [];   // [{key, name, value}]
+
+    if (connected) {
+      // 1) 首选 banks（项目既有约定：中文名由插件决定，前端只按 ; 拆）
+      var bankRows = parseBanks(banksRaw);
+
+      // 2) 兜底：banks 为空时用 currencyNames + bankLog10 组合
+      if (!bankRows.length) {
+        var vals = parseKeyValueMap(mapRaw);
+        var k2 = keys.length ? keys : Object.keys(names);
+        if (!k2.length) k2 = Object.keys(vals);
+        var limit = Number(a.currencyCount) || 0;
+        if (limit > 0 && k2.length > limit) k2 = k2.slice(0, limit);
+        bankRows = k2.map(function (k) {
+          return { name: names[k] || k, value: vals[k] || '' };
+        });
+      }
+
+      // 把语义 key 配回每一行：优先按「适用 key 的中文名」匹配，配不上就按顺序
+      var used = {};
+      bankRows.forEach(function (r, i) {
+        var matched = null;
+        for (var j = 0; j < keys.length; j++) {
+          var ck = keys[j];
+          if (used[ck]) continue;
+          if (names[ck] && names[ck] === r.name) { matched = ck; break; }
+        }
+        if (!matched && keys.length === bankRows.length) matched = keys[i];
+        if (matched) used[matched] = true;
+        rows.push({ key: matched || '', name: r.name, value: r.value });
+      });
+    }
+
+    while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
+
+    if (!rows.length) {
+      var empty = document.createElement('span');
+      empty.className = 'currency-item is-empty';
+      empty.textContent = '—';
+      listEl.appendChild(empty);
+      return;
+    }
+
+    var selList = parseKeyList(selectedRaw);
+
+    rows.forEach(function (r) {
+      var on = selList.length === 0 ? true : (r.key ? selList.indexOf(r.key) >= 0 : true);
+      var item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'currency-item' + (on ? ' is-on' : '');
+      if (r.key) item.setAttribute('data-currency-key', r.key);
+      item.setAttribute('aria-pressed', on ? 'true' : 'false');
+      item.title = r.key ? ('点击切换：' + (r.name || r.key)) : (r.name || '');
+
+      var nameEl = document.createElement('span');
+      nameEl.className = 'currency-name';
+      nameEl.textContent = r.name || '—';
+
+      var valEl = document.createElement('span');
+      valEl.className = 'currency-value';
+      // 量级是 "1.61e168" 这种大数，交给 formatNumber 统一（取不到显示「—」）
+      valEl.textContent = r.value ? formatNumber(r.value) : '—';
+      if (r.value) valEl.title = String(r.value);
+
+      item.appendChild(nameEl);
+      item.appendChild(valEl);
+      listEl.appendChild(item);
+    });
   }
 
   function renderAgent() {
@@ -2352,53 +2428,15 @@
     rl.disabled = !connected;
     rl.checked = a.respectLimit;
 
-    // 点击目标货币（多选）：选中态 = 在 tapTargets 里。
-    // 按钮数量跟随当前模拟的货币种数（活动里可能是 1~4 种）：不适用的货币整块隐藏，
-    // 但**选中状态保留在 tapTargets 里**，切回对应模拟时按钮和选中态一起回来。
-    var selected = parseTargets(a.tapTargets);
-    var applicableNow = parseTargets(a.currencyApplicable);
-    // 适用表为空（旧版代理 / 活动数据还没到）时不过滤，四个按钮照常显示
-    var canFilterChips = connected && applicableNow.length > 0;
-    $$('#targetRow .chip').forEach(function (c) {
-      var key = c.getAttribute('data-target');
-      var on = selected.indexOf(key) >= 0;
-      var applies = currencyApplies(key);
-      // 断连时才真禁用；「非当前仿真」的货币不再变灰，而是直接隐藏，
-      // 所以这里用 is-na 类而不是 disabled（disabled 会拦掉点击）。
-      c.disabled = !connected;
-      c.classList.toggle('is-active', on);
-      c.classList.toggle('is-na', !applies);
-      // 用行内 display 而不是 hidden 属性：.chip 自己的 display 会盖掉 [hidden]
-      var hide = canFilterChips && !applies;
-      if (c.style.display !== (hide ? 'none' : '')) c.style.display = hide ? 'none' : '';
-      c.setAttribute('aria-pressed', on ? 'true' : 'false');
-      // 货币名随当前模拟变化（活动场景是活动自己的币名）；先比较再写，避免每帧重排
-      var nameEl = c.querySelector('.chip-name');
-      if (nameEl) {
-        var nameText = currencyShortName(key) + ' ' + key.toUpperCase();
-        if (nameEl.textContent !== nameText) nameEl.textContent = nameText;
-      }
-      var tag = c.querySelector('.chip-tag');
-      if (tag) {
-        // 不适用的货币已经把按钮隐藏了，标签只留「当前仿真」这一种状态
-        var tagText = applies ? '当前仿真' : '';
-        if (tag.textContent !== tagText) tag.textContent = tagText;
-      }
-    });
-
-    // 所选目标全部不适用当前仿真时，代理会自动改点「第一个适用货币」（不改用户配置）。
-    // 这里如实告知，否则用户只看到一片灰 chip，会以为功能坏了。
-    var hintEl = $('#targetHint');
-    if (hintEl) {
-      var applicable = applicableNow;
-      var noneApplies = applicable.length > 0 && selected.length > 0 &&
-        selected.filter(function (t) { return applicable.indexOf(t) >= 0; }).length === 0;
-      var hintText = noneApplies
-        ? ('所选货币都不属于当前仿真，自动点击将改点「' + currencyShortName(applicable[0]) + '」，保存的目标不变。')
-        : TARGET_HINT_DEFAULT;
-      // 先比较再写：这段每 0.5 秒都会跑，避免无意义的文本重排
-      if (hintEl.textContent !== hintText) hintEl.textContent = hintText;
+    // 自动点进度条（活动里蜜蜂那种）
+    var pb = $('#progressBarAuto');
+    if (pb) {
+      pb.disabled = !connected;
+      pb.checked = a.tapProgressBar !== false;
     }
+
+    // 点击货币：可多选，只有当前模拟适用的货币会出现
+    renderCurrencies(a);
 
     // 仿真徽标
     var simName = a.simType;
@@ -2413,21 +2451,6 @@
       if (badge.textContent !== simText) badge.textContent = simText;
       if (badge.getAttribute('data-tip') !== simTip) badge.setAttribute('data-tip', simTip);
     }
-
-    // 当前量级：多选时逐个列出各货币自己的量级（代理按目标分别上报 bankLog10）
-    var bankMap = parseBankMap(a.bankLog10);
-    var bankText = '—';
-    if (connected) {
-      var bankParts = selected.map(function (k) {
-        // 旧版代理只发单值 bankALog10，作为兜底（仅对轮转到的那个目标准确）
-        var v = bankMap[k] || (selected.length === 1 ? a.bankALog10 : '');
-        // 前缀写货币名（活动场景是活动自己的币名），取不到才用 EVO/IDEA 这类静态缩写
-        return (currencyShortName(k) || TARGET_BANK_LABEL[k]) + ' ' + (v || '—');
-      });
-      bankText = bankParts.length ? bankParts.join(' / ') : '—';
-    }
-    var bankEl = $('#targetBank');
-    if (bankEl.textContent !== bankText) bankEl.textContent = bankText;
 
     // 统计
     $('#mTapCount').textContent = formatInt(a.tapCount);
@@ -3274,12 +3297,42 @@
       log('INFO', '遵守游戏限流：' + (e.target.checked ? '开启' : '关闭'));
     });
 
-    // 点击目标货币（多选）：点一下切换该货币的选中状态。
-    // 注意：非当前仿真的货币也能点选（只是不会真的点击），所以这里没有 disabled 判断。
-    $$('#targetRow .chip').forEach(function (chip) {
-      chip.addEventListener('click', function () {
-        toggleTarget(chip.getAttribute('data-target'));
+    /* 自动点进度条（活动里蜜蜂那种「点一下才跑条」的节点） */
+    var pbToggle = $('#progressBarAuto');
+    if (pbToggle) pbToggle.addEventListener('change', function (e) {
+      state.agent.tapProgressBar = e.target.checked;
+      send({ type: 'agent', command: 'setTapProgressBar', value: e.target.checked });
+      log('INFO', '自动点进度条：' + (e.target.checked ? '开启' : '关闭'));
+      toast('自动点进度条：' + (e.target.checked ? '已开启' : '已关闭'));
+    });
+
+    /* 点击货币多选：点一下切换选中；全不选 = 点全部适用货币（发空串） */
+    var currencyListEl = $('#currencyList');
+    if (currencyListEl) currencyListEl.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('[data-currency-key]') : null;
+      if (!btn) return;
+      var k = btn.getAttribute('data-currency-key');
+      if (!k) return;
+
+      var listEl2 = currencyListEl;
+      var all = [];
+      $$('[data-currency-key]', listEl2).forEach(function (b) {
+        var kk = b.getAttribute('data-currency-key');
+        if (kk) all.push(kk);
       });
+      var sel = parseKeyList(state.agent.tapTargetsSelected || '');
+      if (!sel.length) sel = all.slice();          // 空 = 全选，先展开成显式集合再切换
+      var idx = sel.indexOf(k);
+      if (idx >= 0) sel.splice(idx, 1); else sel.push(k);
+      if (sel.length === all.length) sel = [];      // 回到全选就用空串表示
+
+      var csv = sel.join(',');
+      state.agent.tapTargetsSelected = csv;
+      send({ type: 'agent', command: 'setTapTargets', value: csv });
+      lastCurrencyKey = null;                       // 强制重绘选中态
+      renderCurrencies(state.agent);
+      var label = btn.querySelector('.currency-name');
+      toast('点击货币：' + (csv ? csv : '全部适用'));
     });
 
     /* —— 日志 —— */
@@ -3420,6 +3473,38 @@
         var el = document.querySelector('#debugLogitsLive');
         if (el && v !== undefined && v !== null && v !== '') el.textContent = '当前罗吉特 ' + v;
       }; } catch (e) {}
+
+      /* 加速调试：开/关 4 倍，全部走插件的测试命令（不改存档、不消耗资源） */
+      function boostCmd(command, label) {
+        send({ type: 'agent', command: command, value: null });
+        var el = $('#boostStateText');
+        if (el) el.textContent = label + ' · 结果看日志页';
+        toast(label + '（结果见「日志」页的 BoostStatus / PRODUCTION_RATE）', 'ok');
+      }
+      var bOn = $('#boostOnBtn');
+      if (bOn) bOn.addEventListener('click', function () { boostCmd('debugForceBoost', '已请求开 4 倍加速'); });
+      var bOff = $('#boostOffBtn');
+      if (bOff) bOff.addEventListener('click', function () { boostCmd('debugClearBoost', '已请求关闭加速'); });
+      var bQ = $('#boostQueryBtn');
+      if (bQ) bQ.addEventListener('click', function () {
+        // debugForceBoost 会顺带打印 BoostStatus / PRODUCTION_RATE，但幂等（已是 4 倍时只读不写）。
+        send({ type: 'agent', command: 'debugForceBoost', value: null });
+        toast('状态见「日志」页：BoostStatus / PRODUCTION_RATE（×4 时应为 4.4）', 'ok');
+      });
+
+      /* 进入指定活动 */
+      var evList = $('#eventListBtn');
+      if (evList) evList.addEventListener('click', function () {
+        send({ type: 'agent', command: 'debugListEvents', value: null });
+        toast('活动列表已发到「日志」页', 'ok');
+      });
+      var evEnter = $('#eventEnterBtn');
+      if (evEnter) evEnter.addEventListener('click', function () {
+        var key = ($('#eventKeyInput').value || '').trim();
+        if (!key) { toast('请先填活动 key（可点「列出全部活动」查）', 'error'); return; }
+        send({ type: 'agent', command: 'debugEnterEventKey', value: key });
+        toast('已请求进入活动：' + key, 'ok');
+      });
     })();
 
     /* —— 设置 · 游戏内插件 —— */
@@ -3524,41 +3609,6 @@
     log('INFO', '设置速率：' + rate + ' 次/秒');
     renderAgent();
     renderConnUI();
-  }
-
-  function setTapTargets(list, hint) {
-    var joined = normalizeTargets(joinTargets(list));
-    if (joined === state.agent.tapTargets) {
-      renderAgent();
-      return;
-    }
-    state.agent.tapTargets = joined;
-    send({ type: 'agent', command: 'setTapTargets', value: joined });
-    var names = parseTargets(joined).map(function (k) { return currencyName(k); }).join('、');
-    log('INFO', '设置点击目标：' + names + '（' + joined + '）' + (hint || ''));
-    renderAgent();
-    renderConnUI();
-  }
-
-  /** 切换单个货币的选中状态（多选）。至少要保留一个，全取消时回退到首选可用项。 */
-  function toggleTarget(target) {
-    if (TARGET_KEYS.indexOf(target) < 0) return;
-    var list = parseTargets(state.agent.tapTargets);
-    var idx = list.indexOf(target);
-    var hint = '';
-    if (idx >= 0) {
-      if (list.length === 1) {
-        // 不允许空集：代理侧会回落到 evo，前端也保持一致，避免"点了没反应"
-        hint = '（至少保留一个目标）';
-        toast('至少保留一个点击目标', 'warn');
-        return;
-      }
-      list.splice(idx, 1);
-    } else {
-      list.push(target);
-      if (!currencyApplies(target)) hint = '（该货币不属于当前仿真，会自动跳过）';
-    }
-    setTapTargets(list, hint);
   }
 
   /* ========================================================================

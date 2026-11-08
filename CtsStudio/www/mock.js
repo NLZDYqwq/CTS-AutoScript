@@ -142,6 +142,7 @@
     failCount: 3,
     lastError: '',
     lastRate: 9,
+    /* 旧版字段：前端已改为只读展示货币，不再消费这一项（宿主仍会下发，保留以贴近真实契约） */
     tapTargets: 'evo,idea',
     simType: 'main',
     simSkips: 0,
@@ -154,8 +155,8 @@
        currencyNames: 'evo=星尘,idea=能量,sci=暗物质,dino=—',
        currencyApplicable: 'evo,idea,sci',
        currencyCount: 3 */
-    /* ---- 货币存量（后端契约：分号分隔，每段「中文名 空格 数量级」） ---- */
-    banks: '熵 1.61e168;想法 2.57e152;研究 3.14e40;恐龙 8.40e39',
+    /* ---- 货币存量（后端契约：分号分隔，每段「中文名 空格 数量级」，宿主已按当前模拟过滤） ---- */
+    banks: '熵 1.61e168;想法 2.57e152',
     logits: 719,
     /* ---- 函数页契约：functions[] 按 id 取用（前端不依赖数组下标） ---- */
     functions: [

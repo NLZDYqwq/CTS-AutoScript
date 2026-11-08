@@ -481,36 +481,25 @@
                   <span>遵守游戏限流</span>
                 </label>
                 <p class="hint hint-sm">开启后，达到游戏侧速率上限时自动让步，避免触发风控。</p>
+                <label class="check-line">
+                  <input type="checkbox" id="progressBarAuto" checked disabled>
+                  <span>自动点进度条</span>
+                </label>
+                <p class="hint hint-sm">活动里「点一下才跑条、跑满给货币」的节点（比如蜜蜂），开启后会自动帮你点。</p>
               </div>
 
-              <!-- 点击目标货币（多选，整行） -->
+              <!-- 点击货币：可多选；只列出当前模拟适用的货币 -->
               <div class="agent-block agent-block-wide">
                 <div class="agent-block-head">
-                  <span class="agent-block-title">点击目标<em class="agent-block-note">可多选</em></span>
+                  <span class="agent-block-title">点击货币</span>
                   <span class="target-meta">
                     <span class="sim-badge" id="simBadge" data-sim="">仿真 —</span>
-                    <span class="meta-text" id="targetBank">—</span>
                   </span>
                 </div>
-                <div class="preset-row preset-row-multi" id="targetRow">
-                  <button class="chip" data-target="evo" aria-pressed="false" disabled>
-                    <span class="chip-name">熵 EVO</span>
-                    <span class="chip-tag" id="tagEvo">当前仿真</span>
-                  </button>
-                  <button class="chip" data-target="idea" aria-pressed="false" disabled>
-                    <span class="chip-name">理念 IDEA</span>
-                    <span class="chip-tag" id="tagIdea">当前仿真</span>
-                  </button>
-                  <button class="chip" data-target="sci" aria-pressed="false" disabled>
-                    <span class="chip-name">突变 SCI</span>
-                    <span class="chip-tag" id="tagSci">当前仿真</span>
-                  </button>
-                  <button class="chip" data-target="dino" aria-pressed="false" disabled>
-                    <span class="chip-name">化石 DINO</span>
-                    <span class="chip-tag" id="tagDino">当前仿真</span>
-                  </button>
+                <div class="currency-list" id="currencyList" data-probe>
+                  <span class="currency-item is-empty">—</span>
                 </div>
-                <p class="hint hint-sm" id="targetHint">可同时选中多个货币，自动点击会按顺序轮流点击它们。不属于当前模拟的货币会隐藏，名称随当前模拟变化。</p>
+                <p class="hint hint-sm">点击切换选中；只有当前模拟适用的货币会出现，切换场景会自动按交集生效。全部不选 = 点全部适用货币。</p>
               </div>
             </div>
 
@@ -966,6 +955,20 @@
             </div>
 
             <div class="fn-body" id="fnBody-rebootReality">
+              <div class="auto-row">
+                <div class="auto-label">
+                  <strong>购买模式</strong>
+                  <span class="auto-state">按什么顺序买现实升级</span>
+                </div>
+                <div class="auto-control">
+                  <div class="segmented" id="realityModeRow" role="group" aria-label="购买模式">
+                    <button class="segment" data-reality-mode="auto" aria-pressed="true" title="先按系统推荐的顺序买，推荐项都买不起时再按价格从低到高买">推荐优先</button>
+                    <button class="segment" data-reality-mode="priority" aria-pressed="false" title="只按系统推荐顺序买，买不起就停手，不降价兜底">只按推荐</button>
+                    <button class="segment" data-reality-mode="cost" aria-pressed="false" title="不看推荐，只按价格从低到高买">价格优先</button>
+                  </div>
+                </div>
+              </div>
+
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>购买顺序来源</strong>
@@ -1437,6 +1440,34 @@
               <span class="auto-state">罗吉特存在游戏的 stat_doober.owned 上；操作结果会写到「日志」页（游戏内插件日志）</span>
             </div>
           </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">加速调试</h2>
+            <div class="card-actions"><span class="auto-state" id="boostStateText">—</span></div>
+          </div>
+          <div class="field-row">
+            <button class="btn" id="boostOnBtn">开 4 倍加速</button>
+            <button class="btn btn-ghost" id="boostOffBtn">关掉加速（1 倍）</button>
+            <button class="btn btn-ghost" id="boostQueryBtn">查状态</button>
+          </div>
+          <p class="hint hint-sm">「开 4 倍」用游戏自己的 DEBUGResetAll2XBoostTimers(1200) 造出 OVERDRIVE；
+            「关掉」用 (0) 回到 1 倍。两者都不消耗任何游戏资源，仅供测试对比。状态见「日志」页的 PRODUCTION_RATE。</p>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">进入指定活动</h2>
+            <div class="card-actions"><span class="auto-state">测试用</span></div>
+          </div>
+          <div class="field-row">
+            <input class="input mono grow" id="eventKeyInput" type="text" placeholder="活动 key，例如 pollen / tea / money">
+            <button class="btn" id="eventListBtn">列出全部活动</button>
+            <button class="btn" id="eventEnterBtn">进入</button>
+          </div>
+          <p class="hint hint-sm">点「列出全部活动」后到「日志」页看可用 key（形如 <span class="mono">pollen · 币种 1</span>）。
+            进入用的是游戏自己的 LteServer.ForceEvent(key) + OnPressedJoin()，等价于玩家点「参加活动」。</p>
         </div>
 
         <div class="card">

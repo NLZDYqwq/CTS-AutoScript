@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
@@ -146,6 +146,10 @@ namespace CtsAgent
         /// 多选：每秒按轮转顺序在这几个目标之间循环点击。
         /// </summary>
         public string TapTargets = "evo";
+        /// <summary>用户手选的货币（空 = 全部适用）。与 TapTargets 的交集才是实际点击集合。</summary>
+        public string TapTargetsSelected = "";
+        /// <summary>是否自动点进度条节点（活动里蜜蜂那种）。</summary>
+        public bool TapProgressBar = true;
         /// <summary>游戏当前仿真类型：main / dino / beyond / event / invalid；空串表示未取到。</summary>
         public string SimType = "";
         /// <summary>因「所选目标全部不属于当前仿真」而跳过的点击次数。</summary>
@@ -231,6 +235,12 @@ namespace CtsAgent
         public bool AutoReboot;
         /// <summary>重启后是否自动购买现实引擎升级。</summary>
         public bool RebootAutoBuy = true;
+        /// <summary>现实升级购买模式：auto（推荐优先、买不起再按价）/ priority（只按推荐）/ cost（只按价）。</summary>
+        public string RealityBuyMode = "auto";
+        /// <summary>自动领奖励的权威总开关（不再由子模式反推，避免改子模式把总开关顶开）。</summary>
+        public bool AutoRewardOn;
+        /// <summary>上一轮现实购买是否走了「降价兜底」（仅 auto 模式可能出现）。</summary>
+        public bool RealityFallbackToCost;
         /// <summary>触发条件模式：auto / time / fills。</summary>
         public string RebootMode = "auto";
         /// <summary>time 模式的等待分钟数（玩家设定值）。</summary>
@@ -327,6 +337,8 @@ namespace CtsAgent
             c.BankALog10 = BankALog10;
             c.BankLog10 = BankLog10;
             c.TapTargets = TapTargets;
+            c.TapTargetsSelected = TapTargetsSelected;
+            c.TapProgressBar = TapProgressBar;
             c.SimType = SimType;
             c.SimSkips = SimSkips;
             c.CurrencyNames = CurrencyNames;
@@ -371,6 +383,9 @@ namespace CtsAgent
             c.RebootOrderSource = RebootOrderSource;
             c.AutoReboot = AutoReboot;
             c.RebootAutoBuy = RebootAutoBuy;
+            c.RealityBuyMode = RealityBuyMode;
+            c.AutoRewardOn = AutoRewardOn;
+            c.RealityFallbackToCost = RealityFallbackToCost;
             c.RebootMode = RebootMode;
             c.RebootTimeMinutes = RebootTimeMinutes;
             c.RebootTimeLeftSeconds = RebootTimeLeftSeconds;
@@ -440,6 +455,14 @@ namespace CtsAgent
         /// <summary>单条报文长度上限，防止畸形客户端撑爆内存。</summary>
         private const int MaxLineLength = 4096;
 
+        /// <summary>
+        /// 管道服务启动前的静默延迟（毫秒）。插件在 Awake 里启动本服务时，游戏正处在 Loader
+        /// 场景加载中；此时立刻构造 NamedPipeServerStream 会在 Mono 里触发程序集加载，
+        /// 与主线程的场景加载争锁，真机上表现为「卡死在 Loader、永不进 Main」。
+        /// 等过了这段窗口再建管道即可（游戏进 Main 通常只需 2~3 秒，宿主侧连接有重试，不受影响）。
+        /// </summary>
+        private const int StartupDelayMs = 3000;
+
         private readonly string _pipeName;
         private readonly ManualLogSource _log;
         private readonly string _version;
@@ -484,6 +507,13 @@ namespace CtsAgent
         }
 
         /// <summary>启动后台 accept 线程。可重复调用（已启动时忽略）。</summary>
+        /// <remarks>
+        /// ★ 必须在**主线程**调用。这里只 memulai线程，不在主线程做任何管道 I/O：
+        /// `NamedPipeServerStream` 的构造在 Mono 下首次执行会加载网络/安全相关程序集，
+        /// 如果放在后台线程、又恰好赶上 Unity 正在加载场景（Loader），两条线程会争抢
+        /// Mono 的域/程序集锁，表现为「游戏卡在 Loader、主线程 CPU 恒定、永不进 Main」。
+        /// 因此把首次构造留在后台线程的循环里，并给循环一个可退避的启动延迟。
+        /// </remarks>
         public void Start()
         {
             if (_running)
@@ -551,6 +581,11 @@ namespace CtsAgent
         /// </summary>
         private void Loop()
         {
+            // ★ 启动延迟：Awake 阶段游戏还在加载 Loader 场景，此时立刻构造 NamedPipeServerStream
+            //   会与 Unity 主线程的场景加载争抢 Mono 的程序集/域锁，真机表现为「卡死在 Loader、
+            //   主线程 CPU 恒定、永不进 Main」。先静默等一小段，错过这段关键窗口再建管道。
+            try { Thread.Sleep(StartupDelayMs); } catch { }
+
             while (_running)
             {
                 NamedPipeServerStream pipe = null;
@@ -817,6 +852,8 @@ namespace CtsAgent
             sb.Append(",\"banks\":").Append(MiniJson.Quote(s.Banks ?? ""));
             sb.Append(",\"logits\":").Append(NumD(s.Logits));
             sb.Append(",\"tapTargets\":").Append(MiniJson.Quote(s.TapTargets ?? "evo"));
+            sb.Append(",\"tapTargetsSelected\":").Append(MiniJson.Quote(s.TapTargetsSelected ?? ""));
+            sb.Append(",\"tapProgressBar\":").Append(s.TapProgressBar ? "true" : "false");
             sb.Append(",\"simType\":").Append(MiniJson.Quote(s.SimType ?? ""));
             sb.Append(",\"simSkips\":").Append(s.SimSkips.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"currencyNames\":").Append(MiniJson.Quote(s.CurrencyNames ?? ""));
@@ -863,6 +900,9 @@ namespace CtsAgent
             sb.Append(",\"rebootOrderSource\":").Append(MiniJson.Quote(s.RebootOrderSource ?? "none"));
             sb.Append(",\"autoReboot\":").Append(s.AutoReboot ? "true" : "false");
             sb.Append(",\"rebootAutoBuy\":").Append(s.RebootAutoBuy ? "true" : "false");
+            sb.Append(",\"realityBuyMode\":").Append(MiniJson.Quote(s.RealityBuyMode ?? "auto"));
+            sb.Append(",\"autoRewardOn\":").Append(s.AutoRewardOn ? "true" : "false");
+            sb.Append(",\"realityFallbackToCost\":").Append(s.RealityFallbackToCost ? "true" : "false");
             sb.Append(",\"rebootMode\":").Append(MiniJson.Quote(s.RebootMode ?? "auto"));
             sb.Append(",\"rebootTimeMinutes\":").Append(s.RebootTimeMinutes.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"rebootTimeLeftSeconds\":").Append(s.RebootTimeLeftSeconds.ToString(CultureInfo.InvariantCulture));

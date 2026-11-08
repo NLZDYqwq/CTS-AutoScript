@@ -815,9 +815,7 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .5; }
 
 .agent-body.is-disabled { opacity: .5; }
 
-/* 断连时整块不可交互。点击目标 chip 因为要「变灰但仍可点选」而不能用 disabled，
-   所以在这里统一拦截指针事件，避免断连状态下还能改设置。 */
-.agent-body.is-disabled #targetRow,
+/* 断连时主开关区不可交互；当前货币区是纯只读展示，无需拦截 */
 .agent-body.is-disabled .agent-main { pointer-events: none; }
 
 .notice {
@@ -918,7 +916,7 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .5; }
 .agent-block-title { font-size: 12.5px; color: var(--text-2); font-weight: 600; }
 
 .rate-value {
-  font-family: var(--font-serif);
+  font-family: var(--font-mono);
   font-size: 20px;
   font-weight: 600;
   color: var(--accent);
@@ -991,61 +989,87 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .5; }
 
 .chip:disabled { opacity: .45; cursor: not-allowed; }
 
-/* —— 点击目标多选：非当前仿真的货币「变灰但仍可点选」——
-   注意：这里刻意不用 :disabled —— disabled 会拦截点击，
-   而需求是「变灰不生效，但仍可以调整是否选中」。 */
-.chip.is-na {
-  background: var(--surface-2);
-  border-style: dashed;
-  border-color: var(--border);
-  color: var(--text-3);
-  opacity: .62;
-}
-
-.chip.is-na:hover:not(:disabled) { border-color: var(--text-3); color: var(--text-2); }
-
-/* 非当前仿真 + 已选中：保留可读的选中态，但明显比可用项弱 */
-.chip.is-na.is-active {
-  background: var(--surface-2);
-  border: 1px dashed var(--text-3);
-  color: var(--text-2);
-  font-weight: 600;
-  opacity: .78;
-}
-
-/* 多选 chip：上方货币名 + 下方灰色小标签（"非当前仿真"） */
-.preset-row-multi .chip {
+/* —— 当前货币（只读清单）——
+   货币由游戏当前模拟动态决定，条目数量随场景变化（活动里可能是 1~4 种），
+   所以用自动换行的流式布局而不是固定列数的网格。 */
+.currency-list {
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 1px;
-  padding: 6px 2px;
-  line-height: 1.25;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
 }
 
-.chip-name { white-space: nowrap; }
+.currency-item {
+  /* 沿用最初那版「货币胶囊」的观感：圆角胶囊 + 12px 字 + 选中反白 */
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  min-height: 28px;
+  cursor: pointer;
+  transition: all var(--t);
+}
 
-.chip-tag {
-  font-size: 10px;
-  font-weight: 400;
-  color: var(--text-3);
+.currency-item:hover:not(.is-on) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.currency-item:active { transform: scale(.96); }
+
+.currency-item:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 2px;
+}
+
+.currency-item.is-on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+/* 选中态本身就在强调色上，hover 不能再把文字刷成强调色（否则字消失） */
+.currency-item.is-on:hover {
+  border-color: var(--accent-hover);
+  color: #fff;
+}
+
+.currency-item.is-on .currency-name { color: #fff; }
+.currency-item.is-on .currency-value { color: #fff; }
+
+.currency-name {
+  font-size: 12px;
+  color: var(--text-2);
   white-space: nowrap;
-  min-height: 12px;
 }
 
-.chip-tag:empty { display: none; }
-.chip.is-active .chip-tag { color: rgba(255,255,255,.82); }
-.chip.is-na.is-active .chip-tag { color: var(--text-3); }
+.currency-value {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 
-/* 点击目标块头部：仿真徽标 + 当前量级 */
-.agent-block-note {
-  margin-left: 6px;
-  font-size: 11px;
-  font-style: normal;
-  font-weight: 400;
+/* 无数据（断连 / 宿主未下发）时只留一个占位短横 */
+.currency-item.is-empty {
+  border-style: dashed;
   color: var(--text-3);
+  font-size: 12px;
+  background: var(--surface-2);
 }
 
+/* 当前货币块头部：仿真徽标 */
 .target-meta {
   display: inline-flex;
   align-items: center;
@@ -1096,7 +1120,7 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .5; }
 .mini-label { font-size: 11px; color: var(--text-3); margin-bottom: 4px; }
 
 .mini-value {
-  font-family: var(--font-serif);
+  font-family: var(--font-mono);
   font-size: 19px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;

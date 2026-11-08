@@ -246,22 +246,35 @@ namespace CtsAgent
         // 挂机时收入不是常数：买生成器、拿强化都会让它持续上涨。推演要按这个复利外推，
         // 否则「先花钱买物品提产量」这件明显更快的事在模型里永远算不出收益。
         // ---- 决策追踪（只读审计用）----
-        // ETA 去抖：保存最近几次的估计值，对外用中位数，避免边攒钱边刷新导致数字来回跳
-        private readonly List<double> _etaHist = new List<double>();
-        private const int EtaHistSize = 5;
 
-        /// <summary>把本次 ETA 放进滑动窗口并返回中位数（样本不足时返回原值）。</summary>
-        private double SmoothEta(double v)
-        {
-            if (double.IsNaN(v) || double.IsPositiveInfinity(v) || v <= 0) return v;
-            _etaHist.Add(v);
-            while (_etaHist.Count > EtaHistSize) _etaHist.RemoveAt(0);
-            if (_etaHist.Count < 3) return v;
-            var sorted = new List<double>(_etaHist);
-            sorted.Sort();
-            return sorted[sorted.Count / 2];
-        }
-        private int _fullTreeUnknown;     // 全树推演里因价格读不到而排除的节点数
+        // ---- ETA 单一出口：单调承诺 + 5 秒发布 ----
+        // 需求：时间预测不该「变来变去、时快时慢」。原先 ETA 有四层口径（最优买分支 / 不买分支 /
+        // 实测速率 / 下一目标×剩余）各自兜底，每轮可能落在不同层，于是数字在层与层之间阶跃。
+        // 现在「选层」只发生在 PickEta() 一处，选出来的值再经 CommitEta() 收敛成「对外承诺」：
+        // 承诺用「完成时刻」表达（realtime 秒），一旦立下只允许前移，所以对外剩余秒数只能随真实
+        // 时间单调下降；对外字段（Eta / EtaSeconds）每 EtaPublishSeconds 才刷新一次。
+        private const float EtaPublishSeconds = 5f;        // 对外 Eta / EtaSeconds 的刷新间隔（秒）
+        private const double EtaDeadlineSlack = 0.5;       // 小于 0.5 秒的「更早完成」当作没变化
+        private const double EtaUpperBoundFactor = 3.0;    // 实测外推最多可超过推演乐观上界的倍数
+        private const double EtaStaleGraceSeconds = 120.0; // 承诺完成时刻过期后的宽限（秒）
+        private const float EtaRateWindowSeconds = 1800f;  // 实测速率只看最近 30 分钟的清空记录
+        private double _etaDeadline = double.PositiveInfinity;  // 已对外承诺的完成时刻（realtime 秒）
+        private float _etaDeadlineAt;                      // 立下承诺的时刻（realtime 秒）
+        private int _etaGoalCountAt;                       // 立下承诺时的剩余项数
+        private int _etaTotalAt = -1;                      // 立下承诺时的分母（变了说明换了场景/节点集）
+        private float _etaPublishAt;                       // 上次对外发布的时刻（realtime 秒）
+        private double _etaPublished = double.NaN;         // 上次对外发布的剩余秒数
+        private string _etaText = "";                      // 上次对外发布的文案（即 Eta 字段的内容）
+        private double _etaNearShown = double.NaN;         // 上次发布时「场上」用的秒数（计划行同源）
+        /// <summary>
+        /// 「场上 N 项」这一段的完成时刻（realtime 绝对秒）。与总时长同一套单调承诺：
+        /// 只接受更早的时刻，抖动出来的更大值原样丢弃。
+        /// 之前这一段直接发布每轮重算的裸值，表现为 0→19→2→32→11→17 秒来回跳（真机实测），
+        /// 正是用户说的「倒计时变来变去、时快时慢」。
+        /// </summary>
+        private double _etaNearDeadline = double.PositiveInfinity;
+        private string _etaSource = "未估算";               // 本轮 ETA 最终取层的标注（诊断）
+
         private int _planNextGoal = -1;   // 计划行指向的下一个目标（用于与「场上」用时对齐）
         private bool _trace;
         private readonly List<string> _traceLines = new List<string>();
@@ -351,13 +364,12 @@ namespace CtsAgent
             if (!BuildSnapshot())
             {
                 Plan = "读不到 ItemInfo / Calculator，等待场景就绪";
-                Eta = "";
-                EtaSeconds = double.PositiveInfinity;
+                ResetEta("", double.PositiveInfinity);
                 return;
             }
             Bought = Total - _goalCount;
             if (Total > 0 && _goalCount > 0) Decide(false);
-            else { Eta = ""; EtaSeconds = double.PositiveInfinity; Plan = "当前模拟无可买节点"; }
+            else { ResetEta("", double.PositiveInfinity); Plan = "当前模拟无可买节点"; }
         }
 
         private void Step()
@@ -366,6 +378,31 @@ namespace CtsAgent
             _budgetSw.Restart();
             try { StepCore(); }
             finally { _budgetSw.Stop(); _lastStepMs = _budgetSw.Elapsed.TotalMilliseconds; }
+        }
+
+        /// <summary>
+        /// 清空 ETA 的对外承诺并给出「本轮无可用估计」的对外值。
+        /// 场景就绪失败 / 无可买节点 / 已清空这几种终态都走这里，
+        /// 免得上一场留下的完成时刻被下一场沿用（那会让倒计时凭空跳一大步）。
+        /// </summary>
+        private void ResetEta(string text, double seconds)
+        {
+            try
+            {
+                _etaDeadline = double.PositiveInfinity;
+                _etaDeadlineAt = 0f;
+                _etaGoalCountAt = 0;
+                _etaTotalAt = -1;
+                _etaPublishAt = 0f;
+                _etaPublished = seconds;
+                _etaNearShown = double.NaN;
+                _etaNearDeadline = double.PositiveInfinity;
+                _etaSource = "未估算";
+                _etaText = text ?? "";
+                Eta = _etaText;
+                EtaSeconds = seconds;
+            }
+            catch { }
         }
 
         private void StepCore()
@@ -378,8 +415,7 @@ namespace CtsAgent
             {
                 State = "当前模拟无可买节点";
                 Plan = "读不到 ItemInfo / Calculator，等待场景就绪";
-                Eta = "";
-                EtaSeconds = double.PositiveInfinity;
+                ResetEta("", double.PositiveInfinity);
                 Bought = 0;
                 Total = 0;
                 return;
@@ -394,8 +430,7 @@ namespace CtsAgent
             {
                 State = "当前模拟无可买节点";
                 Plan = "当前模拟没有可买的研究节点";
-                Eta = "";
-                EtaSeconds = double.PositiveInfinity;
+                ResetEta("", double.PositiveInfinity);
                 return;
             }
 
@@ -403,8 +438,7 @@ namespace CtsAgent
             {
                 State = "已完成";
                 Plan = "全部节点已清空";
-                EtaSeconds = 0;
-                Eta = FormatDuration(0);
+                ResetEta(FormatDuration(0), 0);
                 if (!_completeLogged)
                 {
                     _completeLogged = true;
@@ -523,50 +557,16 @@ namespace CtsAgent
             phaseSw.Stop();
             _candMs = phaseSw.Elapsed.TotalMilliseconds;
 
-            // 「预计清空用时」= 按当前收入继续推进、每到够钱就买的最短用时。
-            // 口径优先级：最优买分支 → 不买分支（买分支没有更优解时它就是下界）。
-            // 旧口径只看「不买分支」，活动里那支必然撞上限，于是长期显示「无法估算」。
-            double etaSource = _decisionBest;
-            if (double.IsNaN(etaSource) || double.IsPositiveInfinity(etaSource) || etaSource > _decisionWait)
-                etaSource = _decisionWait;
+            // ============ ETA：单一出口（选层 + 单调承诺 + 5 秒发布）============
+            // 这里以前是「四层口径彼此不同的兜底」：最优买分支 → 不买分支 → 实测速率 →
+            // 下一目标×剩余。每轮决策可能落在不同层，于是同一个倒计时一会儿 3 分钟、
+            // 一会儿 7 小时，看上去「时快时慢」。现在「选层」只发生在 PickEta() 一处，
+            // 结果再交给 CommitEta() 收敛成对外承诺（只许前移、每 5 秒发布一次）。
+            double etaSource;
+            string etaOrigin;
+            bool overHorizon;
+            PickEta(out etaSource, out etaOrigin, out overHorizon);
 
-            // 【速率外推】推演在活动后期是极端尺度（目标价 1e14~1e18 而收入 1e3），
-            // 线性外推必然得到「几万年」甚至退化出 0 这种无效值。改用「实测清空速率」：
-            // 用最近真的清掉的那几项算出「每项平均耗时」，再乘剩余项数。
-            // 它随时会随实际推进（尤其是买物品提速之后）自动变小，比任何静态模型都更贴近现实。
-            // 推演给的用时超过活动剩余时间时，也改用实测速率：
-            // 模型的「目标价恒定」假设在活动后期不成立（价格会随进度变），
-            // 而实测速率天然包含了玩家真实的推进节奏，比模型外推可信。
-            bool overHorizon = _simLeftValid && _simLeftSeconds > 0
-                               && !double.IsNaN(etaSource) && !double.IsPositiveInfinity(etaSource)
-                               && etaSource > _simLeftSeconds;
-            if (double.IsNaN(etaSource) || double.IsPositiveInfinity(etaSource) || etaSource <= 0 || overHorizon)
-            {
-                double rateEta = EtaByObservedRate();
-                if (!double.IsNaN(rateEta) && rateEta > 0)
-                {
-                    // 有真实样本时，取两者较小者：既不让模型的重口拖住，也不假装比实测更快
-                    etaSource = overHorizon ? Math.Min(rateEta, etaSource) : rateEta;
-                }
-            }
-
-            // 最后一道兜底：推演退化（返回 0 / 撞顶）且还没有清空速率样本时，
-            // 用「下一个目标还需多久 × 剩余项数」给一个自洽的量级 —— 与「下一步计划」那一行同源，
-            // 不会出现「计划说还需 18 分钟、预计清空却写 0 秒」这种自相矛盾。
-            if (double.IsNaN(etaSource) || double.IsPositiveInfinity(etaSource) || etaSource <= 0)
-            {
-                int nx = NextGoalByArrival();
-                if (nx >= 0 && _goalCount > 0)
-                {
-                    Node nxNode = _nodes[nx];
-                    double one = TimeToReach(_banks[nxNode.SlotIdx], _income[nxNode.SlotIdx], nxNode.CostLog);
-                    if (!double.IsNaN(one) && one > 0 && !double.IsInfinity(one))
-                    {
-                        double est = one * _goalCount;
-                        etaSource = est > TimeCap ? TimeCap : est;
-                    }
-                }
-            }
             // 【只对已解锁的目标算用时】未解锁节点的 cost 是 baseCost × CalculateEnhancementMult()，
             // 而 enhanceMult 会随进度膨胀到 1e40 量级，把它们算进去会得出「53 年 / 57.7 年」这种明显错误。
             // 远端节点的价格此刻没有决策意义：它们是逐级解锁、逐级购买的，价格到那时才确定。
@@ -574,82 +574,13 @@ namespace CtsAgent
             ComputeNearTermEta(out nearEta, out nearCount, out farCount);
 
             bool nearValid = !double.IsNaN(nearEta) && !double.IsPositiveInfinity(nearEta) && nearEta > 0;
-            bool totalValid = !double.IsNaN(etaSource) && !double.IsPositiveInfinity(etaSource)
-                              && etaSource > 0 && etaSource <= 31557600.0;   // 一年以内才算可用
 
-            // 同时给出两个口径：
-            //   场上 = 现在已解锁、能买的那几项清完要多久（玩家马上能感知的进度）
-            //   全部 = 把剩余所有目标（含被前置锁住的）清完要多久（整体目标）
-            // 全部口径在活动后期会因远端价格未定而失真，所以超过可等待期时如实写「超出活动剩余时间」。
-            // 只平滑一次并复用：计划行与「场上」若各自调 SmoothEta，会拿到不同样本，仍然对不上
-            double nearShown = (nearCount > 0 && nearValid) ? SmoothEta(nearEta) : double.NaN;
-            string nearPart;
-            if (nearCount > 0 && nearValid)
-                nearPart = "场上" + nearCount + "项 " + FormatDuration(nearShown);
-            else if (_goalCount <= 0)
-                nearPart = "场上：已清空";
-            else
-                nearPart = "场上" + nearCount + "项 无法估算";
+            // 内部每轮都算，对外按 EtaPublishSeconds 的节奏发布；Eta / EtaSeconds 只在这里被改写。
+            CommitEta(etaSource, etaOrigin, overHorizon, nearEta, nearValid, nearCount, farCount);
 
-            // 「全部」不能直接用推演总时长：推演把还被前置锁住的目标也当成可直接买，
-            // 会算出比「场上」还短的荒谬结果（实测两者都是 1 分 32 秒）。
-            // 正确做法：场上用时 + 待解锁部分按「实测清空速率」外推；没有样本就如实说时间未定。
-            string totalPart;
-            if (_goalCount <= 0)
-            {
-                totalPart = "全部：已清空";
-            }
-            else if (farCount <= 0)
-            {
-                totalPart = "全部" + _goalCount + "项 " + FormatDuration((nearCount > 0 && nearValid) ? nearEta : etaSource);
-            }
-            else
-            {
-                // 全树推演：把未解锁的目标也带上，按解锁链算完整体要多久
-                int totalGoals2, reached;
-                double fullEta = FullTreeEta(out totalGoals2, out reached);
-                bool fullValid = !double.IsNaN(fullEta) && !double.IsPositiveInfinity(fullEta) && fullEta > 0
-                                 && fullEta <= 31557600.0;   // 一年以内才算可用
-                if (fullValid && _fullTreeUnknown > 0)
-                {
-                    // 有价格读不到的节点：只能说「已知价格的这些项」，不能报成整体用时
-                    totalPart = "全部" + _goalCount + "项 约 " + FormatDuration(SmoothEta(fullEta)) +
-                                "（另有" + _fullTreeUnknown + "项价格未定）";
-                }
-                else if (fullValid)
-                {
-                    double left = _simLeftValid ? _simLeftSeconds : double.NaN;
-                    // 说明其中有多少项还没解锁：模型若判定「买下当前这项后其余可连锁完成」，
-                    // 全部用时会与场上接近，不注明会被当成算错。
-                    string head = farCount > 0
-                        ? "全部" + _goalCount + "项（含" + farCount + "项未解锁） "
-                        : "全部" + _goalCount + "项 ";
-                    totalPart = (!double.IsNaN(left) && left > 0 && fullEta > left)
-                        ? head + "超出活动时限（约需 " + FormatDuration(fullEta) + "）"
-                        : head + FormatDuration(SmoothEta(fullEta));
-                }
-                else
-                {
-                    // 全树推演也给不出可用值时，退回实测速率外推
-                    double rate = ObservedClearRate();
-                    if (rate > 0)
-                    {
-                        double est = (nearCount > 0 && nearValid ? nearEta : 0.0) + farCount / rate;
-                        double left = _simLeftValid ? _simLeftSeconds : double.NaN;
-                        totalPart = (!double.IsNaN(left) && left > 0 && est > left)
-                            ? "全部" + _goalCount + "项 超出活动时限"
-                            : "全部" + _goalCount + "项 " + FormatDuration(est);
-                    }
-                    else
-                    {
-                        totalPart = "全部" + _goalCount + "项（另有" + farCount + "项待解锁，时间未定）";
-                    }
-                }
-            }
-
-            // 完成时刻按「场上」那一段算：那是玩家真正能等到的下一个里程碑
-            EtaSeconds = (nearCount > 0 && nearValid) ? nearEta : etaSource;
-            Eta = nearPart + " · " + totalPart;
+            // 「场上」与计划行必须同源：两者都用上次发布时的值，避免计划写 1 分 8 秒、
+            // 卡片却显示 1 分 15 秒（旧实现每次各调一次 SmoothEta 就会这样）。
+            double nearShown = _etaNearShown;
 
             if (_overBudget)
             {
@@ -785,8 +716,16 @@ namespace CtsAgent
             if (buyNow && _decisionIndex >= 0 && !_nodes[_decisionIndex].InGoal && !_decisionFallback)
             {
                 double baseWait = Math.Max(_decisionWait, 1e-9);
-                if (!double.IsNaN(_decisionBest) && !double.IsPositiveInfinity(_decisionBest)
-                    && _decisionBest / baseWait > 0.95)
+                // ★ 只有「两个分支都真的算得出用时」时，比值才有意义。
+                //   两分支都撞 TimeCap 时 _decisionBest 与 _decisionWait 都是 1e18，比值恒等于 1.0，
+                //   于是「买了没改善」这个判据必然成立、把购买全部取消 —— 真机表现为
+                //   明明有回本 29 秒的解锁生成器可买，却永远「等待解锁」、整场活动原地踏步。
+                //   算不出用时的时候宁可买（买至少能推进，等着一定不推进）。
+                bool bestEstimable = !double.IsNaN(_decisionBest) && !double.IsPositiveInfinity(_decisionBest)
+                                     && _decisionBest < TimeCap;
+                bool waitEstimable = !double.IsNaN(_decisionWait) && !double.IsPositiveInfinity(_decisionWait)
+                                     && _decisionWait < TimeCap;
+                if (bestEstimable && waitEstimable && _decisionBest / baseWait > 0.95)
                 {
                     buyNow = false;
                     _decisionIndex = -1;
@@ -822,7 +761,8 @@ namespace CtsAgent
                 {
                     // 走到这里说明「当前没有前置已满足、够钱就能买」的目标，
                     // 剩下的都在等前置 —— 说清楚还差多少，别让用户以为功能卡住。
-                    Plan = "等待解锁：还有 " + _unmetGoalCount + " 个目标的前置没满足（已买 " + Bought + " / " + Total + "）";
+                    Plan = "等待解锁：还有 " + _unmetGoalCount + " 个目标的前置没满足（已买 " + Bought + " / " + Total + "）" +
+                           DescribeGateNeed();
                 }
                 else
                 {
@@ -952,12 +892,30 @@ namespace CtsAgent
 
             // 回本收手：门槛 =「剩余待完成总时长」的 log10 秒；回本秒数 = 10^(costLog - unitIncLog)
             double windowLog = GenLimitLog(windowSeconds, 0);
+            // P1-4：全部目标都被前置锁住时，纯收益型生成器一律不买（买了也推进不了进度，
+            // 只会把攒来开门的钱吃掉——真机现象：目标数几十分钟不动、生成器买了 40 多次）。
+            bool allLocked = _goalCount > 0 && _unmetGoalCount >= _goalCount;
             for (int i = 0; i < _nodes.Length; i++)
             {
                 Node node = _nodes[i];
                 if (!node.Repeatable || node.Locked || node.InGoal) continue;
-                if (!(node.PaybackLog < windowLog)) continue;
                 if (!node.Afford) continue;   // 同上游：买不起/已锁的条目绝不当候选
+
+                // P1-3：生成器分两类。
+                //   开门型 —— 它的产量是某个目标（直接或间接）的前置门槛：不受回本窗口约束，
+                //             但门槛已满足就不再买它（多买纯浪费）。
+                //   纯收益型 —— 仍用回本窗口；全锁时直接不买（P1-4）。
+                bool gate = IsGateGenerator(i);
+                if (gate)
+                {
+                    if (GateRemaining(i) <= 0.0) continue;   // 门槛已够，不再买
+                }
+                else
+                {
+                    if (allLocked) continue;                  // P1-4：全锁时不买纯收益型
+                    if (!(node.PaybackLog < windowLog)) continue;
+                }
+
                 _genCandIdx.Add(i);
                 _genCandPayback.Add(node.PaybackLog);
             }
@@ -969,6 +927,101 @@ namespace CtsAgent
             for (int k = 0; k < _genCandIdx.Count; k++) _candOrder.Add(k);
             if (_candOrder.Count > 1) _candOrder.Sort((x, y) => _genCandPayback[x].CompareTo(_genCandPayback[y]));
             for (int k = 0; k < take; k++) _candIdx.Add(_genCandIdx[_candOrder[k]]);
+        }
+
+        /// <summary>
+        /// P1-4：全锁时把「还差什么才能开门」写清楚，别只丢一句「等待解锁」，
+        /// 否则用户会以为功能卡死。取缺口最大的那一个开门型生成器作为说明对象。
+        /// </summary>
+        private string DescribeGateNeed()
+        {
+            try
+            {
+                int best = -1;
+                double bestMissing = 0.0;
+                for (int i = 0; i < _nodes.Length; i++)
+                {
+                    Node nd = _nodes[i];
+                    if (!nd.Repeatable) continue;
+                    if (!IsGateGenerator(i)) continue;
+                    double missing = GateRemaining(i);
+                    if (missing > bestMissing) { bestMissing = missing; best = i; }
+                }
+                if (best < 0) return "";
+                Node g = _nodes[best];
+                string name = string.IsNullOrEmpty(g.Name) ? g.Id : g.Name;
+                return " · 还需再买 " + bestMissing.ToString("0", CultureInfo.InvariantCulture) +
+                       " 件「" + name + "」才能开门";
+            }
+            catch { return ""; }
+        }
+
+        /// <summary>
+        /// P1-3：该生成器是不是「开门型」——即它在购买型前置边里作为前置出现过。
+        /// 开门型的作用是解锁目标，不能用「回本时间」去衡量它值不值。
+        /// </summary>
+        private bool IsGateGenerator(int idx)
+        {
+            if (idx < 0) return false;
+            for (int e = 0; e < _edgeFrom.Count; e++)
+            {
+                if (_edgeFrom[e] == idx) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// P1-3：这个开门型生成器「还要再买几件」才够满足它所有后继的要求。
+        /// 0（或负数）= 门槛已满足，不该再为开门买它。
+        /// </summary>
+        private double GateRemaining(int idx)
+        {
+            double worst = 0.0;
+            for (int e = 0; e < _edgeFrom.Count; e++)
+            {
+                if (_edgeFrom[e] != idx) continue;
+                double missing = Math.Ceiling(_edgeNeed[e] + 1.0 - _edgeHave[e]);
+                if (missing > worst) worst = missing;
+            }
+            return worst;
+        }
+
+        /// <summary>
+        /// 进度条型节点（<c>nodeType = PROGRESS_BAR</c>）的每秒收入。
+        ///
+        /// 游戏口径（<c>Calculator.AdvanceProgressBarSystem</c>）：进度条按 <c>1/dVar3</c> 每秒推进，
+        /// 跑满一圈结算一次 <c>ProgressBarCompletePayment</c>，然后清零重来。
+        /// 所以等效每秒收入 = 满条结算 / dVar3 × 加速倍率。
+        ///
+        /// ★ 三个必须单独算的理由（都有代码依据）：
+        ///   1. <c>ItemInfo.incomeRate()</c> 对 PROGRESS_BAR 直接 return Cry.zero，
+        ///      常规收入路径完全看不到它们；
+        ///   2. <c>ProgressBarCompletePayment</c> 里只有 badgeBonus，**没有** PRODUCTION_RATE，
+        ///      而 buff 是通过 <c>time * 4</c> 加速进度条推进来生效的，所以要在这里补乘；
+        ///   3. 徽章加成（CalculateBadgeBonus）已经在 Payment 里了，不能重复乘。
+        /// </summary>
+        private void AddProgressBarIncome(Type itemType, object item)
+        {
+            try
+            {
+                object pay = ReadMember(itemType, item, "ProgressBarCompletePayment");
+                if (pay == null) return;
+                double cycle = ToDouble(ReadMember(itemType, item, "_dVar3"));
+                if (double.IsNaN(cycle) || cycle <= 0.0) return;
+
+                double cycleLog = Math.Log10(cycle);
+                double boostLog = _boostMult > 1.0 ? Math.Log10(_boostMult) : 0.0;
+                for (int s = 0; s < 4; s++)
+                {
+                    double l = CrySlotLog10(pay, SlotNames[s]);
+                    if (l <= NegInf) continue;
+                    _income[s] = LogAdd(_income[s], l - cycleLog + boostLog);
+                }
+            }
+            catch
+            {
+                // 反射口径变了不影响主流程
+            }
         }
 
         /// <summary>回本时间（log10 秒）→ 人读的秒数文本。</summary>
@@ -1037,9 +1090,23 @@ namespace CtsAgent
         /// 它就是把死锁打开的那一买。优先挑解锁数最多的；解锁数相同则挑到达最早的。
         /// 只为破解「全都在等前置」的死状态，正常轮次不会走到这里。
         /// </summary>
+        // ---- 解锁 BFS 的临时缓冲（每个决策轮会反复调用，复用避免每次分配）----
+        private bool[] _unlockSeen = new bool[0];
+        private int[] _unlockQNode = new int[0];
+        private int[] _unlockQDepth = new int[0];
+
+        /// <summary>解锁链的最大搜索深度：pollen 这类活动常见「生成器→生成器→目标」两跳，留到 6 足够。</summary>
+        private const int MaxUnlockDepth = 6;
+
         /// <summary>
-        /// 买这一件能让多少个「待完成目标」的前置更靠近满足：unlocks = 跨过阈值的条数，
-        /// finishes = 其中能把目标直接解锁的条数。判定口径与游戏一致（owned > need 才算满足）。
+        /// 买这一件能打开多少「待完成目标」：沿「购买型前置边」**向下游传递**统计，
+        /// unlocks = 深度内可达的目标数，finishes = 其中一跳就能解锁的条数。
+        /// 判定口径与游戏一致（owned > need 才算满足）。
+        ///
+        /// ★ 为什么必须传递：活动树的链经常不是「生成器 → 目标」，中间还夹着一层生成器。
+        ///   真机实例（pollen）：flowers(生成器) → bees(生成器) → naked_seeds(目标)。
+        ///   旧实现只看一跳、且要求后继本身是目标，于是 flowers 被判定「解锁不了任何东西」，
+        ///   PickUnlockerCandidate 返回 -1，决策退化成「等待解锁」——整场活动几小时原地踏步。
         /// </summary>
         private void UnlockProgress(int idx, int n, out int unlocks, out int finishes)
         {
@@ -1047,21 +1114,45 @@ namespace CtsAgent
             RolloutModel m = _model;
             if (m.SuccStart == null || m.SuccStart.Length < n + 1 || m.SuccNode == null) return;
             if (idx < 0 || idx >= n) return;
-            Node cand = _nodes[idx];
-            int from = m.SuccStart[idx], to = m.SuccStart[idx + 1];
-            for (int e = from; e < to && e < m.SuccNode.Length; e++)
+
+            if (_unlockSeen.Length < n)
             {
-                int t = m.SuccNode[e];
-                if (t < 0 || t >= n) continue;
-                Node nxt = _nodes[t];
-                if (!nxt.InGoal) continue;                        // 只关心能推进清空的目标
-                double need = m.SuccNeed != null && e < m.SuccNeed.Length ? m.SuccNeed[e] : 0.0;
-                bool nowOk = cand.Owned > need;
-                bool afterOk = cand.Owned + 1.0 > need;
-                if (afterOk && !nowOk)
+                _unlockSeen = new bool[n];
+                _unlockQNode = new int[n];
+                _unlockQDepth = new int[n];
+            }
+            for (int i = 0; i < n; i++) _unlockSeen[i] = false;
+
+            int head = 0, tail = 0;
+            _unlockSeen[idx] = true;
+            _unlockQNode[tail] = idx;
+            _unlockQDepth[tail] = 0;
+            tail++;
+
+            while (head < tail)
+            {
+                int u = _unlockQNode[head];
+                int d = _unlockQDepth[head];
+                head++;
+                if (d >= MaxUnlockDepth) continue;
+
+                int from = m.SuccStart[u], to = m.SuccStart[u + 1];
+                for (int e = from; e < to && e < m.SuccNode.Length; e++)
                 {
-                    unlocks++;
-                    if (nxt.Unmet <= 1) finishes++;               // 这一买直接把目标解锁
+                    int t = m.SuccNode[e];
+                    if (t < 0 || t >= n || _unlockSeen[t]) continue;
+                    _unlockSeen[t] = true;
+                    _unlockQNode[tail] = t;
+                    _unlockQDepth[tail] = d + 1;
+                    tail++;
+
+                    Node nxt = _nodes[t];
+                    // 只统计「能推进清空」的目标（已买过的不算）
+                    if (nxt.InGoal)
+                    {
+                        unlocks++;
+                        if (d == 0) finishes++;    // 一跳就到目标 = 这一买直接解锁它
+                    }
                 }
             }
         }
@@ -1291,6 +1382,15 @@ namespace CtsAgent
                     }
                 }
 
+                // ★ 进度条型节点（nodeType=PROGRESS_BAR）的收入不是 incomeRate()，
+                //   而是「跑满一圈结算一次」：每秒收入 = 满条结算 / 单圈秒数(dVar3)。
+                //   真机口径（pollen 蜜蜂）：dVar3 = 45 秒/圈；主模拟 d_* 从 0.6 秒到 200 秒不等。
+                //   这类节点在活动里买了之后 running 仍是 false，必须点一下才开始跑条
+                //   （见 autoTap 的进度条自动点击）。
+                if (string.Equals(nodeType, "PROGRESS_BAR", StringComparison.Ordinal))
+                {
+                    AddProgressBarIncome(itemType, item);
+                }
                 // 目标口径与 EventResearchStore 面板一致：BASE 且 category ∈ {RESEARCH,TROPHY}
                 bool targetEligible = si.TargetEligible;
 
@@ -1365,15 +1465,41 @@ namespace CtsAgent
             ResolvePrerequisites(itemType);
             _snapReqMs = _snapSw.Elapsed.TotalMilliseconds;
             _snapSw.Restart();
+            ComputeGateCost();
 
             _genCount = 0;
             for (int i = 0; i < _nodes.Length; i++) if (_nodes[i].Repeatable) _genCount++;
 
-            for (int s = 0; s < 4; s++) _prodIncomeLog[s] = _income[s];   // 此刻只有产量收入
+            // ★ P0-1：把加速 buff 的倍率接进「产量收入」口径。
+            //   游戏里 4 倍加速走的是 Constants.PRODUCTION_RATE（进度条按 4 倍时间推进），
+            //   而 ItemInfo.incomeRate() 报的是「未加速的每秒速率」——
+            //   真机实测：PRODUCTION_RATE 1.1 → 4.4 时，银行增速 1.25e6/s → 6.1e6/s（≈4 倍），
+            //   但插件读到的 income 只差 0.29（≈1.95 倍），说明这个倍率没被 incomeRate 带出来。
+            //   不补这一下，带 buff 跑推图时 ETA 会系统性估长（最多接近 4 倍），
+            //   而且「该攒钱还是该买」的判据也会偏。
+            //   只乘产量、不乘点击：实测点击收益不受 buff 影响。
+            // ★ 加速 buff 的正确口径（已用真机 A/B 确认）：
+            //   · 普通条目：游戏 ItemInfo.incomeRate() 内部已经乘了 Constants.PRODUCTION_RATE
+            //     （见 out_ItemInfo.incomeRate：left = owned * PRODUCTION_RATE * ...），
+            //     这里**绝不能再乘一次**，否则重复计 —— 实测：开了 P0-1 时 1x→4x income 变化
+            //     正好等于 log10(4)=0.602（全部由 P0-1 贡献），关掉后几乎不变，说明游戏侧已含。
+            //   · 进度条条目：ProgressBarCompletePayment 里**没有** PRODUCTION_RATE
+            //     （只有 badgeBonus），而 AdvanceProgressBarSystem 是按 time*4 推进度条的，
+            //     所以它们的等效收入必须单独乘 buff —— 在 AddProgressBarIncome 里处理。
+            _boostMult = ReadBoostMultiplier();
+
+            for (int s = 0; s < 4; s++) _prodIncomeLog[s] = _income[s];   // 此刻只有产量收入（已含 buff）
             if (_calc != null)
             {
                 for (int s = 0; s < 4; s++)
                 {
+                    // ★ 只给「当前模拟真正在用的币槽」加点击收入。
+                    // 活动场景是个坑：游戏在 EventController 存在时，b/e/f 槽会被保留旧值，
+                    // 而 CalTapIdeaValue/CalTapSciValue/CalTapDinoValue 在活动里照样返回非零
+                    //（它们内部按 ChangeEffect 算，不判断该槽是不是活动币）。
+                    // 以前无条件给四槽都加，导致 b/e/f 三个槽凭空多出一份「每秒 50 次点击」的
+                    // 收入，推演据此认为那些币种也在涨 —— 真机表现为「活动里没出现的货币自己涨」。
+                    if (!SlotActiveInSim(s)) continue;
                     double tapLog = TapValueLog(s);
                     if (tapLog > NegInf && ClicksPerSecond > 0)
                         _income[s] = LogAdd(_income[s], tapLog + Math.Log10(ClicksPerSecond));
@@ -1439,6 +1565,11 @@ namespace CtsAgent
                 {
                     ReqDef req = reqs[r];
                     if (req.Kind == "SPECIAL") continue;              // SPECIAL 不参与解锁判定
+                    // ★ need < 0 表示「无条件满足」（活动里 lte_*_title 这类剧情锚点写成 -1）：
+                    //   游戏的 locked 判据是 `owned <= need` 才锁，need=-1 时任何 owned（含 0）都不锁。
+                    //   而 OwnedOf 对「不在节点表里的条目」返回 -1 哨兵，于是 -1 > -1 不成立，
+                    //   曾把这类节点误判成「外部前置未满足」，导致整条活动链一个都买不了。
+                    if (req.Need < 0.0) continue;
                     double have = OwnedOf(req.Id);
                     if (have > req.Need + 1e-9) continue;              // 现在就已经满足（游戏口径：owned > need 才算满足）
                     int pi;
@@ -1655,6 +1786,60 @@ namespace CtsAgent
             int c;
             if (_lockedReasons.TryGetValue(why, out c)) _lockedReasons[why] = c + 1;
             else { _lockedReasons[why] = 1; _lockedReasonOrder.Add(why); }
+        }
+
+        /// <summary>
+        /// 【诊断】列出「现在买得起」的节点，以及它们各自能解锁多少目标（UnlockProgress 的原始读数）。
+        /// 用来核对 PickUnlockerCandidate 到底为什么挑不出人 —— 是没一个能解锁，还是根本没走到这一步。
+        /// </summary>
+        private string DescribeUnlockers(int top)
+        {
+            int n = _nodes.Length;
+            var sb = new StringBuilder();
+            int shown = 0, afford = 0, withUnlock = 0;
+            for (int c = 0; c < n; c++)
+            {
+                Node cand = _nodes[c];
+                if (!cand.Afford || cand.Locked) continue;
+                if (cand.Owned >= 0.5 && cand.InGoal) continue;
+                afford++;
+                int unlocks, finishes;
+                UnlockProgress(c, n, out unlocks, out finishes);
+                if (unlocks > 0) withUnlock++;
+                if (shown >= top) continue;
+                if (sb.Length > 0) sb.Append(" · ");
+                sb.Append(cand.Id).Append(" u=").Append(unlocks).Append(" f=").Append(finishes)
+                  .Append(" rep=").Append(cand.Repeatable ? 1 : 0).Append(" ig=").Append(cand.InGoal ? 1 : 0);
+                shown++;
+            }
+            return "可负担 " + afford + " 个 / 其中能解锁 " + withUnlock + " 个" +
+                   (sb.Length == 0 ? "" : " → " + sb.ToString());
+        }
+
+        /// <summary>
+        /// 「游戏判定已解锁、插件却没把它放进闭包」的目标节点，最多列 top 个。
+        /// 正常情况下应该返回「无」——出现内容就说明闭包口径和游戏不一致（典型：前置 need 语义读错），
+        /// 会导致明明能买的链头节点被当成买不到，推图在整个活动期间一动不动。
+        /// </summary>
+        private string DescribeUnlockedOutsideClosure(int top)
+        {
+            var sb = new StringBuilder();
+            int shown = 0, total = 0;
+            for (int i = 0; i < _nodes.Length; i++)
+            {
+                Node nd = _nodes[i];
+                if (!nd.TargetEligible || nd.Owned >= 0.5 || nd.Reachable) continue;
+                if (nd.Locked) continue;      // 游戏自己锁着的不算（那是真买不到）
+                total++;
+                if (shown >= top) continue;
+                if (sb.Length > 0) sb.Append(" · ");
+                sb.Append(nd.Id);
+                sb.Append("(").Append(nd.ExtOk ? "可达判定失败" : nd.ExtReason).Append(")");
+                shown++;
+            }
+            if (total == 0) return "无";
+            if (total > shown) sb.Append(" · 其余 ").Append(total - shown).Append(" 项");
+            return sb.ToString();
         }
 
         /// <summary>闭包外目标的「卡在哪个前置上」分布（按条数降序取前 top 个）。</summary>
@@ -2977,6 +3162,9 @@ namespace CtsAgent
             lines.Add("前置图：购买型前置边 " + _preEdgeCount + " 条 · 外部前置未满足的节点 " + _extBlockedCount +
                       " 个 · 前置未满足的目标 " + _unmetGoalCount + " 个");
             lines.Add("闭包外原因分布：" + DescribeLockedReasons(6));
+            lines.Add("解锁候选探针：" + DescribeUnlockers(6));
+            // 「游戏说能买、插件却说不在闭包」的节点：这类是口径不一致的铁证，单独列出来。
+            lines.Add("已解锁但未进闭包：" + DescribeUnlockedOutsideClosure(4));
             lines.Add("闭包内但仍被锁（买不到，多为等级/分数门）：" + DescribeLockedInClosure(4));
             lines.Add(DescribeTopGenerators(5));
 
@@ -2989,7 +3177,9 @@ namespace CtsAgent
                 incomeSb.Append(SlotNames[s]).Append('(').Append(SlotTargets[s]).Append(")=").Append(FormatLog(_income[s]));
             }
             lines.Add("各槽 bank 对数：" + bankSb);
-            lines.Add("各槽 income 对数(每秒)：" + incomeSb);
+            lines.Add("各槽 income 对数(每秒)：" + incomeSb + " · 加速倍率=×" +
+                      _boostMult.ToString("0.##", CultureInfo.InvariantCulture) +
+                      "（产量已按此放大，点击不放大）");
             lines.Add("产量效果：" + DescribeEffects() + " · 实测收入增长率(每分)：" + DescribeIncomeGrowth()
                       + " · 采样 " + _growT.Count + " 点/最近 " + GrowWindowSeconds.ToString("0") + " 秒");
             lines.Add("活动推图口径：币槽=a,b,e,f 首个非零 · 收入=incomeRate()/incomeIncreaseFromPurchase(1) · 可买=!locked && CanPlayerAffordItem");
@@ -3113,35 +3303,437 @@ namespace CtsAgent
         }
 
         /// <summary>
-        /// 按「实测清空速率」估算剩余用时：最近清掉的若干项记录时间戳，
-        /// 取平均每项耗时 × 剩余项数。样本不足时返回 NaN，由调用方退回推演值。
+        /// 实测推进速率的原始量：样本数、「平均每项耗时」与统计跨度。只读，不改任何状态。
+        /// 供 EtaByObservedRate 与 DiagnoseEta 共用，避免两处各写一套窗口统计导致口径对不上。
+        /// 窗口优先级：最近 EtaRateWindowSeconds 内的清空记录 → 全部记录 → 只有一条记录时
+        /// 退回「已等待这一项多久」。绝不因为「最近半小时没清空」就跳回推演层 ——
+        /// 那正是旧实现 ETA 忽然从「12 分钟」变成「7 小时」的原因（后期一项要等几小时）。
+        /// </summary>
+        private void EtaRateStats(out int used, out double perItem, out double span, out string window)
+        {
+            used = 0; perItem = double.NaN; span = double.NaN; window = "无";
+            if (_clearAt.Count <= 0) return;
+            float now;
+            try { now = Time.realtimeSinceStartup; } catch { return; }
+            if (now <= 0f) return;
+
+            // ① 最近窗口（快节奏阶段，能反映「买了提速物品之后」的当前速度）
+            float last = _clearAt[_clearAt.Count - 1];
+            float first = _clearAt[_clearAt.Count - 1];
+            int cnt = 0;
+            for (int i = _clearAt.Count - 1; i >= 0; i--)
+            {
+                if (now - _clearAt[i] > EtaRateWindowSeconds) break;
+                first = _clearAt[i];
+                cnt++;
+            }
+            if (cnt >= 2)
+            {
+                double sp = last - first;
+                if (sp > 1.0) { used = cnt; span = sp; perItem = sp / (cnt - 1); window = "近 30 分"; return; }
+            }
+
+            // ② 全部记录（后期一项要等很久，最近窗口里根本没有两个样本）
+            if (_clearAt.Count >= 2)
+            {
+                first = _clearAt[0];
+                double sp = last - first;
+                if (sp > 1.0)
+                {
+                    used = _clearAt.Count;
+                    span = sp;
+                    perItem = sp / (_clearAt.Count - 1);
+                    window = "全窗";
+                    return;
+                }
+            }
+
+            // ③ 只有一条记录：用「这一项已经等了多久」当每项耗时（诚实反映当前节奏）
+            used = 1;
+            span = now - last;
+            if (span < 1.0) span = 1.0;
+            perItem = span;
+            window = "单项等待";
+        }
+
+        /// <summary>
+        /// 按「实测推进速率」估算剩余用时：平均每项耗时 × 剩余项数。
+        /// 没有样本时返回 NaN，由 PickEta 退回推演层。
         /// </summary>
         private double EtaByObservedRate()
         {
-            if (_goalCount <= 0) return 0.0;
-            if (_clearAt.Count < 2) return double.NaN;
-            // 只用最近 30 分钟内的完成记录，避免早期慢速阶段把当前速度拖低
-            float now;
-            try { now = Time.realtimeSinceStartup; } catch { now = 0f; }
-            if (now <= 0f) return double.NaN;
-
-            float last = _clearAt[_clearAt.Count - 1];
-            float first = _clearAt[_clearAt.Count - 1];
-            int used = 0;
-            for (int i = _clearAt.Count - 1; i >= 0; i--)
+            try
             {
-                if (now - _clearAt[i] > 1800f) break;
-                first = _clearAt[i];
-                used++;
+                if (_goalCount <= 0) return 0.0;
+                int used; double perItem, span; string window;
+                EtaRateStats(out used, out perItem, out span, out window);
+                if (used <= 0 || double.IsNaN(perItem) || perItem <= 0) return double.NaN;
+                double eta = perItem * _goalCount;
+                if (double.IsNaN(eta) || eta <= 0) return double.NaN;
+                return eta > TimeCap ? TimeCap : eta;
             }
-            if (used < 2) return double.NaN;
-            double span = last - first;
-            if (span <= 1.0) return double.NaN;
-            double perItem = span / (used - 1);
-            double remain = _goalCount;
-            double eta = perItem * remain;
-            if (double.IsNaN(eta) || eta <= 0) return double.NaN;
-            return eta > TimeCap ? TimeCap : eta;
+            catch { return double.NaN; }
+        }
+
+        /// <summary>推演给出的「乐观上界」：两支推演里较小且可估算的那个；都不可估算时返回 +∞。</summary>
+        private double EtaRolloutBound()
+        {
+            double best = _decisionBest;
+            if (double.IsNaN(best)) best = double.PositiveInfinity;
+            double wait = _decisionWait;
+            if (double.IsNaN(wait)) wait = double.PositiveInfinity;
+            double bound = Math.Min(best, wait);
+            if (double.IsNaN(bound) || bound <= 0 || double.IsPositiveInfinity(bound) || bound >= TimeCap)
+                return double.PositiveInfinity;
+            return bound;
+        }
+
+        /// <summary>
+        /// 【ETA 唯一选层点】决定「本轮模型算出来的剩余用时」以及它来自哪一层。
+        /// 改这一处就等于改所有对外用时；这里绝不直接写 Eta / EtaSeconds
+        /// （对外值由 CommitEta 统一做单调收敛与节流发布）。
+        /// 口径（按优先级）：
+        ///   ① 实测推进速率 = 平均每项耗时 × 剩余项数（平滑的主口径）；
+        ///   ② 推演结果只当「上界保护」：主口径不得超过推演乐观上界的 EtaUpperBoundFactor 倍，
+        ///      绝不直接用推演值驱动显示；
+        ///   ③ 没有实测样本时才直接用推演结果（冷启动时它是唯一信息）；
+        ///   ④ 都没有才用「下一目标耗时 × 剩余项数」的量级兜底。
+        /// </summary>
+        private void PickEta(out double seconds, out string source, out bool overHorizon)
+        {
+            seconds = double.NaN;
+            source = "未估算";
+            overHorizon = false;
+            try
+            {
+                double bound = EtaRolloutBound();
+                double rateEta = EtaByObservedRate();
+                bool rateValid = !double.IsNaN(rateEta) && !double.IsPositiveInfinity(rateEta) && rateEta > 0;
+
+                if (rateValid)
+                {
+                    // ① 主口径：实测速率外推（平滑、随实际推进单调变化）
+                    double v = rateEta;
+                    // ② 上界保护：只用一个封顶，不做阈值式折半 —— 折半会让显示值在阈值上
+                    //    突然砍一半（那种「倒计时忽然变快」同样是抖动）。
+                    double cap = double.IsPositiveInfinity(bound) ? TimeCap : bound * EtaUpperBoundFactor;
+                    if (cap > TimeCap) cap = TimeCap;
+                    if (v > cap) v = cap;
+                    if (v > TimeCap) v = TimeCap;
+                    seconds = v;
+                    source = "实测速率";
+                }
+                else if (!double.IsPositiveInfinity(bound))
+                {
+                    // ③ 没有实测样本：推演是唯一信息源（冷启动阶段）
+                    seconds = bound;
+                    bool fromBest = !double.IsPositiveInfinity(_decisionBest) && !double.IsNaN(_decisionBest)
+                                    && Math.Abs(bound - _decisionBest) < bound * 1e-9;
+                    source = fromBest ? "推演最优买分支" : "推演不买分支";
+                }
+
+                // ④ 兜底：推演也退化 → 下一目标耗时 × 剩余项数（与「下一步计划」同源，量级自洽）
+                if (double.IsNaN(seconds) || seconds <= 0)
+                {
+                    int nx = NextGoalByArrival();
+                    if (nx >= 0 && _goalCount > 0)
+                    {
+                        Node nxNode = _nodes[nx];
+                        double one = TimeToReach(_banks[nxNode.SlotIdx], _income[nxNode.SlotIdx], nxNode.CostLog);
+                        if (!double.IsNaN(one) && one > 0 && !double.IsInfinity(one))
+                        {
+                            double est = one * _goalCount;
+                            seconds = est > TimeCap ? TimeCap : est;
+                            source = "下一目标×剩余";
+                        }
+                    }
+                }
+
+                // overHorizon：模型用时超过活动剩余时间 → 文案要如实说「超出时限」
+                overHorizon = _simLeftValid && _simLeftSeconds > 0
+                              && !double.IsNaN(seconds) && !double.IsPositiveInfinity(seconds)
+                              && seconds > _simLeftSeconds;
+            }
+            catch
+            {
+                seconds = double.NaN;
+                source = "选层异常";
+                overHorizon = false;
+            }
+        }
+
+        /// <summary>上一次发布的 ETA 是按哪一层算出来的（诊断用，只读）。</summary>
+        private string EtaSourceText()
+        {
+            return string.IsNullOrEmpty(_etaSource) ? "未估算" : _etaSource;
+        }
+
+        /// <summary>
+        /// 【单调性判据 1】是否有正当理由重新立约（也即允许 ETA 上调的唯一出口）。
+        /// 纯函数，可离线自测。四个条件之外一律**不许**上调：
+        ///   firstTime    —— 还没立过约（冷启动/上一场已清空）
+        ///   sceneChanged —— 换了模拟或节点集（Total 变了），旧承诺属于另一个场景
+        ///   goalsGrew    —— 剩余项数变多（解锁了新分支），进度条件本身变了
+        ///   expired      —— 已过承诺时刻 + 宽限，原承诺被现实证伪
+        /// </summary>
+        internal static bool EtaNeedsRecommit(bool firstTime, bool sceneChanged, bool goalsGrew, bool expired)
+        {
+            return firstTime || sceneChanged || goalsGrew || expired;
+        }
+
+        /// <summary>
+        /// 【单调性判据 2】承诺完成时刻的下一步取值。
+        /// force=false 时只允许**前移**（candidate 比当前早 slack 以上），
+        /// 其余情况原样返回 current —— 这就是「倒计时不会变来变去」的机制保证。
+        /// 纯函数，可离线自测。
+        /// </summary>
+        internal static double EtaNextDeadline(double current, double candidate, double slack, bool force)
+        {
+            if (double.IsNaN(candidate) || double.IsPositiveInfinity(candidate)) return current;
+            if (force) return candidate;
+            if (double.IsPositiveInfinity(current)) return candidate;
+            return candidate < current - slack ? candidate : current;
+        }
+
+        /// <summary>
+        /// 【ETA 单调承诺 + 节流发布】把本轮选出的用时收敛成「对外承诺的完成时刻」。
+        /// 承诺用 realtime 绝对时刻表达，一旦立下只允许前移（更早完成），于是
+        /// 对外剩余秒数 = 承诺时刻 − 现在，必然随真实时间单调下降，绝不会因为模型抖动而变大。
+        /// 唯一允许重新立承诺的情况（都会写进 _etaSource，诊断里可见）：
+        ///   ① 剩余项数变多（解锁了新分支）：进度条件变了，旧承诺失效；
+        ///   ② 换了模拟/节点集（Total 变化）：旧承诺属于另一个场景；
+        ///   ③ 已过承诺时刻 + 宽限：原承诺被现实证伪，再咬住只会永远停在 0 秒。
+        /// 另加节流：内部每轮都算，但 Eta / EtaSeconds 每 EtaPublishSeconds 才刷新一次。
+        /// </summary>
+        private void CommitEta(double seconds, string source, bool overHorizon,
+                               double nearEta, bool nearValid, int nearCount, int farCount)
+        {
+            try
+            {
+                float now;
+                try { now = Time.realtimeSinceStartup; } catch { now = 0f; }
+
+                bool haveInput = !double.IsNaN(seconds) && !double.IsPositiveInfinity(seconds) && seconds > 0;
+                bool noCommit = double.IsPositiveInfinity(_etaDeadline);
+                bool firstTime = _etaTotalAt < 0 || noCommit;
+                bool goalsGrew = _goalCount > _etaGoalCountAt;                 // ① 剩余项数变多
+                bool sceneChanged = _etaTotalAt >= 0 && Total != _etaTotalAt;  // ② 换了模拟/节点集
+                bool expired = !noCommit && now > _etaDeadline + EtaStaleGraceSeconds;   // ③ 承诺已过期
+                bool force = EtaNeedsRecommit(firstTime, sceneChanged, goalsGrew, expired);
+
+                if (haveInput)
+                {
+                    double candidate = now + seconds;   // 本轮模型认为的完成时刻
+                    _etaDeadline = EtaNextDeadline(_etaDeadline, candidate, EtaDeadlineSlack, force);
+                    if (force)
+                    {
+                        _etaDeadlineAt = now;
+                        _etaGoalCountAt = _goalCount;
+                        _etaTotalAt = Total;
+                        if (goalsGrew && !firstTime && !sceneChanged) _etaSource = "剩余项数增加";
+                        else if (expired && !firstTime && !sceneChanged && !goalsGrew) _etaSource = "承诺过期重算";
+                        else _etaSource = source;
+                        _etaPublished = double.NaN;   // 立了新承诺 → 立刻发布一次
+                    }
+                    else
+                    {
+                        _etaSource = source;          // 计数口径永远记「本轮实际取的是哪一层」
+                        // 单调性的核心：EtaNextDeadline 在 force=false 时只接受更早的完成时刻，
+                        // 抖出来的更大值被原样丢弃（沿用旧承诺），所以对外数字只会往下走。
+                    }
+                }
+                if (overHorizon) _etaSource = (string.IsNullOrEmpty(source) ? "" : source) + "(超时限)";
+
+                // 时钟取不到（now<=0）时不节流：宁可每轮刷新，也不能卡住一个永不更新的旧值。
+                bool haveClock = now > 0f;
+                double remain = double.PositiveInfinity;
+                if (!double.IsPositiveInfinity(_etaDeadline))
+                    remain = haveClock ? Math.Max(0.0, _etaDeadline - now) : _etaDeadline;
+                if (double.IsNaN(remain)) remain = double.PositiveInfinity;
+
+                // ★ 模型这一轮给不出新估计（haveInput=false），而旧承诺又已经过期：**不要发布「0 秒」**。
+                //   真机现象：场上还剩 3 项、全部还剩 49 项没清，界面却显示「全部49项 … 0 秒」，
+                //   比「无法估算」更误导（0 秒意味着马上完成）。
+                //   此时作废旧承诺，让下一轮按 firstTime 走强制重算；在拿到新估计之前保持上次对外值。
+                if (!haveInput && remain <= 0.0 && _goalCount > 0)
+                {
+                    _etaDeadline = double.PositiveInfinity;
+                    return;
+                }
+
+                // 节流：没到发布点就保持上次的对外值（计划行用的 _etaNearShown 同理，保证两处同源）。
+                bool due = !haveClock || IsNanOrInf(_etaPublished) || now - _etaPublishAt >= EtaPublishSeconds;
+                if (!due) return;
+
+                _etaPublishAt = now;
+                _etaPublished = remain;
+
+                // 「场上 N 项」同样走单调承诺：只接受更早的完成时刻。
+                // 否则这一段会发布每轮重算的裸值，实测出现 0→19→2→32→11→17 秒的来回跳。
+                if (nearCount > 0 && nearValid && !double.IsNaN(nearEta) && !double.IsPositiveInfinity(nearEta))
+                {
+                    double candNear = haveClock ? now + Math.Max(0.0, nearEta) : nearEta;
+                    if (force || double.IsPositiveInfinity(_etaNearDeadline)
+                        || candNear < _etaNearDeadline - EtaDeadlineSlack)
+                    {
+                        _etaNearDeadline = candNear;
+                    }
+                }
+                else
+                {
+                    _etaNearDeadline = double.PositiveInfinity;
+                }
+                _etaNearShown = double.IsPositiveInfinity(_etaNearDeadline)
+                    ? double.NaN
+                    : (haveClock ? Math.Max(0.0, _etaNearDeadline - now) : _etaNearDeadline);
+
+                _etaText = BuildEtaText(remain, nearEta, nearValid, nearCount, farCount);
+                EtaSeconds = remain;
+                Eta = _etaText;
+            }
+            catch
+            {
+                // 运行在游戏主线程：任何异常都不许外抛，算不出来就保持上一次的对外值。
+            }
+        }
+
+        private static bool IsNanOrInf(double v)
+        {
+            return double.IsNaN(v) || double.IsInfinity(v);
+        }
+
+        /// <summary>
+        /// 组装对外文案：场上 N 项（玩家马上能感知的下一段）+ 全部 M 项（整体目标）。
+        /// 「全部」用的是对外承诺的剩余秒数（单调、每 5 秒刷新），不再是每轮重算的推演值；
+        /// farCount 只用来如实说明「其中还有几项没解锁」—— 这些项的价格此刻由
+        /// baseCost × enhanceMult 决定，算进承诺会得出「几十年」这种假数。
+        /// </summary>
+        private string BuildEtaText(double remain, double nearEta, bool nearValid, int nearCount, int farCount)
+        {
+            try
+            {
+                string nearPart;
+                if (_goalCount <= 0) nearPart = "场上：已清空";
+                else if (nearCount > 0 && nearValid)
+                {
+                    // 优先用单调承诺后的值（_etaNearShown），它只会往下走；裸值只作兜底。
+                    double shown = (!double.IsNaN(_etaNearShown) && !double.IsPositiveInfinity(_etaNearShown))
+                                   ? _etaNearShown
+                                   : ((!double.IsNaN(nearEta) && !double.IsPositiveInfinity(nearEta)) ? nearEta : double.NaN);
+                    nearPart = (shown <= 0.5)
+                        ? "场上" + nearCount + "项 可立即买"
+                        : "场上" + nearCount + "项 " + FormatDuration(shown);
+                }
+                else nearPart = "场上" + nearCount + "项 无法估算";
+
+                string totalPart;
+                if (_goalCount <= 0) totalPart = "全部：已清空";
+                else if (farCount > 0)
+                {
+                    // ★ 有未解锁项时，**不要**把「场上几项」的短时估计冠到「全部 N 项」头上。
+                    //   真机现象：界面写着「全部46项（含43项未解锁） 0 秒」——46 项却 0 秒，自相矛盾。
+                    //   未解锁节点的价格随进度（enhanceMult）变化，给不出可信总时长，如实说明即可。
+                    // P0-2：能估就给出「开门还需多久」——它才是这批未解锁项的主要成本。
+                    string gateText = GateCostText();
+                    totalPart = "其余" + farCount + "项未解锁" +
+                                (gateText.Length > 0 ? "（开门约需 " + gateText + "）" : "（解锁后并入估算）");
+                }
+                else
+                {
+                    totalPart = "全部" + _goalCount + "项 " + FormatEtaDuration(remain);
+                }
+
+                return nearPart + " · " + totalPart;
+            }
+            catch
+            {
+                return "无法估算";
+            }
+        }
+
+        /// <summary>
+        /// 【只读诊断】一次说清 ETA 各层中间量、实测速率、最终取层与对外承诺，
+        /// 用来证明数字跳变究竟来自哪一层。不购买、不改任何状态（主线程可安全调用）。
+        /// </summary>
+        public string DiagnoseEta()
+        {
+            try
+            {
+                var sb = new StringBuilder();
+                InSim = IsEventSim();
+                RefreshSimLeft();
+
+                sb.Append("ETA 诊断 · 剩余目标=").Append(_goalCount).Append(" 项")
+                  .Append(" · 分母=").Append(Total)
+                  .Append(" · 已买=").Append(Bought)
+                  .Append(" · 活动剩余=").Append(_simLeftValid ? FormatDuration(_simLeftSeconds) : "无")
+                  .Append('\n');
+
+                // ---- 四层中间量 ----
+                sb.Append("  层1 wait.Seconds=").Append(FormatDuration(_decisionWait))
+                  .Append("（推进 ").Append(_decisionWaitBought).Append(" 步/剩 ").Append(_decisionWaitLeft).Append(" 项）")
+                  .Append('\n');
+                sb.Append("  层2 best.Seconds=").Append(FormatDuration(_decisionBest))
+                  .Append("（剩 ").Append(_decisionBestLeft).Append(" 项）")
+                  .Append('\n');
+
+                int used; double perItem, span; string window;
+                EtaRateStats(out used, out perItem, out span, out window);
+                double rateEta = EtaByObservedRate();
+                sb.Append("  层3 实测速率=").Append(FormatDuration(rateEta))
+                  .Append("（样本 ").Append(used).Append(" 项 · 每项 ")
+                  .Append(double.IsNaN(perItem) ? "?" : FormatDuration(perItem))
+                  .Append(" · 跨度 ").Append(double.IsNaN(span) ? "?" : FormatDuration(span))
+                  .Append(" · 窗口 ").Append(window).Append("）")
+                  .Append('\n');
+
+                int nx = _nodes.Length > 0 ? NextGoalByArrival() : -1;
+                double oneGoal = double.NaN;
+                if (nx >= 0 && nx < _nodes.Length)
+                {
+                    Node nxNode = _nodes[nx];
+                    oneGoal = TimeToReach(_banks[nxNode.SlotIdx], _income[nxNode.SlotIdx], nxNode.CostLog);
+                }
+                sb.Append("  层4 下一目标=").Append(FormatDuration(oneGoal))
+                  .Append(" × 剩余 ").Append(_goalCount).Append(" 项 = ")
+                  .Append(FormatDuration(oneGoal * _goalCount)).Append('\n');
+
+                // ---- 本轮最终取层 ----
+                double sec; string src; bool over;
+                if (_nodes.Length > 0) PickEta(out sec, out src, out over);
+                else { sec = double.NaN; src = "快照未就绪"; over = false; }
+                sb.Append("  本轮选用=").Append(src).Append(" → ").Append(FormatDuration(sec))
+                  .Append(" · overHorizon=").Append(over ? "是" : "否").Append('\n');
+
+                // ---- 对外承诺与单调性 ----
+                float now = 0f;
+                try { now = Time.realtimeSinceStartup; } catch { }
+                double committed = double.PositiveInfinity;
+                if (!double.IsPositiveInfinity(_etaDeadline) && now > 0f)
+                    committed = Math.Max(0.0, _etaDeadline - now);
+                sb.Append("  对外承诺=").Append(FormatDuration(committed))
+                  .Append(" · 上次发布=").Append(FormatDuration(_etaPublished))
+                  .Append(_etaPublishAt > 0f
+                      ? ("（" + (now - _etaPublishAt).ToString("0.0", CultureInfo.InvariantCulture) + " 秒前）")
+                      : "（尚未发布）")
+                  .Append(" · 来源标注=").Append(EtaSourceText())
+                  .Append('\n');
+
+                sb.Append("  对外字段：Eta=\"").Append(Eta ?? "").Append("\" · EtaSeconds=")
+                  .Append(FormatDuration(EtaSeconds)).Append('\n');
+                sb.Append("  承诺基线：立约时剩 ").Append(_etaGoalCountAt).Append(" 项")
+                  .Append(" · 分母 ").Append(_etaTotalAt)
+                  .Append(" · 已立约 ")
+                  .Append(_etaDeadlineAt > 0f
+                      ? ((now - _etaDeadlineAt).ToString("0.0", CultureInfo.InvariantCulture) + " 秒")
+                      : "—");
+
+                return sb.ToString();
+            }
+            catch (Exception ex)
+            {
+                return "ETA 诊断失败：" + ex.Message;
+            }
         }
 
         /// <summary>
@@ -3369,6 +3961,140 @@ namespace CtsAgent
             return lines;
         }
 
+        /// <summary>
+        /// 该槽位在**当前模拟**下是不是一个真实在用的币种。
+        /// 口径来自 <see cref="CurrencyTable"/>（main a/b、dino e/f、beyond a/b/e、event 前 N 个活动币），
+        /// 与「自动点击会点哪些货币」共用同一个真源，避免两处各写一套。
+        /// 取不到货币表 / 仿真未知时一律返回 true（不过滤），宁可多算也不要把真实币种漏掉。
+        /// </summary>
+        /// <summary>
+        /// P0-2：汇总「为了解锁剩下的目标，还得先花多少钱买开门前置」。
+        ///
+        /// 为什么需要：活动里大量目标卡在 `STANDARD/生成器:N` / `PAYOUT/生成器:N` 这类件数门上，
+        /// 钱必须先砸进生成器。只按目标自身成本算 ETA 会系统性低估 ——
+        /// 真机实测（pollen，无 buff）：模型 1905 秒 vs 实际约 4920 秒，差 2.6 倍，主因就是这块没算。
+        ///
+        /// 口径：对每个「未解锁且属于目标」的节点，遍历它的购买型前置边，
+        /// 缺口件数 = ceil(need + 1 - have)，成本 = 前置当前单价 × 缺口件数（log 空间累加）。
+        /// </summary>
+        private void ComputeGateCost()
+        {
+            _gateCostLog = NegInf;
+            _gateGoalCount = 0;
+            if (_nodes == null || _nodes.Length == 0) return;
+
+            int n = _nodes.Length;
+            for (int i = 0; i < n; i++)
+            {
+                Node nd = _nodes[i];
+                if (!nd.TargetEligible || nd.Reachable || nd.Owned >= 0.5) continue;
+                if (!nd.Locked) continue;                 // 已解锁的不用开门
+                _gateGoalCount++;
+
+                // 直接用边表反查（边数量级 10^2，比建反向索引更省事）
+                for (int e = 0; e < _edgeTo.Count; e++)
+                {
+                    if (_edgeTo[e] != i) continue;
+                    int pi = _edgeFrom[e];
+                    if (pi < 0 || pi >= n) continue;
+                    double need = _edgeNeed[e];
+                    double have = _edgeHave[e];
+                    double missing = Math.Ceiling(need + 1.0 - have);
+                    if (missing < 1.0) missing = 1.0;
+                    double per = _nodes[pi].CostLog;
+                    if (per <= NegInf) continue;
+                    double total = per + Math.Log10(missing);
+                    _gateCostLog = LogAdd(_gateCostLog, total);
+                }
+            }
+        }
+
+        /// <summary>开门成本（log10，该活动币槽口径的近似汇总）；NegInf = 没有要开门的目标。</summary>
+        private double _gateCostLog = NegInf;
+        /// <summary>需要开门的目标数（诊断用）。</summary>
+        private int _gateGoalCount;
+
+        /// <summary>
+        /// 「开门成本」折算成时间的文案（P0-2）。取不到收入或没有开门目标时返回空串。
+        /// 口径：开门总成本 ÷ 当前该活动主币槽的每秒收入。
+        /// </summary>
+        private string GateCostText()
+        {
+            try
+            {
+                if (_gateCostLog <= NegInf || _gateGoalCount <= 0) return "";
+                // 取收入最大的那个槽做近似（活动通常只有一个币槽真实在用）
+                double bestLog = NegInf;
+                for (int s = 0; s < 4; s++)
+                {
+                    if (!SlotActiveInSim(s)) continue;
+                    if (_income[s] > bestLog) bestLog = _income[s];
+                }
+                if (bestLog <= NegInf) return "";
+                double sec = Math.Pow(10.0, _gateCostLog - bestLog);
+                // 算出来不可信（溢出 / 超过上限）时宁可不显示，也别甩一个「无法估算」给用户看。
+                if (double.IsNaN(sec) || double.IsInfinity(sec) || sec <= 0 || sec >= TimeCap) return "";
+                return FormatEtaDuration(sec);
+            }
+            catch { return ""; }
+        }
+
+        /// <summary>当前加速倍率：读游戏的 <c>ADBoostButton.BoostStatus</c>。
+        ///   NONE → 1.0（无加成） / BOOST → 2.0 / OVERDRIVE → 4.0
+        /// 与 <c>Calculator</c> 里 <c>PRODUCTION_RATE = (1 + BOOST_PRODUCTION) × 飞升加成</c> 同一口径
+        /// （BOOST_PRODUCTION: 无 0 / BOOST 1 / OVERDRIVE 3）。
+        /// 取不到时返回 1.0（不放大），绝不抛异常。
+        /// </summary>
+        private static double ReadBoostMultiplier()
+        {
+            try
+            {
+                Type t = FindType("ADBoostButton");
+                if (t == null) return 1.0;
+                PropertyInfo prop = t.GetProperty("BoostStatus",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                object v = prop != null ? prop.GetValue(null, null) : null;
+                if (v == null) return 1.0;
+                string name = v.ToString();
+                if (string.Equals(name, "OVERDRIVE", StringComparison.OrdinalIgnoreCase)) return 4.0;
+                if (string.Equals(name, "BOOST", StringComparison.OrdinalIgnoreCase)) return 2.0;
+                return 1.0;
+            }
+            catch
+            {
+                return 1.0;
+            }
+        }
+
+        /// <summary>本轮快照用的加速倍率（诊断用）。</summary>
+        private double _boostMult = 1.0;
+
+        /// <summary>
+        /// 【诊断开关】是否在 <c>incomeRate()</c> 之外再乘一次加速倍率。
+        /// 游戏的 <c>incomeRate()</c> 内部已经乘了 <c>Constants.PRODUCTION_RATE</c>；
+        /// 这里再乘就是重复计。默认关闭，等实测 A/B 确认后再决定去留。
+        /// </summary>
+        internal static bool BoostMultApply = false;
+
+        private bool SlotActiveInSim(int slotIdx)
+        {
+            try
+            {
+                string target = slotIdx >= 0 && slotIdx < SlotTargets.Length ? SlotTargets[slotIdx] : "";
+                if (target.Length == 0)
+                {
+                    return true;
+                }
+                // 仿真的唯一真源：CurrencyTable 每次按游戏当前状态重建（活动里就是前 N 个活动币）。
+                // AppliesFor 对未知/非法仿真返回 true，所以拿不到仿真时不会误挡真实币种。
+                return CurrencyTable.AppliesFor(target, SimType);
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
         private string DescribeTapValues()
         {
             var sb = new StringBuilder();
@@ -3487,70 +4213,6 @@ namespace CtsAgent
             Array.Copy(_income, _incomeScratch, 4);
             RolloutResult r = Rollout(_model, _banksScratch, _incomeScratch, _remainScratch, cnt, -1, double.NaN);
             seconds = r.Seconds;
-        }
-
-        /// <summary>
-        /// 全树推演：把「所有还没买的目标（含尚未解锁的）」作为一个整体跑一次完整推演，
-        /// 按当前余额/收入/增长率/解锁链，算出把整棵树买完要多久。
-        /// 判死阈值用绝对上限（不按活动剩余时间截断），否则远端节点会被提前判死、答不出「全部要多久」。
-        /// </summary>
-        private double FullTreeEta(out int totalGoals, out int reached)
-        {
-            totalGoals = 0; reached = 0;
-            int n = _nodes.Length;
-            if (n == 0) return double.NaN;
-            if (_remainScratch.Length < n) _remainScratch = new bool[n];
-
-            int cnt = 0, priceUnknown = 0;
-            for (int i = 0; i < n; i++)
-            {
-                // 价格读不到的节点（通常是还没解锁、cost 为空）不能算进推演：
-                // 否则 TimeToReach 会把它当成「已经买得起」，算出「21 项 1 秒」这种假结果。
-                bool remain = _nodes[i].InGoal && _nodes[i].CostLog > NegInf;
-                if (_nodes[i].InGoal && _nodes[i].CostLog <= NegInf) priceUnknown++;
-                _remainScratch[i] = remain;
-                if (remain) cnt++;
-            }
-            totalGoals = cnt;
-            _fullTreeUnknown = priceUnknown;
-            if (cnt <= 0) return 0.0;
-
-            Array.Copy(_banks, _banksScratch, 4);
-            Array.Copy(_income, _incomeScratch, 4);
-
-            double savedHorizon = _model.Horizon;
-            _model.Horizon = double.PositiveInfinity;   // 全局口径：不按活动剩余时间截断
-            try
-            {
-                RolloutResult r = Rollout(_model, _banksScratch, _incomeScratch, _remainScratch, cnt, -1, double.NaN);
-                reached = cnt - r.Left;
-                return r.Seconds;
-            }
-            finally
-            {
-                _model.Horizon = savedHorizon;
-            }
-        }
-
-        /// <summary>实测清空速率（项/秒）：最近 30 分钟内真实清掉目标的平均间隔；样本不足返回 0。</summary>
-        private double ObservedClearRate()
-        {
-            if (_clearAt.Count < 2) return 0.0;
-            float now;
-            try { now = Time.realtimeSinceStartup; } catch { return 0.0; }
-            if (now <= 0f) return 0.0;
-            float last = _clearAt[_clearAt.Count - 1];
-            float first = _clearAt[_clearAt.Count - 1];
-            int used = 0;
-            for (int i = _clearAt.Count - 1; i >= 0; i--)
-            {
-                if (now - _clearAt[i] > 1800f) break;
-                first = _clearAt[i];
-                used++;
-            }
-            double span = last - first;
-            if (used < 2 || span <= 1.0) return 0.0;
-            return (used - 1) / span;
         }
 
         /// <summary>
