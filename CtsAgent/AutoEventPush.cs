@@ -201,6 +201,12 @@ namespace CtsAgent
         private double _lastStepMs;    // 上一轮 Step 的总耗时（诊断）
         private bool _overBudget;      // 上一轮是否因超预算放弃推演
 
+        /// <summary>单次 Rollout 耗时的指数移动平均（毫秒）：用于把候选数自适应压到 120ms 预算内。</summary>
+        private double _rolloutMsEma;
+
+        /// <summary>本轮生成器候选上限（由 AdaptiveCandidateCap 每轮算出，替代写死的 MaxGeneratorCandidates）。</summary>
+        private int _genCandidateCap = MaxGeneratorCandidates;
+
         // ---- 前置图（每次快照重建）----
         private readonly Dictionary<string, double> _ownedById = new Dictionary<string, double>();
         private readonly Dictionary<string, int> _nodeIndexById = new Dictionary<string, int>();

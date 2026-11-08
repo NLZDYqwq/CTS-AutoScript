@@ -205,7 +205,10 @@ namespace CtsAgent
                       "ms · 候选合计=" + _candMs.ToString("0.0", CultureInfo.InvariantCulture) + "ms");
             lines.Add("耗时预算=" + DecisionBudgetMs.ToString("0", CultureInfo.InvariantCulture) + " ms · 本轮超预算放弃=" +
                       (_overBudget ? "是" : "否") + " · RolloutMaxSteps=" + RolloutMaxSteps +
-                      " · 上一轮 Step 耗时=" + _lastStepMs.ToString("0.000", CultureInfo.InvariantCulture) + " ms");
+                      " · 上一轮 Step 耗时=" + _lastStepMs.ToString("0.000", CultureInfo.InvariantCulture) + " ms" +
+                      " · 单次推演均值=" + _rolloutMsEma.ToString("0.00", CultureInfo.InvariantCulture) + " ms" +
+                      " · 自适应候选上限=" + AdaptiveCandidateCap(MaxCandidateRollouts) + " 目标 / " +
+                      AdaptiveCandidateCap(MaxGeneratorCandidates) + " 生成器");
             return lines;
         }
 

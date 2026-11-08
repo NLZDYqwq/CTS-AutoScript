@@ -24,6 +24,33 @@ namespace CtsAgent
             return _budgetSw.IsRunning && _budgetSw.Elapsed.TotalMilliseconds > DecisionBudgetMs;
         }
 
+        /// <summary>
+        /// 自适应候选上限：按「上一轮实测的单次推演耗时」把候选数压到预算内。
+        ///
+        /// 为什么需要：主模拟的树有几百个节点，单次 Rollout 就要几毫秒，
+        /// 24 目标 + 24 生成器 = 48 次推演轻松超过 120ms。旧实现只能在中途 `break` 放弃整轮，
+        /// 结果是「跑满预算 → 一个都不买 → 下一轮再来一遍」，进度长期不动。
+        /// 现在改成按实测成本反推候选数：宁可少评估几个，也要在预算内跑完并给出决定。
+        /// </summary>
+        private int AdaptiveCandidateCap(int hardCap)
+        {
+            if (_rolloutMsEma <= 0.05) return hardCap;         // 还没测到，先用硬上限
+            double usable = DecisionBudgetMs * 0.65;           // 留 35% 给快照 / ETA / 收尾
+            int fit = (int)(usable / _rolloutMsEma);
+            if (fit < 2) fit = 2;                              // 至少评估 2 个，否则退化成瞎买
+            if (fit > hardCap) fit = hardCap;
+            return fit;
+        }
+
+        /// <summary>累计单次推演耗时的指数移动平均（用于自适应候选上限）。</summary>
+        private void RememberRolloutCost(long ticks)
+        {
+            if (ticks <= 0) return;
+            double ms = ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            if (ms <= 0 || double.IsNaN(ms) || double.IsInfinity(ms)) return;
+            _rolloutMsEma = _rolloutMsEma <= 0.05 ? ms : (_rolloutMsEma * 0.7 + ms * 0.3);
+        }
+
         private void Decide(bool allowBuy)
         {
             _overBudget = false;   // 上一轮（冷启动快照那轮）留下的标记不能带进本轮，否则会一直判「超预算」而不买
@@ -66,7 +93,8 @@ namespace CtsAgent
             }
 
             // 候选过多时按「到达时间」保留最早的若干个，保证单 tick 规划耗时可控
-            if (_candIdx.Count > MaxCandidateRollouts)
+            int targetCap = AdaptiveCandidateCap(MaxCandidateRollouts);
+            if (_candIdx.Count > targetCap)
             {
                 _candTime.Clear();
                 for (int k = 0; k < _candIdx.Count; k++)
@@ -78,14 +106,15 @@ namespace CtsAgent
                 _candOrder.Clear();
                 for (int k = 0; k < _candIdx.Count; k++) _candOrder.Add(k);
                 _candOrder.Sort((x, y) => _candTime[x].CompareTo(_candTime[y]));
-                int[] keep = new int[MaxCandidateRollouts];
-                for (int k = 0; k < MaxCandidateRollouts; k++) keep[k] = _candIdx[_candOrder[k]];
+                int[] keep = new int[targetCap];
+                for (int k = 0; k < targetCap; k++) keep[k] = _candIdx[_candOrder[k]];
                 _candIdx.Clear();
                 _candIdx.AddRange(keep);
             }
 
             // 目标候选排在前面，生成器（物品）候选追加在后面：两类的推演结果在同一个循环里比较
             _decisionTargetCount = _candIdx.Count;
+            _genCandidateCap = AdaptiveCandidateCap(MaxGeneratorCandidates);
             AppendGeneratorCandidates(_genWindowSeconds);
 
             phaseSw.Restart();
@@ -94,7 +123,9 @@ namespace CtsAgent
                 // 耗时保护：单个 Step 超过 DecisionBudgetMs 就立刻放弃本轮推演，绝不卡住游戏主线程
                 if (OverBudget()) { _overBudget = true; break; }
                 int i = _candIdx[k];
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 RolloutResult r = RolloutAfterBuy(i);
+                RememberRolloutCost(System.Diagnostics.Stopwatch.GetTimestamp() - t0);
                 if (_trace)
                 {
                     Node cn = _nodes[i];
@@ -138,14 +169,18 @@ namespace CtsAgent
             // 卡片却显示 1 分 15 秒（旧实现每次各调一次 SmoothEta 就会这样）。
             double nearShown = _etaNearShown;
 
-            if (_overBudget)
+            if (_overBudget && _decisionIndex < 0)
             {
-                // 超预算：走「等」分支（不买），诊断里会记一行。宁可不买，也不能让主线程卡住。
-                _decisionIndex = -1;
+                // 超预算且一个候选都没评估完：走「等」分支（不买），诊断里会记一行。
+                // 宁可不买，也不能让主线程卡住。
                 _decisionBest = double.PositiveInfinity;
                 Plan = "本轮推演超预算（>" + DecisionBudgetMs.ToString("0", CultureInfo.InvariantCulture) + " ms）已放弃，先等下一轮";
                 return;
             }
+            // ★ 超预算但已经评估出结果时**不要丢掉它**：
+            //   旧实现一律 `_decisionIndex = -1`，于是「跑满 120ms → 一个都不买 → 下一轮再来一遍」，
+            //   既浪费预算又永远不推进（真机现象：主模拟日志里反复「本轮推演超预算已放弃」而进度不动）。
+            //   现在保留已评估出的最优候选，只是把候选数在下一轮用自适应上限压下来。
 
             // 平局必须偏向「买」：升级节点不给收入，买它之后银行变少、后续节点到达更晚，
             // 于是「立刻买」与「等」两支推演常常算出**完全相同**的用时 —— 若要求「买」严格更优，
@@ -478,7 +513,8 @@ namespace CtsAgent
             _decisionGenCount = _genCandIdx.Count;
             if (_decisionGenCount <= 0) return;
 
-            int take = _decisionGenCount < MaxGeneratorCandidates ? _decisionGenCount : MaxGeneratorCandidates;
+            int genCap = _genCandidateCap > 0 ? _genCandidateCap : MaxGeneratorCandidates;
+            int take = _decisionGenCount < genCap ? _decisionGenCount : genCap;
             _candOrder.Clear();
             for (int k = 0; k < _genCandIdx.Count; k++) _candOrder.Add(k);
             if (_candOrder.Count > 1) _candOrder.Sort((x, y) => _genCandPayback[x].CompareTo(_genCandPayback[y]));
