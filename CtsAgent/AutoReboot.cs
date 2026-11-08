@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
@@ -76,6 +76,22 @@ namespace CtsAgent
         public bool Enabled;
         /// <summary>AutoReboot/AutoBuyReality：重启后是否自动买现实引擎升级。</summary>
         public bool AutoBuyReality = true;
+
+        /// <summary>
+        /// 现实升级购买模式（AutoReboot/RealityBuyMode）：
+        ///   auto     —— 默认。先按优先表（系统推荐）顺序买，推荐序列一个都买不起时降价兜底；
+        ///   priority —— 只按系统推荐顺序买，买不起就停（不降价兜底）；
+        ///   cost     —— 候选按价格从低到高买，不看推荐顺序。
+        /// 非法值一律按 auto 处理（读取处统一走 NormalizeBuyMode，不给旧配置留下行为突变）。
+        /// </summary>
+        public string RealityBuyMode = "auto";
+
+        /// <summary>最近一轮购买是否走了「降价兜底」（auto 模式下推荐序列全买不起时置 true）。</summary>
+        public bool FallbackToCost;
+
+        /// <summary>最近一轮购买的一行中文诊断（模式 · 优先表来源 · 买入项数 · 是否降价兜底）。</summary>
+        public string RealityBuyDiagnostic = "";
+
         /// <summary>干跑：只写日志，不重启也不花币。来源 AutoReward.DryRun（全局 DryRun）。</summary>
         public bool DryRun = true;
 
@@ -133,9 +149,7 @@ namespace CtsAgent
         private float _lastRebootAt = -99999f;
         /// <summary>本开关周期内是否已经重启过（硬开关：为真时 Tick 直接返回）。</summary>
         public bool DoneThisCycle;
-        private bool _doneCycleLogged;
         private bool _autoDoneOnce;      // 本开关周期内是否已经自动重启过一次
-        private bool _autoDoneLogged;
         private float _lastAnyRebootAt = -99999f;   // 任何人（手动/自动）触发的最近一次重启时刻
         private int _pendingFromCount = -1;
         private bool _pendingBuy;
@@ -166,6 +180,12 @@ namespace CtsAgent
         private float _gateLogAt = -99999f;
 
         private List<object> _order;
+        /// <summary>
+        /// 优先表里「推荐前缀」的长度：前这么多项来自游戏推荐（reboot-list / priority），
+        /// 其后的条目是清单外按价格补进来的（即「剩余」）。0 = 本轮没有推荐来源。
+        /// 三种购买模式靠这个边界区分（见 BuyRealityRound）。
+        /// </summary>
+        private int _orderRecommended;
         private float _orderAt = -99999f;
 
         public AutoReboot(ManualLogSource log)
@@ -428,6 +448,43 @@ namespace CtsAgent
             return "auto";
         }
 
+        // ================= 现实升级购买模式（auto / priority / cost） =================
+
+        /// <summary>购买模式规范化：只认 auto / priority / cost，其余（含空/null）一律回落 auto。</summary>
+        private static string NormalizeBuyMode(string mode)
+        {
+            string m = (mode ?? "").Trim().ToLowerInvariant();
+            if (m == "priority" || m == "cost") return m;
+            return "auto";
+        }
+
+        /// <summary>购买模式的中文名（诊断与日志用）。</summary>
+        private static string BuyModeLabel(string mode)
+        {
+            switch (NormalizeBuyMode(mode))
+            {
+                case "priority": return "推荐顺序";
+                case "cost": return "价格优先";
+                default: return "自动";
+            }
+        }
+
+        /// <summary>
+        /// 灌入购买模式（由 Plugin 从配置调用）。不认识的值归一成 auto，绝不抛异常，
+        /// 也不顺手改统计字段 —— 保持「只写一个开关」的最小副作用。
+        /// </summary>
+        public void ApplyConfig(string mode)
+        {
+            try
+            {
+                RealityBuyMode = NormalizeBuyMode(mode);
+            }
+            catch
+            {
+                RealityBuyMode = "auto";
+            }
+        }
+
         /// <summary>模式的中文名（日志用）。</summary>
         private static string ModeLabel(string mode)
         {
@@ -449,9 +506,7 @@ namespace CtsAgent
             {
                 _enabledSeen = false;
                 _autoDoneOnce = false;   // 关掉开关即复位「本周期已重启过一次」
-                _autoDoneLogged = false;
                 DoneThisCycle = false;
-                _doneCycleLogged = false;
                 return;
             }
             if (_enabledSeen) return;
@@ -515,7 +570,6 @@ namespace CtsAgent
             if (!_autoDoneOnce)
             {
                 _autoDoneOnce = true;
-                _autoDoneLogged = true;
                 LogInfo("自动重启 → 检测到手动重启，本周期不再自动重启（避免双重重启）");
             }
         }
@@ -1405,17 +1459,34 @@ namespace CtsAgent
             }
         }
 
+        /// <summary>写一行中文购买诊断（每个出口都写，保证「最近一轮」永远可读）。</summary>
+        private void SetBuyDiagnostic(int bought)
+        {
+            RealityBuyDiagnostic = "现实购买：模式 " + NormalizeBuyMode(RealityBuyMode) +
+                                   " · 优先表 " + (string.IsNullOrEmpty(OrderSource) ? "none" : OrderSource) +
+                                   " · 买入 " + bought + " 项 · " +
+                                   (FallbackToCost ? "已降价兜底" : "未降价兜底");
+        }
+
         /// <summary>
-        /// 买一轮现实引擎升级：按优先表顺序，每轮挑最靠前且买得起的条目 BuyItem(item, 1)，
-        /// 直到买不起为止（最多 MaxBuysPerRound 次）。
+        /// 买一轮现实引擎升级，按 RealityBuyMode 分派：
+        ///   auto     —— 先按优先表（系统推荐）顺序买；推荐序列里一个都买不起时，
+        ///               退到「剩余里价格最低且买得起」的继续买，并把 FallbackToCost 置 true；
+        ///   priority —— 只按优先表顺序买，买不起就停，绝不降价兜底；
+        ///   cost     —— 候选按价格从低到高买，不看推荐顺序。
+        /// 每轮最多 MaxBuysPerRound 次，任何异常都只写日志不抛出（沿用本文件既有风格）。
         /// </summary>
         private int BuyRealityRound(out string summary)
         {
             summary = "";
+            FallbackToCost = false;
+            string mode = NormalizeBuyMode(RealityBuyMode);
+
             object calc = GetSingleton("Calculator");
             if (calc == null)
             {
                 summary = "计算器未找到";
+                SetBuyDiagnostic(0);
                 return 0;
             }
             var ct = calc.GetType();
@@ -1424,6 +1495,7 @@ namespace CtsAgent
             if (affordM == null || buyM == null)
             {
                 summary = "购买接口未找到";
+                SetBuyDiagnostic(0);
                 return 0;
             }
 
@@ -1431,32 +1503,88 @@ namespace CtsAgent
             if (_order == null || _order.Count == 0)
             {
                 summary = "没有可买的现实引擎条目";
+                SetBuyDiagnostic(0);
                 return 0;
             }
 
             var itemType = TypeOf("ItemInfo");
             int bought = 0;
             var examples = new List<string>();
-            for (int round = 0; round < MaxBuysPerRound; round++)
+
+            // _order 的结构：前 _orderRecommended 项是游戏推荐（推荐序列），其后是按价格补的剩余项。
+            //   priority —— 只扫推荐序列，买不起就停（绝不看剩余项）；
+            //   cost     —— 完全按价格（剩余项本来就是价格序，直接对全表排序统一处理）；
+            //   auto     —— 先扫推荐序列；推荐序列一个都买不起时，才退到剩余里价格最低且买得起的。
+            List<object> recommended;
+            List<object> rest;
+            if (mode == "cost")
             {
-                object pick = null;
-                for (int i = 0; i < _order.Count; i++)
+                recommended = new List<object>(_order);
+                SortByCost(itemType, recommended);
+                rest = new List<object>();
+            }
+            else
+            {
+                int cut = _orderRecommended;
+                if (cut < 0) cut = 0;
+                if (cut > _order.Count) cut = _order.Count;
+                recommended = _order.GetRange(0, cut);
+                rest = _order.GetRange(cut, _order.Count - cut);
+                // 推荐来源缺失时（OrderSource=cost/none）整张表就是价格序，按「推荐序列」整体处理。
+                if (recommended.Count == 0 && rest.Count > 0)
                 {
-                    if (Afford(affordM, calc, _order[i])) { pick = _order[i]; break; }
-                }
-                if (pick == null) break;
-                if (!DoBuy(buyM, calc, pick)) break;
-                bought++;
-                RealityBought++;
-                if (examples.Count < 3)
-                {
-                    string type = ReadEnumName(itemType, pick, "type");
-                    string title = ReadStringField(itemType, pick, "title");
-                    examples.Add(type + (string.IsNullOrEmpty(title) ? "" : "(" + title + ")"));
+                    recommended = rest;
+                    rest = new List<object>();
                 }
             }
+
+            try
+            {
+                for (int round = 0; round < MaxBuysPerRound; round++)
+                {
+                    object pick = FirstAffordable(affordM, calc, recommended);
+                    if (pick == null)
+                    {
+                        // priority：推荐序列买不起就停，绝不动剩余项。
+                        if (mode != "auto") break;
+                        // auto：推荐序列一个都买不起 → 退到剩余里价格最低且买得起的继续买。
+                        pick = FirstAffordable(affordM, calc, rest);
+                        if (pick == null) break;   // 剩余里也没有买得起的 → 收工（绝不空转）
+                        FallbackToCost = true;
+                    }
+                    if (!DoBuy(buyM, calc, pick)) break;
+                    bought++;
+                    RealityBought++;
+                    if (examples.Count < 3)
+                    {
+                        string type = ReadEnumName(itemType, pick, "type");
+                        string title = ReadStringField(itemType, pick, "title");
+                        examples.Add(type + (string.IsNullOrEmpty(title) ? "" : "(" + title + ")"));
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Warn("现实购买：本轮异常已吞掉 · " + ex.Message);
+            }
+
             summary = examples.Count == 0 ? "" : string.Join("、", examples.ToArray());
+            SetBuyDiagnostic(bought);
             return bought;
+        }
+
+        /// <summary>
+        /// 在给定序列里找第一个买得起的条目；没有就返回 null（调用方据此决定 break，绝不空转）。
+        /// 完全无副作用：Afford 内部吞掉所有反射异常并返回 false。
+        /// </summary>
+        private static object FirstAffordable(MethodInfo affordM, object calc, List<object> items)
+        {
+            if (items == null) return null;
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (Afford(affordM, calc, items[i])) return items[i];
+            }
+            return null;
         }
 
         /// <summary>重建优先表（缓存 OrderCacheSeconds）。</summary>
@@ -1464,8 +1592,10 @@ namespace CtsAgent
         {
             if (!force && _order != null && Time.realtimeSinceStartup - _orderAt < OrderCacheSeconds) return;
             string source;
-            _order = BuildOrder(out source);
+            int recommended;
+            _order = BuildOrder(out source, out recommended);
             OrderSource = source;
+            _orderRecommended = recommended;
             _orderAt = Time.realtimeSinceStartup;
         }
 
@@ -1477,10 +1607,12 @@ namespace CtsAgent
         ///   3) cost        —— 价格从低到高（兜底）
         ///   4) none        —— 没有任何 ASCENSION 条目
         /// 前三者都拿到时，清单外的条目仍然排在后面（避免漏买）。
+        /// recommended 回报「前多少项来自游戏推荐」，其后的都是按价格补的剩余项。
         /// </summary>
-        private List<object> BuildOrder(out string source)
+        private List<object> BuildOrder(out string source, out int recommended)
         {
             source = "none";
+            recommended = 0;
             var itemType = TypeOf("ItemInfo");
             if (itemType == null) return new List<object>();
 
@@ -1513,6 +1645,7 @@ namespace CtsAgent
                 if (ordered.Count > 0)
                 {
                     source = "reboot-list";
+                    recommended = ordered.Count;
                     var rest = new List<object>();
                     for (int i = 0; i < items.Count; i++)
                     {
@@ -1560,6 +1693,7 @@ namespace CtsAgent
                         source = "priority";
                         var ordered = new List<object>(keys.Count);
                         for (int i = 0; i < keys.Count; i++) ordered.Add(keys[i].Value);
+                        recommended = ordered.Count;
                         return ordered;
                     }
                 }
@@ -1676,6 +1810,9 @@ namespace CtsAgent
                           "（Calculator.bank.d / bank.g）");
             sb.AppendLine("本会话已买现实升级：" + RealityBought + " 项 · 顺序来源：" + OrderSource +
                           " · 冷却剩余：" + CdLeft() + " 秒");
+            sb.AppendLine("购买模式：" + BuyModeLabel(RealityBuyMode) + "（" + NormalizeBuyMode(RealityBuyMode) +
+                          "） · 上一轮降价兜底=" + FallbackToCost +
+                          (string.IsNullOrEmpty(RealityBuyDiagnostic) ? "" : " · " + RealityBuyDiagnostic));
 
             int n = _order == null ? 0 : _order.Count;
             var head = new StringBuilder();

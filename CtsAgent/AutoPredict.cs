@@ -84,6 +84,10 @@ namespace CtsAgent
         public double Speed;
         /// <summary>本插件「满级就直接升级」通道累计触发的强化次数。</summary>
         public int Promotions;
+        /// <summary>升级后触发推荐重算的累计次数（一个扫描周期内最多 +1，不论这一轮升了几个单位）。</summary>
+        public int RecalcAfterPromote;
+        /// <summary>最近一次重算结果，含时间（如「21:35:04 已重算」）；空 = 还没重算过。</summary>
+        public string LastRecalc = "";
 
         // ---------------- 内部状态 ----------------
         private Component _host;
@@ -387,6 +391,10 @@ namespace CtsAgent
         /// <summary>
         /// 扫一遍预测矩阵的每个单位：研究等级已经顶到上限（面板进度满 = IsPromotionReady）就立刻 TryPromote，
         /// 不等游戏推荐算法挑时机（它为了收益可能把 Refine 压后）。
+        ///
+        /// 只要本帧发生过任何一次成功升级，就在整轮扫描结束后重算一次推荐（推荐是按升级前的等级算出来的，
+        /// 升级完不重算会让系统继续押着刚升完的那个矩阵，白白压后下一个目标几小时）。
+        /// 这里用 promoted 标志位把「升级循环」与「重算」分开：一次扫出 5 个可升级单位也只重算 1 次。
         /// </summary>
         private void PromoteReadyUnits()
         {
@@ -397,6 +405,8 @@ namespace CtsAgent
 
                 Type unitType = TypeOf("PredictionMatrixUnitType");
                 if (unitType == null) return;
+
+                bool promoted = false;   // 本轮扫描是否至少成功升级过一个单位（决定扫描后是否重算推荐）
 
                 Array values = Enum.GetValues(unitType);
                 for (int i = 0; i < values.Length; i++)
@@ -412,6 +422,7 @@ namespace CtsAgent
 
                     if (!ToBool(InvokeInstance(manager, "TryPromote", 1, unit))) continue;
 
+                    promoted = true;
                     Promotions++;
                     string name = UnitName(manager, unit);
                     if (string.IsNullOrEmpty(name)) name = unit.ToString();
@@ -419,8 +430,62 @@ namespace CtsAgent
                             " 已满 · 已强化到下一阶段（本插件累计 " + Promotions + " 次）");
                     RefreshState();
                 }
+
+                // 整轮扫描结束、循环外：本轮升过级才重算一次推荐（不在循环里每升一级调一次）。
+                if (promoted) RecalculateRecommendation();
             }
             catch { }
+        }
+
+        /// <summary>
+        /// 让游戏按「升级后的现状」重新算一遍推荐：反射调私有 RunPredictionMatrixAutomation()（0 参数）。
+        /// 升级本身不受重算影响 —— 失败只节流告警一次，绝不外抛。
+        /// </summary>
+        private void RecalculateRecommendation()
+        {
+            try
+            {
+                if (_host == null) EnsureHosted();
+                if (_host == null)
+                {
+                    LastRecalc = "宿主未就位";
+                    return;
+                }
+
+                MethodInfo run = FindMethod(_host.GetType(), "RunPredictionMatrixAutomation", 0);
+                if (run == null)
+                {
+                    WarnThrottled("recalc",
+                        "预测矩阵 → 升级后重算推荐失败：未找到 RunPredictionMatrixAutomation（游戏版本可能已改）");
+                    return;
+                }
+
+                // 这里直接 Invoke 而不是走上面的 Invoke 助手：助手会吞掉异常返回 null，
+                // 那样「重算失败」会被当成成功计数。这里自己捕获，失败只节流告警一次。
+                try
+                {
+                    run.Invoke(run.IsStatic ? null : (object)_host, null);
+                }
+                catch (TargetInvocationException tie)
+                {
+                    WarnThrottled("recalc", "预测矩阵 → 升级后重算推荐失败：" +
+                        (tie.InnerException != null ? tie.InnerException.Message : tie.Message));
+                    return;
+                }
+                catch (Exception e)
+                {
+                    WarnThrottled("recalc", "预测矩阵 → 升级后重算推荐失败：" + e.Message);
+                    return;
+                }
+
+                RecalcAfterPromote++;
+                LastRecalc = DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture) + " 已重算";
+                LogInfo("预测矩阵 → 升级后已重算推荐（累计 " + RecalcAfterPromote + " 次）");
+            }
+            catch (Exception e)
+            {
+                WarnThrottled("recalc", "预测矩阵 → 升级后重算推荐失败：" + e.Message);
+            }
         }
 
         /// <summary>各单位等级 + 是否可升级，诊断用一行。</summary>
@@ -509,14 +574,18 @@ namespace CtsAgent
         /// <summary>一行中文描述（日志 / status.detail 共用）。</summary>
         public string Describe()
         {
+            string recalc = " · 升级后重算=" + RecalcAfterPromote + " 次" +
+                            " · 最近重算=" + (string.IsNullOrEmpty(LastRecalc) ? "无" : LastRecalc);
+
             if (string.IsNullOrEmpty(Unit))
             {
-                return "已按推荐跑一步 · 等待游戏解锁研究目标（已完成升级 " + Upgrades + " · Holder " + Holders + "）";
+                return "已按推荐跑一步 · 等待游戏解锁研究目标（已完成升级 " + Upgrades + " · Holder " + Holders + "）" +
+                       recalc;
             }
             string text = "已按推荐跑一步 · 目标 " + Unit + " Lv" + Level + "/" + MaxLevel +
                           " · 已完成升级 " + Upgrades;
             if (PromoteReady) text += " · 可升级";
-            return text;
+            return text + recalc;
         }
 
         // ================= 诊断（debugPredict） =================
@@ -551,6 +620,8 @@ namespace CtsAgent
                    " · Holder=" + Holders + " · 速度=" + Num(Speed) +
                    " · 游戏静态开关态=" + staticText +
                    " · 直接升级=" + Promotions + " 次" +
+                   " · 升级后重算=" + RecalcAfterPromote + " 次" +
+                   " · 最近重算=" + (string.IsNullOrEmpty(LastRecalc) ? "无" : LastRecalc) +
                    " · 各单位：" + UnitsText();
         }
 
