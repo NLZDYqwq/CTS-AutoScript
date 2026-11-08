@@ -250,14 +250,16 @@ body {
   flex-direction: column;
   gap: 2px;
   margin: 0 0 4px;
-  padding-left: 12px;
+  /* 子项整体右移，让选中态背景始终落在竖线右侧（原来 12px 会让背景压到线上） */
+  padding-left: 20px;
 }
 
-/* 竖向连接线：视觉上表示它从属于上面的一级标签 */
+/* 竖向连接线：视觉上表示它从属于上面的一级标签。
+   放在左侧留白里（8px），不再与子项背景重叠。 */
 .nav-sub::before {
   content: "";
   position: absolute;
-  left: 21px; top: 3px; bottom: 5px;
+  left: 8px; top: 3px; bottom: 5px;
   width: 1px;
   background: var(--border-strong);
 }
