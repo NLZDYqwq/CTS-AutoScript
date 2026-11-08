@@ -48,18 +48,6 @@ namespace CtsAgent
 
         private static readonly HashSet<string> EmptySet = new HashSet<string>(StringComparer.Ordinal);
 
-        /// <summary>生命 / 文明 的 MetaTag 白名单。</summary>
-        private static readonly HashSet<string> LifeTags = new HashSet<string>(StringComparer.Ordinal)
-        {
-            // PRIMORDIAL_SOUP = 主模拟最早那段（氨基酸 / DNA / 原核细胞 / 真核细胞），
-            // 之前漏掉了它，用户看到「自动购买里没有这四个生命」正是这个原因。
-            "PRIMORDIAL_SOUP", "OCEAN_GARDEN", "LAND_GARDEN",
-        };
-        private static readonly HashSet<string> CivTags = new HashSet<string>(StringComparer.Ordinal)
-        {
-            "CIV_GARDEN", "MODERN_GARDEN", "FUTURE_GARDEN",
-        };
-
         private readonly ManualLogSource _log;
 
         // ---- 配置 ----
@@ -1482,22 +1470,6 @@ namespace CtsAgent
                 return sb.ToString();
             }
             catch { return ""; }
-        }
-
-        private static bool HasAnyTag(object item, HashSet<string> wanted)
-        {
-            try
-            {
-                var f = item.GetType().GetField("tags", All);
-                var tags = f?.GetValue(item) as IEnumerable;
-                if (tags == null) return false;
-                foreach (var tg in tags)
-                {
-                    if (tg != null && wanted.Contains(tg.ToString())) return true;
-                }
-            }
-            catch { }
-            return false;
         }
 
         private static bool Afford(MethodInfo affordM, object calc, object item, int n)

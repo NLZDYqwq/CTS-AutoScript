@@ -476,11 +476,6 @@ body {
 
 .card-actions { display: flex; align-items: center; gap: 8px; }
 
-.card-foot {
-  padding: 10px 20px 14px;
-  border-top: 1px solid var(--border);
-}
-
 .meta-text { font-size: 12px; color: var(--text-3); }
 
 /* ------------------------------------------------------------- 统计卡片组 */
@@ -680,9 +675,6 @@ th.sorted-desc .sort-mark::after { content: "↓"; }
   color: var(--text-2);
 }
 .btn-ghost:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); border-color: transparent; }
-
-.btn-outline { border-color: var(--accent); color: var(--accent); background: transparent; }
-.btn-outline:hover:not(:disabled) { background: var(--accent-soft); }
 
 .btn-sm { padding: 4px 10px; font-size: 12px; }
 
@@ -1533,32 +1525,7 @@ input[type="number"]::-webkit-inner-spin-button {
   margin: 0;
 }
 
-.auto-log {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-top: 14px;
-  flex-wrap: wrap;
-}
-
-.auto-log code {
-  font-size: 11.5px;
-  color: var(--text-2);
-  background: var(--surface-2);
-  padding: 4px 8px;
-  border-radius: var(--r-sm);
-  word-break: break-all;
-}
-
 /* 卡片头部右侧：徽章 + 总开关放同一行，右边缘对齐 */
-.card-head-right {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-left: auto;
-  min-height: 24px;
-}
-
 /* 右侧控件统一包裹层：所有行共用同一右边缘与垂直中线 */
 .auto-row { min-height: 46px; }
 
@@ -1608,15 +1575,11 @@ input[type="number"]::-webkit-inner-spin-button {
 
 
 /* 总开关行里的控制列撑满行高，开关才能与行中心严格对齐（不依赖 min-height 36px） */
-.fn-master .auto-control { align-self: stretch; min-height: 0; }
 /* 总开关行自己不加底边：1px 底边会把行盒中心整体拉低 0.5px，开关就永远差半个像素；
    分隔线改由 .fn-body 的上边框给出，观感不变 */
-.fn-master { border-bottom: none; }
 .fn-body { border-top: 1px solid var(--border); }
 
 /* 卡内说明文字紧贴总开关行下方，不额外撑高 */
-.fn-hint { margin: 8px 0 0; }
-
 /* ---- 五个函数页统一成「橙色大按钮 + 参数区」形态（与自动点击页一致） ---- */
 /* 分隔线由 .agent-main 自己的下边框给出，参数区不再重复画一条 */
 .agent-main + .fn-body { border-top: none; }

@@ -238,27 +238,6 @@ namespace CtsAgent
                     return true;
             }
         }
-
-        /// <summary>当前仿真第一个适用的目标键（按 <see cref="TargetOrder"/> 顺序）；没有就返回空串。只读，不走缓存也没关系（调用频率低）。</summary>
-        internal static string FirstApplicable(string sim)
-        {
-            try
-            {
-                for (int i = 0; i < TargetOrder.Length; i++)
-                {
-                    if (AppliesFor(TargetOrder[i], sim))
-                    {
-                        return TargetOrder[i];
-                    }
-                }
-            }
-            catch
-            {
-                // 降级：取不到就当「没有适用目标」，由调用方决定是否跳过
-            }
-            return "";
-        }
-
         /// <summary>某个目标在当前模拟下的显示名（拿不到就用静态中文名）；日志用。</summary>
         internal static string DisplayName(string target)
         {
