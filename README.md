@@ -217,6 +217,44 @@ Windows UI Automation 读不到 WebView2 的 DOM，硬编码坐标在窗口拖�
 
 详见 [`CtsStudio/_test/README.md`](CtsStudio/_test/README.md)。
 
+### 改源码时的数据安全（血泪教训）
+
+批量删改大文件（`Plugin.cs` / `AutoEventPush.cs` 都是几千行）之前，先做备份、再用不会破坏文件的方式写回。
+
+**写回文件的正确方式**
+
+```powershell
+# 读
+$lines = [System.IO.File]::ReadAllLines($path, [System.Text.Encoding]::UTF8)
+# 写（保留每行独立）
+[System.IO.File]::WriteAllLines($path, $lines, (New-Object System.Text.UTF8Encoding($false)))
+```
+
+- **绝对不要** `Set-Content $path $lines -NoNewline`：`-NoNewline` 会把整个字符串数组直接拼接，
+  5000 行的源文件会变成 1 行。
+- `Get-Content` / `Set-Content` 会把行尾 CRLF/LF 规范掉，能直接用 `[System.IO.File]` 就别用 cmdlet。
+
+**批量删方法不要靠「数花括号」**
+
+注释里的 `{}`、字符串里的 `"}"`、内插字符串都会被计入，算出来的方法边界会多删或少删一个 `}`，
+文件表面上还在、编译却报 `CS1513: 应输入 }`。按「签名行 → 下一个同缩进 `/// <summary>`」切块，
+或者干脆一次只删一个方法、每次编译一遍。
+
+**备份（几秒钟的事，能救命）**
+
+```powershell
+# 1) Git 快照：不改工作区、不切分支
+$sha = git stash create "backup: ..."
+git branch -f backup/2026-11-08 $sha
+
+# 2) 源码物理 zip：先把要备份的文件复制到暂存目录（保留结构），再整目录打包
+[System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, 'Optimal', $false)
+```
+
+- `Compress-Archive -Path <文件列表>` 会**把目录结构拍平**，所有文件堆到根目录；必须传目录本身。
+- 打包前排除 `bin / obj / build / .vs / _decomp*`，否则几百 MB 的 release zip 会全塞进去。
+- 备份完用 `git hash-object` / SHA256 **核对内容一致**，别只看「文件生成了」。
+
 
 ## 项目结构
 
