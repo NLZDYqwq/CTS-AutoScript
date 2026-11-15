@@ -1083,24 +1083,25 @@ namespace CtsAgent
             for (int s = 0; s < 4; s++) _prodIncomeLog[s] = _income[s];   // 此刻只有产量收入（已含 buff）
             if (_calc != null)
             {
+                // ★ 点击是「每次只给一个币种」，在适用币种之间轮换 —— 不是每个币种都拿到全部点击。
+                // 2026-11-15 rock 活动实证：连续采样「本次点击 → X」得到 sci,sci,sci,evo,idea，
+                // 即 3 个活动币种轮换；实测 a、b 各 16.55/秒 ≈ 50/3，与轮换假设吻合。
+                // 早先给每个适用槽都记满 clicksPerSecond，等于把点击收入放大了「币种数」倍
+                // （rock 是 3 倍），时间因此被系统性低估。
+                int activeSlots = 0;
+                for (int s = 0; s < 4; s++) if (SlotActiveInSim(s)) activeSlots++;
+                if (activeSlots < 1) activeSlots = 1;
+                double tapsPerSlot = ClicksPerSecond / activeSlots;
                 for (int s = 0; s < 4; s++)
                 {
-                    // ★ 只给「点击**实测**会入账的槽位」加点击收入。
-                    //
-                    // 活动场景是个坑：游戏在 EventController 存在时，b/e/f 槽会被保留旧值，
-                    // 而 CalTapIdeaValue/CalTapSciValue/CalTapDinoValue 在活动里照样返回非零
-                    //（它们内部按 ChangeEffect 算，不判断该槽是不是活动币），
-                    // 但实际点击并不会把结果写进那些槽。
-                    //
-                    // 2026-11-15 rock 活动实证：`点击每击产量对数` 报 e(sci)=0，
-                    // 而 `各槽 income` 仍报 e=50/秒；停掉推图后 e bank 连续 80 秒完全冻结。
-                    // → 用 TapGainSlots（Plugin 每次点击后用 bank 前后差值实测得到）作为唯一判据；
-                    //   它为空时（还没点过）退回「适用槽位」的保守口径。
+                    // 只给「当前模拟真正在用的币槽」加点击收入。
+                    // 活动场景里游戏会为不在用的槽保留旧值，CalTap*Value 也照样返回非零，
+                    // 所以还要用 TapGainSlots（Plugin 按 bank 前后差值实测）过滤一遍。
                     if (!SlotActiveInSim(s)) continue;
                     if (TapGainSlots.Length > 0 && !TapGainSlots.Contains(SlotNames[s])) continue;
                     double tapLog = TapValueLog(s);
-                    if (tapLog > NegInf && ClicksPerSecond > 0)
-                        _income[s] = LogAdd(_income[s], tapLog + Math.Log10(ClicksPerSecond));
+                    if (tapLog > NegInf && tapsPerSlot > 0)
+                        _income[s] = LogAdd(_income[s], tapLog + Math.Log10(tapsPerSlot));
                 }
             }
             // 放大系数 = 总收入 / 产量收入（≥1）。买物品抬高强化等级时，点击收益同比上涨，
