@@ -390,6 +390,7 @@ namespace CtsAgent
             }
 
             double window = genWindowSeconds;
+            bool computedBaseline = false;
             if (double.IsNaN(window))
             {
                 // 基准 = 「不买任何生成器、纯等收入买完目标」的用时；用副本跑，不能污染调用方的数组
@@ -399,6 +400,43 @@ namespace CtsAgent
                 Array.Copy(remaining, m.BaseRemain, n);
                 RolloutResult baseline = RolloutCore(m, m.BaseBanks, m.BaseIncome, m.BaseRemain, count, preBoughtGen, false, 0, preBoughtNode);
                 window = baseline.Seconds;
+                computedBaseline = true;
+            }
+
+            // ---- 自洽时间视界（不动点迭代）----
+            // 「这个生成器值不值得先买」的本质判据是：它的成本能不能在【本次计划结束前】回本。
+            // 所以视界应该是「最优计划本身的时间 T*」，而不是「一件生成器都不买」的基线——
+            // 在必须先把生成器堆起来才推得动目标的活动中，基线大到 TimeCap，
+            // 拿它当门槛等于「任何回本再慢的生成器都值得买」，于是钱全压在慢回本的生成器上。
+            //
+            // 只解「基线不可用」这一种局面（基线可用时原策略本来就合理，不改也不加耗时）；
+            // 且只在活动剩余时间有限时解 —— 主模拟/离线基准保持原行为。
+            bool solveHorizon = false;
+            if (computedBaseline && (double.IsNaN(window) || double.IsInfinity(window) || window >= TimeCap))
+            {
+                window = m.Horizon;                       // 基线不可用 → 用「本局剩余时间」做种子
+                solveHorizon = !double.IsNaN(window) && !double.IsInfinity(window) && window > 1.0;
+            }
+            if (solveHorizon)
+            {
+                double[] iterBanks = new double[4];
+                double[] iterIncome = new double[4];
+                bool[] iterRemain = new bool[n];
+                double bestT = double.PositiveInfinity;
+                double bestWindow = window;
+                for (int it = 0; it < HorizonFixedPointIters; it++)
+                {
+                    Array.Copy(banks, iterBanks, 4);
+                    Array.Copy(income, iterIncome, 4);
+                    Array.Copy(remaining, iterRemain, n);
+                    RolloutResult probe = RolloutCore(m, iterBanks, iterIncome, iterRemain, count, preBoughtGen, true, window, preBoughtNode);
+                    double t = probe.Seconds;
+                    if (double.IsNaN(t) || double.IsInfinity(t) || t >= TimeCap) break;
+                    if (t < bestT) { bestT = t; bestWindow = window; }
+                    if (t < window) { window = t; continue; }   // 收紧后仍有更短解 → 继续逼近 T*
+                    break;                                       // 再收紧已不可行 → 上一档即最优
+                }
+                if (bestT < double.PositiveInfinity) window = bestWindow;
             }
 
             RolloutResult r = RolloutCore(m, banks, income, remaining, count, preBoughtGen, true, window, preBoughtNode);

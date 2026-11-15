@@ -25,6 +25,12 @@ namespace CtsAgent
         private const double DecisionBudgetMs = 120.0;
         /// <summary>总时长为「无法估算」时，生成器回本门槛退回的默认窗口（秒）。</summary>
         private const double DefaultGenWindowSeconds = 600.0;
+        /// <summary>
+        /// 自洽时间视界的不动点迭代次数。每次迭代是一次完整推演，
+        /// 所以只在「本轮总时长」这一条路径上跑（候选比较复用算好的视界），避免翻倍耗时。
+        /// 实测：3 次会把 900 目标基准测到 166ms（超 120ms 预算），2 次能压回预算内。
+        /// </summary>
+        private const int HorizonFixedPointIters = 2;
         private static readonly int[] EmptyInts = new int[0];
         private static readonly double[] EmptyDoubles = new double[0];
         private const float DecisionIntervalSeconds = 0.5f;
