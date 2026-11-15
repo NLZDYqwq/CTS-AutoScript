@@ -457,55 +457,696 @@ namespace CtsAgent
             catch { return NegInf; }
         }
 
-        // 点击每击产量（对数）
-        private static readonly MethodInfo[] _tapMethods = new MethodInfo[4];
+        // ==================================================================
+        // 点击每击产量（只读重算）
+        // ==================================================================
+        // ★ 为什么不能再反射调用 GameController.CalTap*Value（2026-11-15 反编译 + 真机确证）：
+        //   这四个方法不是取值函数，而是「真的点一下」（out_GameController.cs:363-676）：
+        //       c = 本次点击收益;  Calculator.bank += c;  GameController.clickValuePerSec += c;  TapCount++;
+        //   每调一次就凭空给银行入账一笔点击收入、并把点击计数 +1；
+        //   CalTapDinoValue 还额外调 Calculator.AdvanceProgressBarSystem(60, givePayoutToBank:false)，
+        //   该调用不会推进 progress（progress 只在 givePayoutToBank|advanceTimeDontPayout 为真时才写，
+        //   见 out_Calculator.cs:1567-1570），但会刷新 running / CalScience / discountepic 等状态。
+        //   旧实现 TapValueLog 每次快照对每个活跃槽调一遍 → 自动推图开着时持续给玩家白送钱。
+        //   真机证据（rock 活动 · 干跑(不买) · 停点击 · autoEventPush 开 · 22.7 秒两次 debugIncomeCheck）：
+        //     a 模型 6.72e4 / 实测 7.41e4（多约 6900/秒）· b 模型 1.07e3 / 实测 1.18e3（多约 110/秒）
+        //     e 模型=无收入 / 实测 1.98/秒
+        //   多出来的量 = 各槽点击每击值（a≈10^3.53≈3388、b≈10^1.74≈55、e=1）× 每秒 2 次快照，逐项吻合。
+        //
+        // 修复口径：按游戏公式用反射**只读**重算，替掉「调用」。
+        //   · 不回滚：主模拟里 Calculator.bank 的 setter 还会写 statTotal / stat_entropy_this_sim
+        //     （out_Calculator.cs:1007-1037）；银行可以回滚，这类累计统计无法精确回滚，故不采用「调完再恢复」。
+        //   · 只调游戏自己的只读取值方法：CalculateAddedIncome / CalculateEnhancementEffect /
+        //     PayoutMultiplier / CalculateBadgeBonus / CalAndReadIncomeMultiplier / Cal*SpeedMultiplier /
+        //     FindItem；它们最多刷新游戏自己的缓存字段，不入账、不改点击计数、不推进度条。
+        //   · 暴击（allowCritical=true）那一路会按随机数翻倍并弹「2X!」浮字，旧实现连这个副作用也有；
+        //     只读重算一律按**非暴击**基数算（isClickBoosted 的 ×30 是确定性的，照乘）。
+        //   · 算不出来的槽返回 NegInf（= 该槽没有点击收入）：宁可在模型里少算一笔点击收入，
+        //     也绝不为了读一个数去改游戏状态。
+        //   · 缓存：按帧缓存（与旧实现同粒度），一帧最多重算一次；同一帧内 CalculateAddedIncome 只调一次
+        //     （旧实现四个方法各调一次）。单次快照实测仍远低于 120ms 决策预算。
         private static readonly double[] _tapCache = { double.NaN, double.NaN, double.NaN, double.NaN };
         private static int _tapFrame = -1;
+        private static object _tapCalc;
+        private static int _tapCalcFrame = -1;
+        private static object _tapAddedIncome;
+        private static int _tapAddedFrame = -1;
+
+        private static int TapFrame()
+        {
+            try { return Time.frameCount; } catch { return 0; }
+        }
+
+        private static object TapCalculator()
+        {
+            int frame = TapFrame();
+            if (frame != _tapCalcFrame)
+            {
+                _tapCalcFrame = frame;
+                _tapCalc = GetSingletonInstance("Calculator");
+            }
+            return _tapCalc;
+        }
 
         private static double TapValueLog(int slotIdx)
         {
-            int frame;
-            try { frame = Time.frameCount; } catch { frame = 0; }
+            if (slotIdx < 0 || slotIdx >= _tapCache.Length) return NegInf;
+            int frame = TapFrame();
             if (frame != _tapFrame)
             {
-                for (int i = 0; i < 4; i++) _tapCache[i] = double.NaN;
                 _tapFrame = frame;
+                for (int i = 0; i < _tapCache.Length; i++) _tapCache[i] = double.NaN;
+                _tapAddedIncome = null;
+                _tapAddedFrame = frame;
             }
             if (!double.IsNaN(_tapCache[slotIdx])) return _tapCache[slotIdx];
 
-            if (_tapMethods[slotIdx] == null)
-            {
-                Type gc = FindType("GameController");
-                string name = slotIdx == 0 ? "CalTapEvolutionValue"
-                            : slotIdx == 1 ? "CalTapIdeaValue"
-                            : slotIdx == 2 ? "CalTapSciValue"
-                            : "CalTapDinoValue";
-                _tapMethods[slotIdx] = gc == null ? null : gc.GetMethod(name, All);
-            }
-
-            double result = NegInf;
-            MethodInfo m = _tapMethods[slotIdx];
-            if (m != null)
-            {
-                try
-                {
-                    ParameterInfo[] ps = m.GetParameters();
-                    object[] args = new object[ps.Length];
-                    for (int i = 0; i < ps.Length; i++)
-                    {
-                        Type pt = ps[i].ParameterType;
-                        if (pt == typeof(double)) args[i] = 1.0;
-                        else if (pt == typeof(float)) args[i] = 1.0f;
-                        else if (pt == typeof(bool)) args[i] = true;
-                        else args[i] = pt.IsValueType ? Activator.CreateInstance(pt) : null;
-                    }
-                    result = ObjectLog10(m.Invoke(null, args));
-                }
-                catch { result = NegInf; }
-            }
+            double result;
+            try { result = ComputeTapValueLog(slotIdx); }
+            catch { result = NegInf; }
+            if (double.IsNaN(result)) result = NegInf;
 
             _tapCache[slotIdx] = result;
             return result;
+        }
+
+        private static double ComputeTapValueLog(int slotIdx)
+        {
+            switch (slotIdx)
+            {
+                case 0: return TapEvolutionLog();
+                case 1: return TapIdeaLog();
+                case 2: return TapSciLog();
+                default: return TapDinoLog();
+            }
+        }
+
+        /// <summary>GameController.CalTapEvolutionValue 的只读重算（scale=1、不暴击）。</summary>
+        private static double TapEvolutionLog()
+        {
+            Type itemT = FindType("ItemInfo");
+            if (itemT == null) return NegInf;
+
+            bool eventScene = EventOn();
+            bool beyond = string.Equals(SimulationName(), "Beyond", StringComparison.Ordinal);
+            double debug = DebugTimeScale();
+            double num = EnhancementMinusOne(eventScene);
+            double leftLog = Math.Log10(1.0 + num) + Math.Log10(debug);
+
+            if (beyond)
+            {
+                // 游戏 Beyond 分支：left += CalBeyondTapIncome().a * 0.01;
+                // 再叠加 s_ecliptic 稀有卡与双鱼/长蛇座：left2 += left2 * 系数。
+                double beyondLog = BeyondTapIncomeLog("a");
+                double left2Log = LogAdd(leftLog, beyondLog > NegInf ? beyondLog + Math.Log10(0.01) : NegInf);
+
+                int eclipticOwned = OwnedIntOf(FindItem("s_ecliptic"));
+                double eclipticMult = StaticArrayElement("ClickMultiplierRareBeyond", eclipticOwned);
+                if (eclipticOwned > 0 && !double.IsNaN(eclipticMult) && 2.0 + eclipticMult > 0)
+                    left2Log += Math.Log10(2.0 + eclipticMult);   // left2 += left2*(1+mult) → ×(2+mult)
+
+                left2Log += ConstellationBonusLog("constellation_pisces", 11);
+                left2Log += ConstellationBonusLog("constellation_hydra", 25);
+                return BoostTapLog(left2Log);
+            }
+
+            if (eventScene)
+            {
+                // 游戏活动分支：money / math 两个活动有专门的基础值；其余 = (1+强化效果)×DEBUG_TIME_SCALE。
+                string lteName = LteName();
+                if (string.Equals(lteName, "money", StringComparison.Ordinal))
+                {
+                    leftLog = num >= 1.0
+                        ? Math.Log10(9.999999747378752E-06 * (num + 1.0)) + Math.Log10(debug)
+                        : Math.Log10(1E-05) + Math.Log10(debug);
+                }
+                else if (string.Equals(lteName, "math", StringComparison.Ordinal))
+                {
+                    leftLog = Math.Log10(0.01 * ((num >= 1.0) ? (num + 1.0) : 1.0)) + Math.Log10(debug);
+                }
+
+                double addedA = AddedSlotLog("a");
+                double left2Log = LogAdd(leftLog, addedA > NegInf ? addedA + Math.Log10(0.05) : NegInf);
+
+                // 已购效果：effect_evo_tap 是乘数，effect_evo_tap_precent / effect_evo_offer 是加项；
+                // 同时把 nodeType=PROGRESS_BAR 的条目都收进 list（游戏之后按「拥有即算」结算 1% 满条收益）。
+                double rightLog = 0.0;
+                List<object> bars = null;
+                IDictionary dict = ReadMember(itemT, null, "items") as IDictionary;
+                if (dict != null)
+                {
+                    foreach (DictionaryEntry entry in dict)
+                    {
+                        object item = entry.Value;
+                        if (item == null) continue;
+                        if (ReadItemBool(itemT, item, "purchased"))
+                        {
+                            Array effects = ReadMember(itemT, item, "effects") as Array;
+                            if (effects != null)
+                            {
+                                for (int i = 0; i < effects.Length; i++)
+                                {
+                                    object effect = effects.GetValue(i);
+                                    if (effect == null) continue;
+                                    Type et = effect.GetType();
+                                    string id = ReadMember(et, effect, "id") as string;
+                                    if (id == null) continue;
+                                    double production = ToDouble(ReadMember(et, effect, "production"));
+                                    if (string.Equals(id, "effect_evo_tap", StringComparison.Ordinal))
+                                    {
+                                        if (1.0 + production > 0) rightLog += Math.Log10(1.0 + production);
+                                    }
+                                    else if (string.Equals(id, "effect_evo_tap_precent", StringComparison.Ordinal))
+                                    {
+                                        if (production > 0 && addedA > NegInf)
+                                            left2Log = LogAdd(left2Log, addedA + Math.Log10(production));
+                                    }
+                                    else if (string.Equals(id, "effect_evo_offer", StringComparison.Ordinal))
+                                    {
+                                        double add = num >= 1.0 ? production * (num + 1.0) : production;
+                                        if (add > 0) left2Log = LogAdd(left2Log, Math.Log10(add));
+                                    }
+                                }
+                            }
+                        }
+                        if (string.Equals(ReadEnumName(itemT, item, "nodeType"), "PROGRESS_BAR", StringComparison.Ordinal))
+                        {
+                            if (bars == null) bars = new List<object>(4);
+                            bars.Add(item);
+                        }
+                    }
+                }
+                left2Log += rightLog;
+
+                if (bars != null)
+                {
+                    double barPayLog = NegInf;
+                    for (int i = 0; i < bars.Count; i++)
+                    {
+                        object bar = bars[i];
+                        if (!ReadItemBool(itemT, bar, "OwnsAnyAmountOf")) continue;
+                        double payLog = ProgressPaymentLog(itemT, bar, "a");
+                        double cycleLog = CycleLogFromProps(itemT, bar);
+                        if (payLog <= NegInf || cycleLog <= NegInf) continue;
+                        barPayLog = LogAdd(barPayLog, payLog - cycleLog + Math.Log10((double)0.01f));
+                    }
+                    left2Log = LogAdd(left2Log, barPayLog);
+                }
+                return BoostTapLog(left2Log);
+            }
+
+            // 主模拟：游戏用 UpgradeStatsManager.entropyTap 的当前点击值覆盖公式；恐龙场景无该覆盖。
+            object usm = GetSingletonInstance("UpgradeStatsManager");
+            if (usm != null)
+            {
+                object tap = ReadMember(usm.GetType(), usm, "entropyTap");
+                if (tap != null)
+                {
+                    double tapLog = ObjectLog10(ReadMember(tap.GetType(), tap, "EvoTapValue"));
+                    if (tapLog > NegInf) return BoostTapLog(tapLog);
+                }
+            }
+            return BoostTapLog(leftLog);
+        }
+
+        /// <summary>GameController.CalTapIdeaValue 的只读重算（scale=1、不暴击）。</summary>
+        private static double TapIdeaLog()
+        {
+            Type itemT = FindType("ItemInfo");
+            if (itemT == null) return NegInf;
+
+            bool eventScene = EventOn();
+            double debug = DebugTimeScale();
+            double num = EnhancementMinusOne(eventScene);
+            double leftLog = Math.Log10(1.0 + num) + Math.Log10(debug);
+            double addedB = AddedSlotLog("b");
+            if (eventScene) leftLog = LogAdd(leftLog, addedB > NegInf ? addedB + Math.Log10(0.05) : NegInf);
+
+            IDictionary dict = ReadMember(itemT, null, "items") as IDictionary;
+            if (dict != null)
+            {
+                foreach (DictionaryEntry entry in dict)
+                {
+                    object item = entry.Value;
+                    if (item == null || !ReadItemBool(itemT, item, "purchased")) continue;
+                    Array effects = ReadMember(itemT, item, "effects") as Array;
+                    if (effects == null) continue;
+                    for (int i = 0; i < effects.Length; i++)
+                    {
+                        object effect = effects.GetValue(i);
+                        if (effect == null) continue;
+                        Type et = effect.GetType();
+                        string id = ReadMember(et, effect, "id") as string;
+                        if (id == null) continue;
+                        double production = ToDouble(ReadMember(et, effect, "production"));
+                        if (string.Equals(id, "effect_idea_tap_precent", StringComparison.Ordinal))
+                        {
+                            if (production > 0 && addedB > NegInf)
+                                leftLog = LogAdd(leftLog, addedB + Math.Log10(production));
+                        }
+                        else if (string.Equals(id, "effect_idea_offer", StringComparison.Ordinal))
+                        {
+                            if (production > 0) leftLog = LogAdd(leftLog, Math.Log10(production));
+                        }
+                        // effect_idea_tap 在游戏里乘进了一个从未使用的 left2（out_GameController.cs:363-432），不影响返回值。
+                    }
+                }
+            }
+
+            // GameController.instance 非空时（主模拟），游戏直接拿 UpgradeStatsManager.ideaTap.IdeaTapValue 覆盖。
+            if (GetSingletonInstance("GameController") != null)
+            {
+                object usm = GetSingletonInstance("UpgradeStatsManager");
+                object tap = usm == null ? null : ReadMember(usm.GetType(), usm, "ideaTap");
+                if (tap != null)
+                {
+                    double tapLog = ObjectLog10(ReadMember(tap.GetType(), tap, "IdeaTapValue"));
+                    if (tapLog > NegInf) leftLog = tapLog;
+                }
+            }
+            return BoostTapLog(leftLog);
+        }
+
+        /// <summary>GameController.CalTapSciValue 的只读重算（scale=1）。</summary>
+        private static double TapSciLog()
+        {
+            bool eventScene = EventOn();
+            double debug = DebugTimeScale();
+            double num = EnhancementMinusOne(eventScene);
+            double log = Math.Log10(1.0 + num) + Math.Log10(debug);
+            if (eventScene)
+            {
+                double addedE = AddedSlotLog("e");
+                if (addedE > NegInf) log = LogAdd(log, addedE + Math.Log10(0.05));
+            }
+            return BoostTapLog(log);
+        }
+
+        /// <summary>GameController.CalTapDinoValue 的只读重算（scale=1）。</summary>
+        private static double TapDinoLog()
+        {
+            bool eventScene = EventOn();
+            double debug = DebugTimeScale();
+            double num = EnhancementMinusOne(eventScene);
+            double leftLog = Math.Log10(1.0 + num) + Math.Log10(debug);
+
+            // 公式里的 AdvanceProgressBarSystem(60, givePayoutToBank:false).f / 60 / 40
+            // 用同一套只读公式重算（不调用会刷新 running/CalScience 的那个方法）。
+            double payoutLog = ProgressPayoutLog(60.0, "f");
+            if (payoutLog > NegInf) leftLog = LogAdd(leftLog, payoutLog - Math.Log10(60.0) - Math.Log10(40.0));
+
+            if (eventScene)
+            {
+                double addedF = AddedSlotLog("f");
+                if (addedF > NegInf) leftLog = LogAdd(leftLog, addedF + Math.Log10(0.05));
+            }
+
+            // d_ammonoidea 的稀有卡加成：left2 → left2 × (1 + ClickMultiplierRare[owned])
+            Type itemT = FindType("ItemInfo");
+            if (itemT != null)
+            {
+                int owned = OwnedIntOf(FindItem("d_ammonoidea"));
+                if (owned > 0)
+                {
+                    double mult = StaticArrayElement("ClickMultiplierRare", owned);
+                    if (!double.IsNaN(mult) && 1.0 + mult > 0) leftLog += Math.Log10(1.0 + mult);
+                }
+            }
+            return BoostTapLog(leftLog);
+        }
+
+        // ==================================================================
+        // 只读重算用到的反射小工具
+        // ==================================================================
+
+        /// <summary>只乘确定性的「点击加速 ×30」；暴击不模拟（见上方修复口径）。</summary>
+        private static double BoostTapLog(double log)
+        {
+            if (log <= NegInf) return NegInf;
+            if (ClickBoosted()) log += Math.Log10(30.0);
+            return log;
+        }
+
+        private static double DebugTimeScale()
+        {
+            double v = ReadStaticNumber("Constants", "DEBUG_TIME_SCALE");
+            // 取不到时按 1.0 兜底：这是游戏默认值，取不到多半是 Constants 还没就绪。
+            return (double.IsNaN(v) || v <= 0) ? 1.0 : v;
+        }
+
+        private static double EnhancementMinusOne(bool eventScene)
+        {
+            if (!eventScene) return 0.0;
+            double effect = ToDouble(InvokeGameMethod(TapCalculator(), "CalculateEnhancementEffect", 0));
+            if (double.IsNaN(effect) || effect <= 0) return 0.0;
+            return effect - 1.0;
+        }
+
+        private static bool EventOn()
+        {
+            try
+            {
+                Type t = FindType("EventController");
+                if (t == null) return false;
+                object inst = ReadMember(t, null, "instance");
+                if (inst is UnityEngine.Object uo) return uo != null;
+                return inst != null;
+            }
+            catch { return false; }
+        }
+
+        private static bool ClickBoosted()
+        {
+            try
+            {
+                Type t = FindType("ShootingStarController");
+                if (t == null) return false;
+                object v = ReadMember(t, null, "isClickBoosted");
+                if (v is bool b) return b;
+                return ToDouble(v) > 0.5;
+            }
+            catch { return false; }
+        }
+
+        private static string SimulationName()
+        {
+            try
+            {
+                Type t = FindType("GameScene");
+                if (t == null) return "";
+                object v = ReadMember(t, null, "Simulation");
+                return v == null ? "" : v.ToString();
+            }
+            catch { return ""; }
+        }
+
+        private static string LteName()
+        {
+            try
+            {
+                object server = GetSingletonInstance("LteServer");
+                if (server == null) return "";
+                object loaded = ReadMember(server.GetType(), server, "loadedData");
+                if (loaded == null) return "";
+                return ReadMember(loaded.GetType(), loaded, "LTE_Name") as string ?? "";
+            }
+            catch { return ""; }
+        }
+
+        private static object AddedIncomeCry()
+        {
+            int frame = TapFrame();
+            if (frame != _tapAddedFrame)
+            {
+                _tapAddedFrame = frame;
+                _tapAddedIncome = null;
+            }
+            if (_tapAddedIncome != null) return _tapAddedIncome;
+            object calc = TapCalculator();
+            Type calcT = FindType("Calculator");
+            if (calc == null || calcT == null) return null;
+            try
+            {
+                MethodInfo m = PickMethod(calcT, "CalculateAddedIncome", 2);
+                if (m == null) return null;
+                ParameterInfo[] ps = m.GetParameters();
+                object arg = ps[0].ParameterType == typeof(double) ? (object)1.0 : MakeBigOne(ps[0].ParameterType);
+                if (arg == null) return null;
+                _tapAddedIncome = m.Invoke(calc, new object[] { arg, false });
+            }
+            catch { _tapAddedIncome = null; }
+            return _tapAddedIncome;
+        }
+
+        private static double AddedSlotLog(string slot)
+        {
+            return CrySlotLog10(AddedIncomeCry(), slot);
+        }
+
+        private static object MakeBigOne(Type t)
+        {
+            if (t == null) return null;
+            if (t == typeof(double)) return 1.0;
+            if (t == typeof(float)) return 1.0f;
+            try { return Activator.CreateInstance(t, 1.0); } catch { }
+            try
+            {
+                MethodInfo op = t.GetMethod("op_Implicit", BindingFlags.Public | BindingFlags.Static,
+                    null, new Type[] { typeof(double) }, null);
+                if (op != null) return op.Invoke(null, new object[] { 1.0 });
+            }
+            catch { }
+            return null;
+        }
+
+        private static object InvokeGameMethod(object target, string method, params object[] args)
+        {
+            if (target == null) return null;
+            try
+            {
+                MethodInfo m = PickMethod(target.GetType(), method, args.Length);
+                return m == null ? null : m.Invoke(target, args);
+            }
+            catch { return null; }
+        }
+
+        private static double ReadStaticNumber(string typeName, string member)
+        {
+            try
+            {
+                Type t = FindType(typeName);
+                if (t == null) return double.NaN;
+                object v = ReadMember(t, null, member);
+                if (v == null) return double.NaN;
+                if (v is double d) return d;
+                if (v is float f) return f;
+                if (v is int i) return i;
+                if (v is long l) return l;
+                return ToDouble(v);
+            }
+            catch { return double.NaN; }
+        }
+
+        private static bool ReadItemBool(Type itemT, object item, string member)
+        {
+            try
+            {
+                object v = ReadMember(itemT, item, member);
+                if (v is bool b) return b;
+                return ToDouble(v) > 0.5;
+            }
+            catch { return false; }
+        }
+
+        private static double ReadItemDouble(Type itemT, object item, string member)
+        {
+            try
+            {
+                object v = ReadMember(itemT, item, member);
+                return v == null ? double.NaN : ToDouble(v);
+            }
+            catch { return double.NaN; }
+        }
+
+        private static object FindItem(string type)
+        {
+            Type t = FindType("ItemInfo");
+            if (t == null) return null;
+            try
+            {
+                MethodInfo m = PickMethod(t, "FindItem", 1);
+                return m == null ? null : m.Invoke(null, new object[] { type });
+            }
+            catch { return null; }
+        }
+
+        private static int OwnedIntOf(object item)
+        {
+            if (item == null) return 0;
+            try
+            {
+                object v = ReadMember(item.GetType(), item, "OwnedInt");
+                return (int)ToDouble(v);
+            }
+            catch { return 0; }
+        }
+
+        private static double StaticArrayElement(string member, int index)
+        {
+            try
+            {
+                Type t = FindType("ItemInfo");
+                if (t == null || index < 0) return double.NaN;
+                Array arr = ReadMember(t, null, member) as Array;
+                if (arr == null || index >= arr.Length) return double.NaN;
+                return ToDouble(arr.GetValue(index));
+            }
+            catch { return double.NaN; }
+        }
+
+        /// <summary>Beyond 的星空图/星座加成：left2 += left2 × ConstellationMultiplier[i]。</summary>
+        private static double ConstellationBonusLog(string itemType, int multiplierIndex)
+        {
+            try
+            {
+                object beyond = GetSingletonInstance("LteBeyond");
+                object item = FindItem(itemType);
+                if (beyond == null || item == null) return 0.0;
+                MethodInfo m = PickMethod(beyond.GetType(), "IsConstellationFinished", 1);
+                if (m == null) return 0.0;
+                object done = m.Invoke(beyond, new object[] { item });
+                if (!(done is bool b) || !b) return 0.0;
+                double mult = StaticArrayElement("ConstellationMultiplier", multiplierIndex);
+                if (double.IsNaN(mult) || 1.0 + mult <= 0) return 0.0;
+                return Math.Log10(1.0 + mult);
+            }
+            catch { return 0.0; }
+        }
+
+        /// <summary>
+        /// Beyond 的 CalBeyondTapIncome（每击额外收入 = Σ 每圈结算 ÷ 单圈秒数），只读重算。
+        /// 游戏口径（out_GameController.cs:486-537）：跳过未拥有的进度条；
+        /// 单圈秒数 = dVar3 ÷（收入/速度倍率之和，仅统计 &gt;1 的倍率）。
+        /// </summary>
+        private static double BeyondTapIncomeLog(string slot)
+        {
+            try
+            {
+                Type itemT = FindType("ItemInfo");
+                object beyond = GetSingletonInstance("LteBeyond");
+                if (itemT == null || beyond == null) return NegInf;
+                IEnumerable nodes = ReadMember(beyond.GetType(), beyond, "beyondNodes") as IEnumerable;
+                if (nodes == null) return NegInf;
+                double sumLog = NegInf;
+                foreach (object node in nodes)
+                {
+                    if (node == null) continue;
+                    object item = ReadMember(node.GetType(), node, "itemInfo");
+                    if (item == null || !ReadItemBool(itemT, item, "OwnsAnyAmountOf")) continue;
+                    double payLog = ProgressPaymentLog(itemT, item, slot);
+                    double cycleLog = BeyondCycleLog(itemT, item);
+                    if (payLog <= NegInf || cycleLog <= NegInf) continue;
+                    sumLog = LogAdd(sumLog, payLog - cycleLog);
+                }
+                return sumLog;
+            }
+            catch { return NegInf; }
+        }
+
+        /// <summary>Beyond 口径的单圈秒数：dVar3 ÷ (Σ 只统计 &gt;1 的收入/速度倍率)。</summary>
+        private static double BeyondCycleLog(Type itemT, object item)
+        {
+            double d3 = ReadItemDouble(itemT, item, "dVar3");
+            if (double.IsNaN(d3) || d3 <= 0) return NegInf;
+            double log = Math.Log10(d3);
+            double sumLog = NegInf;
+            double incLog = ObjectLog10(ReadMember(itemT, item, "readIncomeMultiplier"));
+            if (incLog > 0) sumLog = LogAdd(sumLog, incLog);            // 值 >1 ⇔ 对数 >0
+            double epic = ReadItemDouble(itemT, item, "readEpicSpeedMultiplier");
+            if (epic > 1) sumLog = LogAdd(sumLog, Math.Log10(epic));
+            double rare = ReadItemDouble(itemT, item, "readRareSpeedMultipler");
+            if (rare > 1) sumLog = LogAdd(sumLog, Math.Log10(rare));
+            if (sumLog > NegInf) log -= sumLog;
+            return log;
+        }
+
+        /// <summary>
+        /// AdvanceProgressBarSystem 单圈秒数（dVar3 ÷ 收入倍率 ÷ 史诗速度 ÷ 稀有机会速度），只读重算。
+        /// 这里调游戏自己的 Cal*SpeedMultiplier / CalAndReadIncomeMultiplier 取值（只刷新缓存字段）。
+        /// </summary>
+        private static double AdvanceCycleLog(Type itemT, object item)
+        {
+            double d3 = ReadItemDouble(itemT, item, "dVar3");
+            if (double.IsNaN(d3) || d3 <= 0) return NegInf;
+            double log = Math.Log10(d3);
+            double incLog = ObjectLog10(InvokeGameMethod(item, "CalAndReadIncomeMultiplier"));
+            if (incLog > NegInf) log -= incLog;
+            double epic = ToDouble(InvokeGameMethod(item, "CalEpicSpeedMultiplier"));
+            if (epic > 0) log -= Math.Log10(epic);
+            double rare = ToDouble(InvokeGameMethod(item, "CalRareSpeedMultipler"));
+            if (rare > 0) log -= Math.Log10(rare);
+            return log;
+        }
+
+        /// <summary>
+        /// 活动里 CalTapEvolutionValue 的进度条加项用的单圈秒数：直接读三个 read* 缓存字段（不调方法），
+        /// 与 out_GameController.cs:613-627 的读法一致（那里读的是属性，不是方法）。
+        /// </summary>
+        private static double CycleLogFromProps(Type itemT, object item)
+        {
+            double d3 = ReadItemDouble(itemT, item, "dVar3");
+            if (double.IsNaN(d3) || d3 <= 0) return NegInf;
+            double log = Math.Log10(d3);
+            double incLog = ObjectLog10(ReadMember(itemT, item, "readIncomeMultiplier"));
+            if (incLog > NegInf) log -= incLog;
+            double epic = ReadItemDouble(itemT, item, "readEpicSpeedMultiplier");
+            if (epic > 0) log -= Math.Log10(epic);
+            double rare = ReadItemDouble(itemT, item, "readRareSpeedMultipler");
+            if (rare > 0) log -= Math.Log10(rare);
+            return log;
+        }
+
+        /// <summary>
+        /// ItemInfo.ProgressBarCompletePayment 的 log10（只取某个槽位）。
+        /// 游戏 getter 是 baseIncomeRate × owned × PayoutMultiplier() × CalculateBadgeBonus()，
+        /// 它会顺手把结果写进 <c>output</c> 字段（out_ItemInfo.cs:979-986）；这里按同一公式自己算，
+        /// 避免为了读一个数去改 output 字段。PayoutMultiplier / CalculateBadgeBonus 只会刷新游戏自己的缓存。
+        /// </summary>
+        private static double ProgressPaymentLog(Type itemT, object item, string slot)
+        {
+            double baseLog = CrySlotLog10(ReadMember(itemT, item, "baseIncomeRate"), slot);
+            if (baseLog <= NegInf) return NegInf;
+            double owned = ReadItemDouble(itemT, item, "owned");
+            if (double.IsNaN(owned) || owned <= 0) return NegInf;
+            object payoutObj = InvokeGameMethod(item, "PayoutMultiplier", false);
+            double payout = ToDouble(payoutObj);
+            if (double.IsNaN(payout) || payout <= 0) return NegInf;
+            object calc = TapCalculator();
+            double badge = ToDouble(InvokeGameMethod(calc, "CalculateBadgeBonus"));
+            if (double.IsNaN(badge) || badge <= 0) return NegInf;
+            return baseLog + Math.Log10(owned) + Math.Log10(payout) + Math.Log10(badge);
+        }
+
+        /// <summary>
+        /// Calculator.AdvanceProgressBarSystem(60, givePayoutToBank:false) 的只读重算（只取某个槽位的结算）。
+        /// 口径（out_Calculator.cs:1516-1605）：
+        ///   单圈秒数 left = dVar3 ÷ 收入倍率 ÷ 史诗速度 ÷ 稀有速度；
+        ///   left2 = progress × left + 60 × 当前加速倍率；
+        ///   left2 ≥ left 时结算 floor(left2 / left) 份 ProgressBarCompletePayment。
+        /// 只统计 running 且 origin == 当前仿真 的进度条（GetSimOriginProgressBars 的同款过滤）。
+        /// </summary>
+        private static double ProgressPayoutLog(double time, string slot)
+        {
+            Type itemT = FindType("ItemInfo");
+            if (itemT == null || TapCalculator() == null) return NegInf;
+            string sim = SimulationName();
+            if (sim.Length == 0) return NegInf;
+            IDictionary dict = ReadMember(itemT, null, "items") as IDictionary;
+            if (dict == null) return NegInf;
+            double boost = ReadBoostMultiplier();
+            if (double.IsNaN(boost) || boost <= 0) boost = 1.0;
+            double sumLog = NegInf;
+            foreach (DictionaryEntry entry in dict)
+            {
+                object item = entry.Value;
+                if (item == null) continue;
+                if (!string.Equals(ReadEnumName(itemT, item, "nodeType"), "PROGRESS_BAR", StringComparison.Ordinal)) continue;
+                if (!string.Equals(ReadEnumName(itemT, item, "origin"), sim, StringComparison.Ordinal)) continue;
+                if (!ReadItemBool(itemT, item, "running")) continue;
+                double cycleLog = AdvanceCycleLog(itemT, item);
+                if (cycleLog <= NegInf) continue;
+                double progress = ReadItemDouble(itemT, item, "progress");
+                double progLog = progress > 0 ? cycleLog + Math.Log10(progress) : NegInf;
+                double left2Log = LogAdd(progLog, Math.Log10(time * boost));
+                if (left2Log <= NegInf || left2Log < cycleLog) continue;
+                double ratio = Math.Pow(10.0, Math.Min(left2Log - cycleLog, 16.0));
+                double cycles = Math.Floor(ratio);
+                if (cycles < 1.0) cycles = 1.0;
+                double payLog = ProgressPaymentLog(itemT, item, slot);
+                if (payLog <= NegInf) continue;
+                sumLog = LogAdd(sumLog, payLog - cycleLog + Math.Log10(cycles));
+            }
+            return sumLog;
         }
 
         private static double ObjectLog10(object v)
