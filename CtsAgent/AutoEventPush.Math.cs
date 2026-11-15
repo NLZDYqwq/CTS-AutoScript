@@ -146,6 +146,24 @@ namespace CtsAgent
             {
                 _remainScratch[cand] = false;
                 left = _goalCount - 1;
+                // 目标节点自带的产量效果：买下它会让受益条目所在槽位的收入成倍上涨
+                // （活动里「买升级让生成器产量 ×10」就是这条）。
+                //
+                // ★ 为什么必须在这里补：这个候选是「先买下、再进推演」，它这一买没有经过
+                //   RolloutCore 的购买循环（效果施加在循环里，见 RolloutCore 同一段代码），
+                //   不补的话「买升级」在候选比较里等于没算收益，规划器会系统性低估它。
+                //   写法与 RolloutCore 逐字一致：加的是 log10(1+production)，即收入乘以倍数。
+                //   生成器候选（非 InGoal）走 preGen 路径，这里不施加 —— 本次只修目标候选这条漏算路径。
+                if (_model.EffStart != null && _model.EffStart.Length > cand && _model.EffTarget != null)
+                {
+                    int eFrom = _model.EffStart[cand], eTo = _model.EffStart[cand + 1];
+                    for (int e = eFrom; e < eTo && e < _model.EffTarget.Length; e++)
+                    {
+                        int effNode = _model.EffTarget[e];
+                        if (effNode < 0 || effNode >= n) continue;
+                        _incomeScratch[_model.SlotOf[effNode]] += _model.EffBoostLog[e];
+                    }
+                }
                 if (left <= 0)
                 {
                     RolloutResult done;
