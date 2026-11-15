@@ -51,6 +51,25 @@ namespace CtsAgent
             _rolloutMsEma = _rolloutMsEma <= 0.05 ? ms : (_rolloutMsEma * 0.7 + ms * 0.3);
         }
 
+        /// <summary>
+        /// 统一目标模式下的候选上限（S3 候选完整化）：不再写死 24/24，
+        /// 而是「预算能塞多少就评估多少」——活动规模下候选只有 10~40 个、单次推演零点几毫秒，
+        /// 一次决策可以把候选全评估完，于是「按到达时间/回本时间截断」带来的口径偏差直接消失。
+        /// 预算里先扣掉本轮视界求解的实测耗时（_planMs），避免「计划 + 候选」双花 120ms。
+        /// </summary>
+        private int CandidateCapUnified(int hardCap)
+        {
+            if (hardCap <= 0) return 0;
+            if (_rolloutMsEma <= 0.05) return hardCap;              // 还没有实测值：先全量评估
+            double usable = DecisionBudgetMs * 0.65 - _planMs;      // 0.65 与 AdaptiveCandidateCap 同源
+            double floor = DecisionBudgetMs * 0.15;
+            if (usable < floor) usable = floor;
+            int fit = (int)(usable / _rolloutMsEma);
+            if (fit < 2) fit = 2;                                   // 至少评估 2 个，否则退化成瞎买
+            if (fit > hardCap) fit = hardCap;
+            return fit;
+        }
+
         private void Decide(bool allowBuy)
         {
             _overBudget = false;   // 上一轮（冷启动快照那轮）留下的标记不能带进本轮，否则会一直判「超预算」而不买
@@ -98,6 +117,7 @@ namespace CtsAgent
                 _waitMs = phaseSw.Elapsed.TotalMilliseconds;
             }
             bool deadlineMode = unified && _plan.Mode == PlanMode.Deadline;
+            _unifiedCandidates = unified;   // 候选完整化（S3）：只在统一目标模式下启用，旧路径保持 24/24 不动
             _decisionWait = wait.Seconds;
             _decisionWaitBought = wait.Bought;
             _decisionWaitLeft = wait.Left;
@@ -140,8 +160,11 @@ namespace CtsAgent
                 _candIdx.Add(i);
             }
 
-            // 候选过多时按「到达时间」保留最早的若干个，保证单 tick 规划耗时可控
-            int targetCap = AdaptiveCandidateCap(MaxCandidateRollouts);
+            // 候选过多时按「到达时间」保留最早的若干个，保证单 tick 规划耗时可控。
+            // ★ 统一目标模式（S3）：上限改由预算反推，活动规模下等同「全量评估」，截断偏差消失；
+            //   旧路径仍用写死的 24，逐位不变。
+            int targetCap = unified ? CandidateCapUnified(_candIdx.Count) : AdaptiveCandidateCap(MaxCandidateRollouts);
+            if (targetCap < 1) targetCap = 1;
             if (_candIdx.Count > targetCap)
             {
                 _candTime.Clear();
@@ -153,7 +176,21 @@ namespace CtsAgent
                 }
                 _candOrder.Clear();
                 for (int k = 0; k < _candIdx.Count; k++) _candOrder.Add(k);
-                _candOrder.Sort((x, y) => _candTime[x].CompareTo(_candTime[y]));
+                if (unified)
+                {
+                    // 活动里目标候选的到达时间恒 0（都「够钱」），旧排序在全等键上不稳定；
+                    // 统一模式下加「花费更小优先」的确定性 tie-break，避免预算不够时保留哪个看字典序。
+                    _candOrder.Sort((x, y) =>
+                    {
+                        int c = _candTime[x].CompareTo(_candTime[y]);
+                        if (c != 0) return c;
+                        return _nodes[_candIdx[x]].CostLog.CompareTo(_nodes[_candIdx[y]].CostLog);
+                    });
+                }
+                else
+                {
+                    _candOrder.Sort((x, y) => _candTime[x].CompareTo(_candTime[y]));
+                }
                 int[] keep = new int[targetCap];
                 for (int k = 0; k < targetCap; k++) keep[k] = _candIdx[_candOrder[k]];
                 _candIdx.Clear();
@@ -162,7 +199,7 @@ namespace CtsAgent
 
             // 目标候选排在前面，生成器（物品）候选追加在后面：两类的推演结果在同一个循环里比较
             _decisionTargetCount = _candIdx.Count;
-            _genCandidateCap = AdaptiveCandidateCap(MaxGeneratorCandidates);
+            _genCandidateCap = unified ? 0 : AdaptiveCandidateCap(MaxGeneratorCandidates);
             if (!unified || _plan.AllowGen)
             {
                 AppendGeneratorCandidates(_genWindowSeconds);
@@ -659,6 +696,32 @@ namespace CtsAgent
                 " · 本轮候选=目标 " + _decisionTargetCount + " + 生成器 " + _decisionGenCount);
         }
 
+        /// <summary>
+        /// 生成器候选排序（纯函数，可离线自测）：
+        ///   unified=true —— 开门型是必经成本，排最前；其余按回本时间升序（S3 口径）；
+        ///   unified=false —— 旧口径：一律按回本时间升序（逐位不变，74 项基准靠它）。
+        /// </summary>
+        internal static void OrderGeneratorCandidates(bool unified, int count, List<double> payback, List<bool> gate, List<int> order)
+        {
+            if (order == null) return;
+            order.Clear();
+            if (count < 0) count = 0;
+            for (int k = 0; k < count; k++) order.Add(k);
+            if (order.Count <= 1) return;
+            if (unified && gate != null && gate.Count >= count)
+            {
+                order.Sort((x, y) =>
+                {
+                    if (gate[x] != gate[y]) return gate[x] ? -1 : 1;
+                    return payback[x].CompareTo(payback[y]);
+                });
+            }
+            else
+            {
+                order.Sort((x, y) => payback[x].CompareTo(payback[y]));
+            }
+        }
+
         // 生成器候选（物品）：够钱 && 可重复 && 回本时间短于剩余总时长 && 单次推演还剩次数，
         // 按回本时间升序最多取 MaxGeneratorCandidates 个（控制单 tick 耗时）。
         // 已经是待完成目标的条目在这里跳过：它先按目标买 1 次，买完之后（InGoal=false）才以生成器身份出现。
@@ -701,11 +764,23 @@ namespace CtsAgent
             _decisionGenCount = _genCandIdx.Count;
             if (_decisionGenCount <= 0) return;
 
-            int genCap = _genCandidateCap > 0 ? _genCandidateCap : MaxGeneratorCandidates;
+            // S3 候选完整化：统一目标模式下上限由预算反推（活动规模下 = 全量评估）；
+            // 旧路径仍按 _genCandidateCap（自适应，硬上限 24）截断，逐位不变。
+            int genCap = _unifiedCandidates ? CandidateCapUnified(_decisionGenCount)
+                           : (_genCandidateCap > 0 ? _genCandidateCap : MaxGeneratorCandidates);
+            if (genCap < 1) genCap = 1;
             int take = _decisionGenCount < genCap ? _decisionGenCount : genCap;
             _candOrder.Clear();
-            for (int k = 0; k < _genCandIdx.Count; k++) _candOrder.Add(k);
-            if (_candOrder.Count > 1) _candOrder.Sort((x, y) => _genCandPayback[x].CompareTo(_genCandPayback[y]));
+            _genCandGate.Clear();
+            if (_unifiedCandidates)
+            {
+                for (int k = 0; k < _genCandIdx.Count; k++) _genCandGate.Add(IsGateGenerator(_genCandIdx[k]));
+                OrderGeneratorCandidates(true, _genCandIdx.Count, _genCandPayback, _genCandGate, _candOrder);
+            }
+            else
+            {
+                OrderGeneratorCandidates(false, _genCandIdx.Count, _genCandPayback, null, _candOrder);
+            }
             for (int k = 0; k < take; k++) _candIdx.Add(_genCandIdx[_candOrder[k]]);
         }
 

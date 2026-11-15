@@ -325,6 +325,10 @@ namespace CtsAgent
         private readonly List<int> _candIdx = new List<int>();
         private readonly List<double> _candTime = new List<double>();
         private readonly List<int> _candOrder = new List<int>();
+        /// <summary>生成器候选里哪些是开门型（S3 起：开门型排最前、其余按回本升序）。</summary>
+        private readonly List<bool> _genCandGate = new List<bool>();
+        /// <summary>本 tick 是否走「统一目标 + 候选完整化」口径（决定候选上限与排序）。</summary>
+        private bool _unifiedCandidates;
 
         // ---- 生成器（物品）----
         private int _genCount;                 // 快照里的生成器条数（诊断用）
