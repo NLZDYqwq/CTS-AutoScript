@@ -23,12 +23,18 @@ namespace CtsAgent
         private const int GenStepCap = 400;
         // 单次决策的耗时预算（毫秒）：超了就放弃本轮推演走「等」分支，绝不卡住游戏主线程
         private const double DecisionBudgetMs = 120.0;
-        /// <summary>总时长为「无法估算」时，生成器回本门槛退回的默认窗口（秒）。</summary>
+        /// <summary>
+        /// 总时长为「无法估算」时，生成器回本门槛退回的默认窗口（秒）。
+        /// ★ 仅作为**最后兜底**：只在「无活动截止时间（H=∞）且不投资基线也不可估算」时才会触达
+        ///   （即主模拟/恐龙/超越这类走 Legacy 旧路径的场景）。活动场景里窗口由
+        ///   <see cref="SolvePlanHorizon"/> 给出（A 模式 T* / B 模式 H），不会用到这个常数。
+        /// </summary>
         private const double DefaultGenWindowSeconds = 600.0;
         /// <summary>
-        /// 自洽时间视界的不动点迭代次数。每次迭代是一次完整推演，
-        /// 所以只在「本轮总时长」这一条路径上跑（候选比较复用算好的视界），避免翻倍耗时。
-        /// 实测：3 次会把 900 目标基准测到 166ms（超 120ms 预算），2 次能压回预算内。
+        /// 自洽时间视界的不动点迭代次数（Legacy 旧路径专用，Rollout 内部在「基线不可估算」时用）。
+        /// 统一目标（路线 A）在活动里改用 SolvePlanHorizon 的可行性区间搜索替代这段不动点迭代；
+        /// 旧路径保留它以保证主模拟/74 项离线基准逐位不变。
+        /// 每次迭代是一次完整推演，实测：3 次会把 900 目标基准测到 166ms（超 120ms 预算），2 次能压回预算内。
         /// </summary>
         private const int HorizonFixedPointIters = 2;
         private static readonly int[] EmptyInts = new int[0];
@@ -36,11 +42,10 @@ namespace CtsAgent
         private const float DecisionIntervalSeconds = 0.5f;
         private const float BuyLogSeconds = 5f;
         private const float WarnLogSeconds = 600f;   // 抢购提醒每 10 分钟最多一条，别把日志刷满
-        private const int MaxCandidateRollouts = 24;
-        private const int MaxBuysPerTick = 1;
+        private const int MaxCandidateRollouts = 24;      // Legacy 旧路径的目标候选硬上限（统一模式改用预算反推）
         private const int MaxGeneratorBuys = 50;          // 每个生成器（物品）单次推演最多买 50 次
         internal const int RepeatBudgetCap = 256;          // 为了喂够「前置需要 N 件」而放宽的重复购买上限
-        private const int MaxGeneratorCandidates = 24;    // 决策时最多评估 24 个生成器（按回本时间升序取）
+        private const int MaxGeneratorCandidates = 24;    // Legacy 旧路径的生成器候选硬上限（统一模式改用预算反推）
         private const float ItemLogSeconds = 5f;          // 同一物品的购买日志节流
         // 时间上限：不是「算不出来」的判据，只是防溢出的封顶。
         // 活动里的后置节点常出现 10^14~10^16 秒级的真实等待（成交价随进度指数上涨），

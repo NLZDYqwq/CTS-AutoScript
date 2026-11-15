@@ -732,7 +732,8 @@ namespace CtsAgent
             _decisionGenCount = 0;
             if (_genCount <= 0) return;
 
-            // 回本收手：门槛 =「剩余待完成总时长」的 log10 秒；回本秒数 = 10^(costLog - unitIncLog)
+            // 回本收手：门槛 = 本轮计划视界的 log10 秒（统一目标下 = T* 或 H；旧路径 = 基线/剩余时间）；
+            // 回本秒数 = 10^(costLog - unitIncLog)。与推演内部的 GenLimitLog 共用同一个窗口口径。
             double windowLog = GenLimitLog(windowSeconds, 0);
             // P1-4：全部目标都被前置锁住时，纯收益型生成器一律不买（买了也推进不了进度，
             // 只会把攒来开门的钱吃掉——真机现象：目标数几十分钟不动、生成器买了 40 多次）。
