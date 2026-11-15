@@ -461,7 +461,6 @@ namespace CtsAgent
                 m.SlotOf = new int[n];
                 m.ScratchCost = new double[n];
             }
-            if (m.UnitIncomeSlot.Length < n) m.UnitIncomeSlot = new int[n];
             if (m.RepeatInit.Length < n)
             {
                 m.RepeatInit = new int[n];
@@ -474,7 +473,6 @@ namespace CtsAgent
                 Node node = _nodes[i];
                 m.CostLog[i] = node.CostLog;
                 m.SlotOf[i] = node.SlotIdx;
-                m.UnitIncomeSlot[i] = node.UnitIncomeSlot >= 0 && node.UnitIncomeSlot < 4 ? node.UnitIncomeSlot : node.SlotIdx;
                 m.MultLog[i] = Math.Log10(node.Mult > 1.0 ? node.Mult : 1.15);
                 m.UnitIncome[i] = node.UnitIncomeLog;
                 m.RepeatInit[i] = node.Repeatable ? node.RepeatLeft : 0;
@@ -573,34 +571,20 @@ namespace CtsAgent
         /// 否则用静态缓存里的「基础收入 × payout」，按 cost 所在槽优先取。</summary>
         private static double UnitIncomeDynamic(ItemStatic si, object output, int slotIdx, double owned, out string src)
         {
-            int ignore;
-            return UnitIncomeDynamic(si, output, slotIdx, owned, out src, out ignore);
-        }
-
-        /// <summary>
-        /// 同上，并带出「这笔边际收入到底落在哪个币槽」。返回值与 <paramref name="incomeSlot"/> 同源：
-        /// 旧实现只返回数值、丢掉了槽位，于是调用方默认把它记到成本槽 —— 多货币时这是错的
-        /// （活动实测：花 a 买的变质岩/沉积岩/火成岩，incomeIncreaseFromPurchase 的增量全在 b 槽）。
-        /// </summary>
-        private static double UnitIncomeDynamic(ItemStatic si, object output, int slotIdx, double owned, out string src, out int incomeSlot)
-        {
-            incomeSlot = slotIdx;
             if (owned > 0 && output != null)
             {
-                int os;
-                double l = SlotLog10Prefer(output, slotIdx, out os);
-                if (l > NegInf) { src = "output/owned"; incomeSlot = os; return l - Math.Log10(owned); }
+                double l = SlotLog10Prefer(output, slotIdx);
+                if (l > NegInf) { src = "output/owned"; return l - Math.Log10(owned); }
             }
             double b = si.BaseBySlot[slotIdx];
-            if (b > NegInf) { src = si.BaseSrc; incomeSlot = slotIdx; return b; }
+            if (b > NegInf) { src = si.BaseSrc; return b; }
             for (int s = 0; s < 4; s++)
             {
                 if (s == slotIdx) continue;
                 b = si.BaseBySlot[s];
-                if (b > NegInf) { src = si.BaseSrc; incomeSlot = s; return b; }
+                if (b > NegInf) { src = si.BaseSrc; return b; }
             }
             src = "none";
-            incomeSlot = -1;
             return NegInf;
         }
 
@@ -685,21 +669,6 @@ namespace CtsAgent
         /// 读不出来才退回旧口径（UnitIncomeDynamic：output/owned 或 静态基础收入×payout），并计入降级计数。</summary>
         private double UnitIncomeLogFor(Type itemType, object item, ItemStatic si, IncomeReading r, int slotIdx, double owned, out string src)
         {
-            int incomeSlot;
-            return UnitIncomeLogFor(itemType, item, si, r, slotIdx, owned, out src, out incomeSlot);
-        }
-
-        /// <summary>
-        /// 同上，并带出「这笔边际收入属于哪个币槽」（产出币种）。★ 多货币活动的核心口径：
-        /// 成本槽 ≠ 产出槽是合法且常见的（rock 活动：4 个生成器都花 a，其中 3 个产 b、1 个产 a）。
-        /// 取值顺序与游戏一致：先看 incomeIncreaseFromPurchase(1) 在**成本槽**的分量；
-        /// 为零说明「成本与收入不同槽」，扫其余槽取第一个非零分量，并把它的槽位带出去。
-        /// 两条路径都读不到才走静态兜底（同样带出槽位）。incomeSlot=-1 表示读不到（调用方按成本槽处理）。
-        /// </summary>
-        private double UnitIncomeLogFor(Type itemType, object item, ItemStatic si, IncomeReading r, int slotIdx, double owned,
-                                         out string src, out int incomeSlot)
-        {
-            incomeSlot = slotIdx;
             if (EnsureIncomeInc(itemType, item, r))
             {
                 double l = r.IncLog[slotIdx];
@@ -710,30 +679,18 @@ namespace CtsAgent
                 {
                     _profIncHits++;
                     src = boost > 0 ? "incomeIncreaseFromPurchase(1)+点击增量" : "incomeIncreaseFromPurchase(1)";
-                    incomeSlot = slotIdx;
                     return l + boost;
                 }
-                // 少数条目收入落在别的槽（成本与收入不同槽）：取任意非零槽，别把生成器判成「买了不涨」。
-                // ★ 槽位必须一起带出去：多货币里它决定这笔钱在哪一币种上生效。
-                //   数值口径保持改动前不变（这条支路历史上不加点击增量），只补带出槽位。
+                // 少数条目收入落在别的槽（成本与收入不同槽）：取任意非零槽，别把生成器判成「买了不涨」
                 for (int s = 0; s < 4; s++)
                 {
-                    if (s == slotIdx) continue;
                     l = r.IncLog[s];
-                    if (l > NegInf)
-                    {
-                        _profIncHits++;
-                        src = "incomeIncreaseFromPurchase(1)·改槽" + SlotNames[s];
-                        incomeSlot = s;
-                        return l;
-                    }
+                    if (l > NegInf) { _profIncHits++; src = "incomeIncreaseFromPurchase(1)·改槽" + SlotNames[s]; return l; }
                 }
             }
             _profIncFallbacks++;
             object output = owned > 0 ? ReadMember(itemType, item, "output") : null;
-            int dslot;
-            double v = UnitIncomeDynamic(si, output, slotIdx, owned, out src, out dslot);
-            if (v > NegInf) incomeSlot = dslot;
+            double v = UnitIncomeDynamic(si, output, slotIdx, owned, out src);
             src = src == "none" ? "兜底:none" : "兜底:" + src;
             return v;
         }
@@ -812,22 +769,14 @@ namespace CtsAgent
 
         private static double SlotLog10Prefer(object cry, int slotIdx)
         {
-            int ignore;
-            return SlotLog10Prefer(cry, slotIdx, out ignore);
-        }
-
-        /// <summary>同上，并带出「实际取到的是哪个槽」（-1 = 四槽全空）。多货币下该槽决定收入归属币种。</summary>
-        private static double SlotLog10Prefer(object cry, int slotIdx, out int slot)
-        {
             double l = CrySlotLog10(cry, SlotNames[slotIdx]);
-            if (l > NegInf) { slot = slotIdx; return l; }
+            if (l > NegInf) return l;
             for (int s = 0; s < 4; s++)
             {
                 if (s == slotIdx) continue;
                 l = CrySlotLog10(cry, SlotNames[s]);
-                if (l > NegInf) { slot = s; return l; }
+                if (l > NegInf) return l;
             }
-            slot = -1;
             return NegInf;
         }
 
