@@ -809,6 +809,82 @@ namespace CtsAgent
                     _statusDirty = true;
                 }
                 break;
+                case "debugRaw": {
+                    // 【测试专用】把条目/活动的**原始数值字段**直接打出来（不走 AutoBuy 的诊断口径）。
+                    // 用途：反编译只能看到公式，资源里填的具体数值（baseIncomeRate / baseCost /
+                    // multiplier / dVar3…）必须运行时读。value = 逗号分隔的条目 type。
+                    // 另外会打印活动级全局倍率：CalculateEnhancementMult / EnhancementEffect / BadgeBonus。
+                    string v = (cmd.Value ?? "").Trim();
+                    if (v.Length == 0) { cmd.Error = "debugRaw 缺少条目 type（逗号分隔）"; break; }
+                    const BindingFlags F = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+                    Type itemType = FindType("ItemInfo");
+                    if (itemType == null) { cmd.Error = "ItemInfo 未找到"; break; }
+                    MethodInfo findItem = itemType.GetMethod("FindItem", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+
+                    // 活动级全局倍率
+                    object calc = AutoReward.GetSingletonPublic("Calculator");
+                    if (calc != null) {
+                        var ct = calc.GetType();
+                        Func<string, object> callNoArg = (name) => {
+                            var m = ct.GetMethod(name, F);
+                            if (m == null) return null;
+                            try {
+                                var ps = m.GetParameters();
+                                object[] a = new object[ps.Length];
+                                for (int i = 0; i < ps.Length; i++) a[i] = ps[i].ParameterType == typeof(int) ? (object)0 : null;
+                                return m.Invoke(calc, a);
+                            } catch { return null; }
+                        };
+                        object enhMult = callNoArg("CalculateEnhancementMult");
+                        object enhEffect = callNoArg("CalculateEnhancementEffect");
+                        object badge = callNoArg("CalculateBadgeBonus");
+                        Log.LogInfo("[CTS Agent] 活动全局倍率：EnhancementMult=" + (enhMult ?? "?") +
+                                    " · EnhancementEffect=" + (enhEffect ?? "?") +
+                                    " · BadgeBonus=" + (badge ?? "?"));
+                    }
+
+                    foreach (string raw in v.Split(',')) {
+                        string id = raw.Trim();
+                        if (id.Length == 0) continue;
+                        object it = null;
+                        try { it = findItem?.Invoke(null, new object[] { id }); } catch { }
+                        if (it == null) { Log.LogInfo("[CTS Agent] " + id + " → FindItem 返回 null"); continue; }
+                        Type t = it.GetType();
+                        Func<string, string> field = (n) => {
+                            var fi = t.GetField(n, F);
+                            if (fi != null) { try { return Convert.ToString(fi.GetValue(it), CultureInfo.InvariantCulture); } catch { return "?"; } }
+                            var pi = t.GetProperty(n, F);
+                            if (pi != null) { try { return Convert.ToString(pi.GetValue(it, null), CultureInfo.InvariantCulture); } catch { return "?"; } }
+                            return "(缺)";
+                        };
+                        Log.LogInfo("[CTS Agent] RAW " + id +
+                                    " | owned=" + field("_owned") +
+                                    " | nodeType=" + field("nodeType") +
+                                    " | multiplier=" + field("multiplier") +
+                                    " | costMode=" + field("costMode") +
+                                    " | baseCost=" + field("baseCost") +
+                                    " | baseIncomeRate=" + field("_baseIncomeRate") +
+                                    " | dVar3=" + field("_dVar3") +
+                                    " | dVar4=" + field("_dVar4") +
+                                    " | levels.len=" + field("levels"));
+                        // 关键派生量：买 1 件的收入增量、当前成本、当前收入
+                        foreach (string meth in new[] { "incomeIncreaseFromPurchase", "incomeRate", "PayoutMultiplier", "CalAndReadIncomeMultiplier" }) {
+                            var mi = t.GetMethod(meth, F);
+                            if (mi == null) continue;
+                            try {
+                                var ps = mi.GetParameters();
+                                object[] args = new object[ps.Length];
+                                for (int i = 0; i < ps.Length; i++) args[i] = ps[i].ParameterType == typeof(int) ? (object)1 : (ps[i].ParameterType == typeof(double) ? (object)1.0 : (ps[i].ParameterType == typeof(bool) ? (object)true : null));
+                                object r = mi.Invoke(it, args);
+                                Log.LogInfo("[CTS Agent]   " + meth + " → " + (r ?? "?"));
+                            } catch (Exception ex) {
+                                Log.LogInfo("[CTS Agent]   " + meth + " → 异常 " + ((ex as TargetInvocationException)?.InnerException?.Message ?? ex.Message));
+                            }
+                        }
+                    }
+                    _statusDirty = true;
+                }
+                break;
                 case "debugBuyReality": // 手动买一轮现实升级（验证用，不触发重启）。
                 Log.LogInfo("[CTS Agent] 自动重启 → " + _autoReboot.BuyRealityNow());
                 _statusDirty = true;
