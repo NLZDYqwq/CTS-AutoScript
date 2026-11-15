@@ -40,6 +40,61 @@ namespace CtsAgent
         }
 
         /// <summary>
+        /// 第 i 个节点「每买 1 件的边际收入」落到哪个币槽（= 产出币种）。
+        /// 与 <see cref="RolloutModel.SlotOf"/>（成本币槽）不是一回事：活动里花 a 买、产 b 是常态。
+        /// 模型没填 UnitIncomeSlot（离线自测 / 主模拟的多数场景）时退回成本槽 —— 与改动前逐位一致。
+        /// </summary>
+        internal static int IncomeSlotOf(RolloutModel m, int i)
+        {
+            int[] map = m.UnitIncomeSlot;
+            if (map != null && i >= 0 && i < map.Length)
+            {
+                int s = map[i];
+                if (s >= 0 && s < 4) return s;
+            }
+            return m.SlotOf[i];
+        }
+
+        /// <summary>
+        /// 多货币的「攒钱压力」（log10 秒）：该币槽剩余目标总需求 减去 当前收入。
+        /// 需求/收入都取 log10，所以压力本身就是「按当前收入攒够这些钱要多久」的量级；
+        /// 收入为 0 时无解 → 返回 +inf（调用方据此把它排除在「可推进」之外）。
+        /// 纯函数，可离线自测。
+        /// </summary>
+        internal static double CurrencyPressureLog(double demandLog, double incomeLog)
+        {
+            if (demandLog <= NegInf) return double.NegativeInfinity;   // 该币种没有剩余需求
+            if (double.IsNaN(incomeLog) || incomeLog <= NegInf) return double.PositiveInfinity;
+            return demandLog - incomeLog;
+        }
+
+        /// <summary>
+        /// 生成器对「瓶颈币槽」的改善得分 = 攒钱相对改善 ÷ 回本秒数（越大越值得买）：
+        ///   gain   = log10(1 + 边际收入 / 该槽当前收入)  —— 买它让该槽收入涨多少（对数因子）
+        ///   paySec = 10^(costLog - unitIncLog)           —— 回本秒数（花出去的钱多久赚回来）
+        /// 产出非瓶颈币 / 无边际收入的生成器返回 -1（排到瓶颈币生成器之后，但不剔除，
+        /// 免得「唯一买得起的都不产瓶颈币」时一个都不买）。
+        /// 纯函数，可离线自测。incomeLog 为 -inf（该槽尚无收入）时按提升 1 个数量级估。
+        /// </summary>
+        internal static double BottleneckScore(double incomeLog, double unitIncomeLog, double paybackLog)
+        {
+            if (double.IsNaN(unitIncomeLog) || unitIncomeLog <= NegInf) return -1.0;
+            double gain;
+            if (double.IsNaN(incomeLog) || incomeLog <= NegInf) gain = 1.0;
+            else
+            {
+                gain = LogAdd(incomeLog, unitIncomeLog) - incomeLog;   // log10((I+u)/I)
+            }
+            if (double.IsNaN(gain) || gain <= 0.0) return -1.0;
+            double pay = paybackLog;
+            if (double.IsNaN(pay) || pay <= 0.0) pay = 0.0;
+            if (pay > 12.0) pay = 12.0;
+            double paySec = Math.Pow(10.0, pay);
+            if (paySec < 1.0) paySec = 1.0;
+            return gain / paySec;
+        }
+
+        /// <summary>
         /// TimeToReach 的对数版（log10 秒）。只用于 Rollout 里「挑最早到达的节点」的内部比较：
         /// 一趟扫描只做便宜浮点运算，最后只对胜者算一次 TimeToReach，避免每步 N 次 Math.Pow。
         /// 单调性与 TimeToReach 一致（t 越大 log10(t) 越大），并同样按 TimeCap 封顶。
@@ -138,7 +193,8 @@ namespace CtsAgent
             Node node = _nodes[cand];
             int s = node.SlotIdx;
             _banksScratch[s] = LogSub(_banksScratch[s], node.CostLog);
-            _incomeScratch[s] = LogAdd(_incomeScratch[s], node.UnitIncomeLog);
+            // ★ 边际收入记到「产出币槽」，不是成本币槽（多货币活动里两者不同；单币种时两者相同）。
+            _incomeScratch[IncomeSlotOf(_model, cand)] = LogAdd(_incomeScratch[IncomeSlotOf(_model, cand)], node.UnitIncomeLog);
 
             int preGen = -1;          // 已作为生成器买过 1 次 → 推演里它的可买次数要少 1
             int left = _goalCount;
@@ -161,7 +217,8 @@ namespace CtsAgent
                     {
                         int effNode = _model.EffTarget[e];
                         if (effNode < 0 || effNode >= n) continue;
-                        _incomeScratch[_model.SlotOf[effNode]] += _model.EffBoostLog[e];
+                        // 效果加的是「受益条目」的产量 → 落到它的产出币槽（不是它的成本币槽）。
+                        _incomeScratch[IncomeSlotOf(_model, effNode)] += _model.EffBoostLog[e];
                     }
                 }
                 if (left <= 0)
@@ -760,7 +817,9 @@ namespace CtsAgent
 
             int s = m.SlotOf[cand];
             m.ProbeBanks[s] = LogSub(m.ProbeBanks[s], m.CostLog[cand]);
-            m.ProbeIncome[s] = LogAdd(m.ProbeIncome[s], m.UnitIncome[cand]);
+            // 边际收入落在产出币槽（与成本币槽可能不同；单币种时相同 → 与改动前逐位一致）
+            int incSlot = IncomeSlotOf(m, cand);
+            m.ProbeIncome[incSlot] = LogAdd(m.ProbeIncome[incSlot], m.UnitIncome[cand]);
 
             // 条目自带的产量效果：与 RolloutCore 买下节点后那段逐字一致
             if (m.EffStart != null && m.EffStart.Length > cand + 1 && m.EffTarget != null)
@@ -770,7 +829,7 @@ namespace CtsAgent
                 {
                     int effNode = m.EffTarget[e];
                     if (effNode < 0 || effNode >= n) continue;
-                    m.ProbeIncome[m.SlotOf[effNode]] += m.EffBoostLog[e];
+                    m.ProbeIncome[IncomeSlotOf(m, effNode)] += m.EffBoostLog[e];
                 }
             }
 
@@ -892,9 +951,12 @@ namespace CtsAgent
                     banks[s] = LogAdd(banks[s], incMid + Math.Log10(bestTime));
                 }
                 banks[s] = LogSub(banks[s], cost[best]);
-                // 等待期间收入本身也随增长率先复利上涨，再加上这次购买带来的边际提升
+                // 等待期间收入本身也随增长率先复利上涨，再加上这次购买带来的边际提升。
+                // ★ 边际提升落在「产出币槽」：多货币活动里花 a 买、产 b 是常态，
+                //   记到成本槽会让模型以为在涨 a 收入（旧实现就在这里丢掉了币种维度）。
                 if (bestTime > 0 && growth > 0) income[s] += growth * bestTime;
-                income[s] = LogAdd(income[s], m.UnitIncome[best]);
+                int incSlot = IncomeSlotOf(m, best);
+                income[incSlot] = LogAdd(income[incSlot], m.UnitIncome[best]);
 
                 // 条目自带的产量效果：买下它会让受益条目所在槽位的收入成倍上涨
                 // （活动里「买升级让生成器产量 ×10」就是这条，漏了就会一直低估买升级）。
@@ -905,7 +967,8 @@ namespace CtsAgent
                     {
                         int effNode = m.EffTarget[e];
                         if (effNode < 0 || effNode >= n) continue;
-                        income[m.SlotOf[effNode]] += m.EffBoostLog[e];
+                        // 效果加的是「受益条目」的产量 → 落到它的产出币槽（不是它的成本币槽）
+                        income[IncomeSlotOf(m, effNode)] += m.EffBoostLog[e];
                     }
                 }
                 cost[best] += m.MultLog[best];

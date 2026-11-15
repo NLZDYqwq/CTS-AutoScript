@@ -71,6 +71,13 @@ namespace CtsAgent
             public double CostLog = NegInf;
             public double Mult = 1.15;
             public double UnitIncomeLog = NegInf;
+            /// <summary>
+            /// 每买 1 件的边际收入落进哪个币槽（= 产出币种）。与 <see cref="SlotIdx"/>（成本币槽）**可能不同**：
+            /// 活动里常见「花矿物质(a) 买生成器、它却产岩石(b)」。来源是游戏自己的
+            /// <c>ItemInfo.incomeIncreaseFromPurchase(1)</c> 返回的 Cry 里第一个非零分量。
+            /// -1 = 读不到（按成本槽处理，与旧行为一致）。
+            /// </summary>
+            public int UnitIncomeSlot = -1;
             public string IncomeSrc = "none";   // 产量来源（output / base×mult / …），只用于诊断
             public bool Locked;
         /// <summary>游戏自己的分数/声望门（IsSimScoreLocked）：不是靠买前置能解开的。</summary>
@@ -158,6 +165,12 @@ namespace CtsAgent
             public int[] SlotOf = new int[0];
             public double[] MultLog = new double[0];     // log10(multiplier)
             public double[] UnitIncome = new double[0];  // 每买 1 件增加的每秒收入（log10）
+            /// <summary>
+            /// 每节点的边际收入落进哪个币槽（= 产出币种）。与 SlotOf（成本币槽）可能不同。
+            /// ★ 空数组 / 负值 = 按 SlotOf（成本槽）处理：离线自测与主模拟的模型都不填它，
+            ///   于是「单币种（成本槽 == 产出槽）」场景的行为与改动前逐位一致。
+            /// </summary>
+            public int[] UnitIncomeSlot = new int[0];
             // 每槽「实测收入增长率」：log10(收入)/秒。挂机时收入本身在涨（活动里 10 分钟能涨两个数量级），
             // 推演若只按当前收入线性累加，会把 ETA 算成几万年，也会让「买物品提速」看起来毫无价值。
             public readonly double[] IncomeGrowth = new double[4];
@@ -400,6 +413,14 @@ namespace CtsAgent
         // 所以「买一件的真实边际收益」= 产量增量 ×(1 + 点击占比)。这个比值每轮快照重算。
         private readonly double[] _prodIncomeLog = new double[4];
         private readonly double[] _incomeBoostLog = new double[4];
+        /// <summary>
+        /// 多货币瓶颈（只在本模拟是活动、且生成器产出跨多个币槽时启用；主模拟/单货币活动一律不启用）：
+        /// 每槽「剩余目标需求 - 当前收入」= 攒钱压力（log10 秒），压力最大的可推进槽就是瓶颈币种。
+        /// </summary>
+        private readonly double[] _slotPressureLog = new double[4];
+        private int _bottleneckSlot = -1;       // 本轮瓶颈币槽（-1 = 不启用/单货币/无剩余需求）
+        private int _currencyOutputSlots;       // 生成器产出币槽的种数（>=2 才是真正的多货币）
+        private string _genOrderText = "";      // 本 tick 生成器候选排序（诊断用，debugPushTrace 里打出来）
         private readonly double[] _growthSeen = new double[4];      // 最近一次真实观测到的增长率
         private readonly double[] _growthSeenAt = new double[4];    // 观测时刻（用于淡出）
         private const float GrowHoldSeconds = 300f;                 // 观测值最多淡出 5 分钟
@@ -416,6 +437,9 @@ namespace CtsAgent
         private int _decisionGenCount;         // 本轮决策里的生成器候选数
         private readonly List<int> _genCandIdx = new List<int>();
         private readonly List<double> _genCandPayback = new List<double>();
+        /// <summary>多货币排序用的两个并行数组：候选是否产瓶颈币槽 / 对瓶颈槽的改善÷回本得分。</summary>
+        private readonly List<bool> _genCandBottle = new List<bool>();
+        private readonly List<double> _genCandScore = new List<double>();
         private readonly Dictionary<string, float> _itemLogAt = new Dictionary<string, float>();
         public int ItemBuys;                   // 本次开启以来买下的物品次数（诊断/日志计数）
 

@@ -145,6 +145,11 @@ namespace CtsAgent
                 }
             }
 
+            // 多货币瓶颈判定（只对活动 + 生成器产出跨多个币槽时生效；其余场景 _bottleneckSlot=-1，
+            // 排序与购买行为与改动前完全一致）。必须先于 AppendGeneratorCandidates 算出来，
+            // 后者要用它给生成器候选排序。
+            ComputeCurrencyBottleneck();
+
             // 连「什么都不买」这一支都超预算了，就没有必要再逐个候选推演下去
             if (OverBudget()) _overBudget = true;
 
@@ -210,6 +215,7 @@ namespace CtsAgent
                 // 目标候选照常比较——买目标本身就是进度，不属于「投资」。
                 _genCandIdx.Clear();
                 _genCandPayback.Clear();
+                _genOrderText = "";
                 _decisionGenCount = 0;
             }
 
@@ -437,6 +443,7 @@ namespace CtsAgent
             if (_trace)
             {
                 _traceLines.Add("  " + DescribePlanHorizon());
+                _traceLines.Add("  " + DescribeCurrencyBottleneck());
                 _traceLines.Add("  等分支=" + FormatDuration(_decisionWait) + "（推进 " + _decisionWaitBought +
                                 " 步/剩 " + _decisionWaitLeft + " 项）");
                 _traceLines.Add("  => 选中=" + (_decisionIndex >= 0 ? _nodes[_decisionIndex].Id : "(不买)") +
@@ -693,7 +700,8 @@ namespace CtsAgent
             Log("活动推图 → " + DescribePlanHorizon() +
                 " · 求解=" + _planMs.ToString("0.00", CultureInfo.InvariantCulture) + "ms" +
                 " · 活动剩余=" + FormatDuration(_simLeftSeconds) +
-                " · 本轮候选=目标 " + _decisionTargetCount + " + 生成器 " + _decisionGenCount);
+                " · 本轮候选=目标 " + _decisionTargetCount + " + 生成器 " + _decisionGenCount +
+                " · " + DescribeCurrencyBottleneck());
         }
 
         /// <summary>
@@ -722,6 +730,39 @@ namespace CtsAgent
             }
         }
 
+        /// <summary>
+        /// 多货币生成器排序（纯函数，可离线自测）——在 <see cref="OrderGeneratorCandidates"/> 的
+        /// 「开门型最前」之上再加一层币种维度：
+        ///   1) 开门型（必经成本，不能用币种衡量，也不能不回本就不买）排最前；
+        ///   2) 其余：产**瓶颈币槽**的排前面，产非瓶颈币的排后面；
+        ///   3) 同一档里按「对瓶颈槽的攒钱改善 ÷ 回本时间」降序（同分再按回本升序）。
+        /// 这样「产出不是当前瓶颈币种」的生成器不会被优先选中（用户报的核心问题），
+        /// 但也不会被直接剔除 —— 如果全都不产瓶颈币，仍然按原有口径买得起就买。
+        /// </summary>
+        internal static void OrderGeneratorCandidatesByCurrency(int count, List<double> payback, List<bool> gate,
+                                                                List<bool> onBottleneck, List<double> bottleScore, List<int> order)
+        {
+            if (order == null) return;
+            order.Clear();
+            if (count < 0) count = 0;
+            for (int k = 0; k < count; k++) order.Add(k);
+            if (order.Count <= 1) return;
+            bool hasGate = gate != null && gate.Count >= count;
+            bool hasBottle = onBottleneck != null && onBottleneck.Count >= count;
+            bool hasScore = bottleScore != null && bottleScore.Count >= count;
+            order.Sort((x, y) =>
+            {
+                if (hasGate && gate[x] != gate[y]) return gate[x] ? -1 : 1;
+                if (hasBottle && onBottleneck[x] != onBottleneck[y]) return onBottleneck[x] ? -1 : 1;
+                if (hasScore)
+                {
+                    int c = bottleScore[y].CompareTo(bottleScore[x]);   // 得分大的优先
+                    if (c != 0) return c;
+                }
+                return payback[x].CompareTo(payback[y]);
+            });
+        }
+
         // 生成器候选（物品）：够钱 && 可重复 && 回本时间短于剩余总时长 && 单次推演还剩次数，
         // 按回本时间升序最多取 MaxGeneratorCandidates 个（控制单 tick 耗时）。
         // 已经是待完成目标的条目在这里跳过：它先按目标买 1 次，买完之后（InGoal=false）才以生成器身份出现。
@@ -729,6 +770,7 @@ namespace CtsAgent
         {
             _genCandIdx.Clear();
             _genCandPayback.Clear();
+            _genOrderText = "";
             _decisionGenCount = 0;
             if (_genCount <= 0) return;
 
@@ -776,13 +818,166 @@ namespace CtsAgent
             if (_unifiedCandidates)
             {
                 for (int k = 0; k < _genCandIdx.Count; k++) _genCandGate.Add(IsGateGenerator(_genCandIdx[k]));
-                OrderGeneratorCandidates(true, _genCandIdx.Count, _genCandPayback, _genCandGate, _candOrder);
+                if (_bottleneckSlot >= 0 && _currencyOutputSlots >= 2)
+                {
+                    // 多货币（活动 + 生成器产出跨多个币槽）：开门型最前，其次「产瓶颈币槽」的生成器，
+                    // 同档按「对瓶颈槽的攒钱改善 ÷ 回本时间」降序。单货币不走这条（行为与此前一致）。
+                    _genCandBottle.Clear();
+                    _genCandScore.Clear();
+                    for (int k = 0; k < _genCandIdx.Count; k++)
+                    {
+                        int gi = _genCandIdx[k];
+                        _genCandBottle.Add(OutputSlotOf(gi) == _bottleneckSlot);
+                        _genCandScore.Add(BottleneckScoreFor(gi));
+                    }
+                    OrderGeneratorCandidatesByCurrency(_genCandIdx.Count, _genCandPayback, _genCandGate,
+                                                       _genCandBottle, _genCandScore, _candOrder);
+                }
+                else
+                {
+                    OrderGeneratorCandidates(true, _genCandIdx.Count, _genCandPayback, _genCandGate, _candOrder);
+                }
             }
             else
             {
                 OrderGeneratorCandidates(false, _genCandIdx.Count, _genCandPayback, null, _candOrder);
             }
             for (int k = 0; k < take; k++) _candIdx.Add(_genCandIdx[_candOrder[k]]);
+
+            // 诊断串：真机用 debugPushTrace 直接核对「谁排第一、产哪个币、是不是瓶颈币」。
+            var orderSb = new StringBuilder();
+            int shown = 0;
+            for (int k = 0; k < _candOrder.Count && shown < 6; k++, shown++)
+            {
+                int gi = _genCandIdx[_candOrder[k]];
+                if (shown > 0) orderSb.Append(" · ");
+                orderSb.Append(_nodes[gi].Id).Append("(产").Append(SlotNames[OutputSlotOf(gi)])
+                       .Append(_nodes[gi].UnitIncomeSlot == _bottleneckSlot ? ",瓶颈" : "")
+                       .Append(k == 0 ? ",首选" : "").Append(')');
+            }
+            _genOrderText = orderSb.ToString();
+        }
+
+        // ==================================================================
+        // 多货币瓶颈：每槽「剩余目标需求 − 当前收入」= 攒钱压力，压力最大的可推进槽 = 瓶颈币种
+        // ==================================================================
+        /// <summary>
+        /// 该节点的边际收入记到哪个币槽（= 产出币种）。见 <see cref="Node.UnitIncomeSlot"/>。
+        /// </summary>
+        private int OutputSlotOf(int idx)
+        {
+            if (idx < 0 || idx >= _nodes.Length) return 0;
+            Node nd = _nodes[idx];
+            return nd.UnitIncomeSlot >= 0 && nd.UnitIncomeSlot < 4 ? nd.UnitIncomeSlot : nd.SlotIdx;
+        }
+
+        /// <summary>
+        /// 生成器对瓶颈币槽的改善得分（见 <see cref="BottleneckScore"/>）：
+        /// 产出非瓶颈币槽的记 -1，产出瓶颈币槽的按「攒钱改善 ÷ 回本秒数」算。
+        /// </summary>
+        private double BottleneckScoreFor(int idx)
+        {
+            if (_bottleneckSlot < 0) return -1.0;
+            if (OutputSlotOf(idx) != _bottleneckSlot) return -1.0;
+            Node nd = _nodes[idx];
+            return BottleneckScore(_income[_bottleneckSlot], nd.UnitIncomeLog, nd.PaybackLog);
+        }
+
+        /// <summary>
+        /// 计算本轮「瓶颈币槽」（活动场景、且生成器产出跨多个币槽时才启用；否则 <see cref="_bottleneckSlot"/>=-1）。
+        ///
+        /// 指标：每个在用币槽的攒钱压力 = log10(该槽剩余目标总成本) − log10(该槽当前收入)，
+        /// 即「按当前收入攒够这个币种所有剩余目标要多久」的量级。瓶颈 = 压力最大的**可推进**槽。
+        ///
+        /// 「可推进」= 该槽有收入，或存在一个未锁的可反复购买生成器能产出该槽（能靠买它把收入抬起来）。
+        /// 结构性推不动的槽（例：rock 活动的水晶 e —— 收入 0，唯一的产出生成器 g_crystals 还锁着）
+        /// 不参与比较：往那里投钱此刻推不动，投别的槽才是唯一能推进的事；等它的生成器解锁后自动成为候选。
+        ///
+        /// 只在「生成器候选的产出币槽 ≥ 2 种」时启用 —— 单货币活动（所有生成器都产同一种币）与主模拟
+        /// （非活动，<see cref="_simLeftValid"/>=false）一行都不走，行为零变化。
+        /// </summary>
+        private void ComputeCurrencyBottleneck()
+        {
+            _bottleneckSlot = -1;
+            _currencyOutputSlots = 0;
+            for (int s = 0; s < 4; s++) _slotPressureLog[s] = double.NegativeInfinity;
+            if (!_simLeftValid) return;      // 门禁：只对活动场景启用（主模拟/恐龙/超越零变化）
+            if (_genCount <= 0) return;
+
+            int n = _nodes.Length;
+            // ① 生成器产出币槽的种数：跨多个槽才是真正的多货币
+            bool[] genOutput = new bool[4];
+            for (int i = 0; i < n; i++)
+            {
+                Node nd = _nodes[i];
+                if (!nd.Repeatable || nd.Locked || nd.InGoal) continue;
+                int os = OutputSlotOf(i);
+                if (!genOutput[os]) { genOutput[os] = true; _currencyOutputSlots++; }
+            }
+            if (_currencyOutputSlots < 2) return;
+
+            // ② 每个币槽的剩余目标总需求（log 空间累加）；已锁目标由推演的解锁链处理，这里不算
+            double[] demand = { NegInf, NegInf, NegInf, NegInf };
+            for (int i = 0; i < n; i++)
+            {
+                Node nd = _nodes[i];
+                if (!nd.InGoal || !nd.Reachable) continue;
+                int s = nd.SlotIdx;
+                if (s < 0 || s > 3) continue;
+                demand[s] = LogAdd(demand[s], nd.CostLog);
+            }
+
+            // ③ 可推进性：有收入，或有「未锁、可反复买」的生成器产出该槽
+            bool[] producer = new bool[4];
+            for (int i = 0; i < n; i++)
+            {
+                Node nd = _nodes[i];
+                if (!nd.Repeatable || nd.Locked || nd.UnitIncomeLog <= NegInf) continue;
+                int os = OutputSlotOf(i);
+                if (os >= 0 && os < 4) producer[os] = true;
+            }
+
+            int best = -1;
+            double bestPressure = double.NegativeInfinity;
+            for (int s = 0; s < 4; s++)
+            {
+                if (demand[s] <= NegInf) continue;               // 该币种没有剩余目标需求
+                if (!SlotActiveInSim(s)) continue;               // 本模拟没在用这个币槽
+                bool actionable = _income[s] > NegInf || producer[s];
+                if (!actionable) continue;                       // 结构性推不动：投这里没用
+                double pressure = CurrencyPressureLog(demand[s], _income[s]);
+                _slotPressureLog[s] = pressure;
+                if (pressure > bestPressure) { bestPressure = pressure; best = s; }
+            }
+            _bottleneckSlot = best;
+        }
+
+        /// <summary>一行说明本轮瓶颈币槽与各槽压力（诊断/trace 用）。</summary>
+        private string DescribeCurrencyBottleneck()
+        {
+            if (_currencyOutputSlots < 2)
+                return "瓶颈币种=单货币（生成器产出币槽 " + _currencyOutputSlots + " 种，不启用多货币优先）";
+            if (_bottleneckSlot < 0)
+                return "瓶颈币种=未判定（没有可推进的剩余需求）";
+            var sb = new StringBuilder();
+            sb.Append("瓶颈币种=").Append(SlotNames[_bottleneckSlot]).Append('(').Append(SlotTargets[_bottleneckSlot]).Append(')');
+            for (int s = 0; s < 4; s++)
+            {
+                if (_slotPressureLog[s] <= NegInf && s != _bottleneckSlot) continue;
+                sb.Append(" · 压力").Append(SlotNames[s]).Append('=');
+                sb.Append(double.IsPositiveInfinity(_slotPressureLog[s]) ? "∞" : FormatLog10(_slotPressureLog[s]));
+            }
+            if (_genOrderText.Length > 0) sb.Append(" · 生成器排序=").Append(_genOrderText);
+            return sb.ToString();
+        }
+
+        /// <summary>log10 值的短格式（压力用，避免给用户看 1.7e15 这种原始数）。</summary>
+        private static string FormatLog10(double v)
+        {
+            if (double.IsNaN(v)) return "?";
+            if (double.IsPositiveInfinity(v)) return "∞";
+            if (double.IsNegativeInfinity(v)) return "-∞";
+            return "10^" + v.ToString("0.0#", CultureInfo.InvariantCulture);
         }
 
         /// <summary>
@@ -1289,7 +1484,11 @@ namespace CtsAgent
                 node.Mult = si.Mult;
                 ReadNodeEffects(itemType, item, node);
                 long uiTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-                node.UnitIncomeLog = UnitIncomeLogFor(itemType, item, si, reading, slotIdx, owned, out node.IncomeSrc);
+                int incSlot;
+                node.UnitIncomeLog = UnitIncomeLogFor(itemType, item, si, reading, slotIdx, owned, out node.IncomeSrc, out incSlot);
+                // ★ 多货币口径：边际收入归属于「产出币槽」，可能与成本币槽（node.SlotIdx）不同。
+                //   推演里这笔钱加到 UnitIncomeSlot 那一槽，不是成本槽（旧实现默认记到成本槽）。
+                node.UnitIncomeSlot = node.UnitIncomeLog > NegInf && incSlot >= 0 && incSlot < 4 ? incSlot : slotIdx;
                 _profUnitIncMs += (System.Diagnostics.Stopwatch.GetTimestamp() - uiTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 // 生成器必须能算出「每买 1 件增加多少收入」，否则没法算回本时间，只当普通目标
                 node.Repeatable = genCandidate && node.UnitIncomeLog > NegInf;
