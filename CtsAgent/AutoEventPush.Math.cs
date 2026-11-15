@@ -462,6 +462,215 @@ namespace CtsAgent
             return r;
         }
 
+        // ==================================================================
+        // 统一时间目标（路线 A）：计划视界求解器
+        // ==================================================================
+        // 语义（详见 _evtmodel/方案-统一时间目标.md §2.2）：
+        //   策略族 π_T =「计划已用时间 t 时，只买回本 < T − t 的生成器；目标永远可买；每次买到达最早的」
+        //   —— 这正是 RolloutCore(allowGen:true, genWindowSeconds:T) 的行为。
+        //   P(T) := RolloutCore(window:T) 的完成秒数；T 可行 ⟺ P(T) ≤ T。
+        //   可清空模式（A）= 在「已被真实推演验证为可行」的 T 里找最小；
+        //   超时限模式（B）= 活动剩余 H 内 P(H) 不可估算 → 窗口取 H，比较键换成清掉的项数。
+        //
+        // ★ 不保证 P(T) 严格单调（T 变大后放行更多生成器，贪心可能买了不值的东西而变慢），
+        //   所以这里是「在已验证的可行点里找最小」的启发式搜索，**不是最优性定理**：
+        //   每个采纳的 T 都由一次真实推演验证；搜索结束若没有比「不投资」更快的可行点，
+        //   就退回不投资计划（AllowGen=false），最坏情况等于现状行为，不会凭空承诺一个不可执行的计划。
+        //
+        // ★ 纯函数：只读调用方传入的模型/数组，所有 probe 都从模型 scratch 拷贝后推演，不分配、不碰 Unity。
+
+        /// <summary>一次 probe：把调用方状态拷进模型 scratch，再跑 RolloutCore。不分配数组。</summary>
+        private static RolloutResult PlanProbe(RolloutModel m, double[] banks, double[] income, bool[] remaining,
+                                               int count, double window, bool allowGen)
+        {
+            int n = m.Count;
+            m.EnsureProbeScratch(n);
+            Array.Copy(banks, m.ProbeBanks, 4);
+            Array.Copy(income, m.ProbeIncome, 4);
+            Array.Copy(remaining, m.ProbeRemain, n);
+            return RolloutCore(m, m.ProbeBanks, m.ProbeIncome, m.ProbeRemain, count, -1, allowGen, window, -1);
+        }
+
+        /// <summary>
+        /// 求解本 tick 的计划视界 T*（或判定超时限 / 退回 Legacy）。纯计算，可在离线自测里直接调用。
+        ///
+        /// 步骤：1 次基线（不投资）+ 1 次截止可行性 + ≤(maxProbes−2) 次 log 空间二分；
+        /// 热启动（上一 tick 的 T*）通常只要 1 次 probe 就能把区间收到 2 倍以内。
+        ///
+        /// 参数：
+        ///   simLeft   —— 活动剩余秒数（&gt;1 且有限时按 A/B 模式求解；否则走 Legacy 或平凡见证）。
+        ///   maxProbes —— 本次求解最多跑几次 RolloutCore（由调用方按 120ms 预算与单次推演 EMA 反推）。
+        ///   hotWindow —— 上一 tick 的 T*（NaN = 冷启动）。
+        /// </summary>
+        internal static PlanHorizon SolvePlanHorizon(RolloutModel m, double[] banks, double[] income, bool[] remaining,
+                                                     int count, double simLeft, int maxProbes, double hotWindow)
+        {
+            PlanHorizon plan = new PlanHorizon();
+            plan.Mode = PlanMode.Legacy;
+            plan.Window = double.NaN;
+            plan.Finish = TimeCap;
+            plan.Baseline = TimeCap;
+            plan.Feasible = false;
+            plan.AllowGen = false;
+            plan.Probes = 0;
+            plan.Bought = 0;
+            plan.Left = 0;
+            if (m == null || banks == null || income == null || remaining == null || m.Count <= 0) return plan;
+            m.EnsureBaselineScratch(m.Count);
+            m.EnsureProbeScratch(m.Count);
+            if (maxProbes < 2) maxProbes = 2;
+
+            // 0) 已清空：无需搜索
+            if (count <= 0)
+            {
+                plan.Mode = PlanMode.Clearable;
+                plan.Window = 0;
+                plan.Finish = 0;
+                plan.Feasible = true;
+                return plan;
+            }
+
+            // 0b) 场上没有生成器：纯目标计划就是唯一策略，一步到位
+            if (GenStepAllowance(m, m.Count) <= 0)
+            {
+                RolloutResult solo = PlanProbe(m, banks, income, remaining, count, 0, false);
+                plan.Probes = 1;
+                plan.Baseline = solo.Seconds;
+                plan.Window = solo.Seconds;
+                plan.Finish = solo.Seconds;
+                plan.Mode = PlanMode.Clearable;
+                plan.Feasible = solo.Estimable;
+                plan.Bought = solo.Bought;
+                plan.Left = solo.Left;
+                return plan;
+            }
+
+            // 1) 基线：一件生成器都不买、纯攒钱买完目标（也是 H=∞ 时「不投资」的可行见证）
+            RolloutResult baseline = PlanProbe(m, banks, income, remaining, count, 0, false);
+            int probes = 1;
+            double bestNoGen = baseline.Seconds;
+            plan.Baseline = bestNoGen;
+
+            double lo = 1.0, hi, hiFinish;
+            if (!double.IsNaN(simLeft) && !double.IsInfinity(simLeft) && simLeft > 1.0)
+            {
+                // 2) 截止可行性：先判「活动剩余 H 内到底能不能清完」——这是 A/B 模式的分水岭
+                RolloutResult atH = PlanProbe(m, banks, income, remaining, count, simLeft, true);
+                probes++;
+                plan.Bought = atH.Bought;
+                plan.Left = atH.Left;
+                if (!atH.Estimable || atH.Seconds > simLeft * (1.0 + 1e-9))
+                {
+                    // B 模式：H 内无论如何清不完 → 目标换成「在 H 前清掉尽量多的项」。
+                    // 窗口取 H：回本必须在活动结束前完成，语义通用、没有活动常量。
+                    plan.Mode = PlanMode.Deadline;
+                    plan.Window = simLeft;
+                    plan.Finish = TimeCap;
+                    plan.Feasible = false;
+                    plan.AllowGen = true;
+                    plan.Probes = probes;
+                    return plan;
+                }
+                hi = simLeft;
+                hiFinish = atH.Seconds;
+            }
+            else
+            {
+                // 3) 没有截止时间：基线可算时，T ≥ B 就是「不投资」的平凡可行见证；
+                //    基线也不可估算（主模拟的等级门等）→ 交回旧路径，零行为变化。
+                if (double.IsNaN(bestNoGen) || bestNoGen >= TimeCap)
+                {
+                    plan.Mode = PlanMode.Legacy;
+                    plan.Probes = probes;
+                    return plan;
+                }
+                hi = bestNoGen;
+                hiFinish = bestNoGen;
+            }
+
+            // 4) 热启动：上一 tick 的 T* 通常与本 tick 很接近，先在它附近试 1~2 个点收紧区间。
+            //    活动每 0.5 秒决策一次、视界变化慢，热启动是常态；冷启动才有完整二分。
+            //    做法：先试 hotWindow 本身；可行就再往小试半档（找下界），不可行就往大一档试（找上界）。
+            //    任何一次探测的结论都只用来收紧区间（可行→hi，不可行→lo），所以即使 T* 跳变，
+            //    后面的全区间二分仍然会把它找回来 —— 热启动只影响速度，不影响正确性。
+            if (!double.IsNaN(hotWindow) && hotWindow > 1.0 && !double.IsInfinity(hotWindow) && probes + 1 < maxProbes)
+            {
+                double hw = hotWindow;
+                if (hw >= hi) hw = hi * 0.999;                 // 已知 hi 可行，再往 hi 上方探没有意义
+                if (hw > lo * 1.02)
+                {
+                    RolloutResult rh = PlanProbe(m, banks, income, remaining, count, hw, true);
+                    probes++;
+                    bool hwFeasible = rh.Estimable && rh.Seconds <= hw;
+                    if (hwFeasible) { hi = hw; hiFinish = rh.Seconds; plan.Bought = rh.Bought; plan.Left = rh.Left; }
+                    else lo = hw;
+                    // 再探一格，把区间压到 2 倍以内
+                    double hw2 = hwFeasible ? hw * 0.5 : Math.Min(hw * 2.0, hi);
+                    if (probes < maxProbes && hw2 > lo * 1.02 && hw2 < hi * 0.999)
+                    {
+                        RolloutResult rh2 = PlanProbe(m, banks, income, remaining, count, hw2, true);
+                        probes++;
+                        if (rh2.Estimable && rh2.Seconds <= hw2) { hi = hw2; hiFinish = rh2.Seconds; plan.Bought = rh2.Bought; plan.Left = rh2.Left; }
+                        else lo = hw2;
+                    }
+                }
+            }
+
+            // 5) log 空间二分。eps = log10(1.02)：2% 相对分辨率，与对外 ETA 的显示精度同量级，
+            //    是算法分辨率而不是活动常量。
+            const double epsLog = 0.0086;
+            while (probes < maxProbes)
+            {
+                double span = Math.Log10(hi) - Math.Log10(lo);
+                if (span <= epsLog) break;
+                double mid = Math.Pow(10.0, (Math.Log10(lo) + Math.Log10(hi)) * 0.5);
+                RolloutResult r = PlanProbe(m, banks, income, remaining, count, mid, true);
+                probes++;
+                if (r.Estimable && r.Seconds <= mid)
+                {
+                    hi = mid;
+                    hiFinish = r.Seconds;
+                    plan.Bought = r.Bought;
+                    plan.Left = r.Left;
+                }
+                else lo = mid;
+            }
+
+            plan.Probes = probes;
+            // 6) 防退化：搜遍可行区间也没有比「不投资」更快 → 本 tick 采用不投资计划。
+            //    （宁可少赚也不乱投，和 Decide 里 5% 改善阈值同一类保险；最坏情况等于现状行为。）
+            if (!(hiFinish < bestNoGen * (1.0 - 1e-9)))
+            {
+                plan.Mode = PlanMode.Clearable;
+                plan.Window = bestNoGen;
+                plan.Finish = bestNoGen;
+                plan.Feasible = baseline.Estimable;
+                plan.AllowGen = false;
+                plan.Bought = baseline.Bought;
+                plan.Left = baseline.Left;
+                return plan;
+            }
+            plan.Mode = PlanMode.Clearable;
+            plan.Window = hi;
+            plan.Finish = hiFinish;
+            plan.Feasible = true;
+            plan.AllowGen = true;
+            return plan;
+        }
+
+        /// <summary>
+        /// 按指定视界推演当前状态（A 模式 <see cref="RolloutCurrent"/> 的替代入口）：
+        /// 直接 RolloutCore(allowGen:true, window) —— 与候选尾部、生成器准入共用同一个窗口，
+        /// 于是「准入 / 推演尾部 / 候选比较」三套口径自动合一。
+        /// </summary>
+        private static RolloutResult RolloutAtHorizon(RolloutModel m, double[] banks, double[] income, bool[] remaining,
+                                                      int count, double window)
+        {
+            RolloutResult r = RolloutCore(m, banks, income, remaining, count, -1, true, window, -1);
+            r.Baseline = window;
+            return r;
+        }
+
         private static RolloutResult RolloutCore(RolloutModel m, double[] banks, double[] income, bool[] remaining, int count,
                                                  int preBoughtGen, bool allowGen, double genWindowSeconds, int preBoughtNode)
         {

@@ -111,6 +111,38 @@ namespace CtsAgent
         }
 
         /// <summary>
+        /// 计划视界求解器（路线 A）的工作模式。
+        /// </summary>
+        internal enum PlanMode
+        {
+            /// <summary>旧路径：主模拟 / 恐龙 / 超越（无活动截止时间且基线不可估算）——保持现有窗口逻辑，零行为变化。</summary>
+            Legacy = 0,
+            /// <summary>可清空模式（A）：存在 T 使 P(T) ≤ T，取已验证可行的最小 T*（近似最优，非定理）。</summary>
+            Clearable = 1,
+            /// <summary>超时限模式（B）：活动剩余 H 内清不完，窗口取 H，候选比较键换成 Bought/Left（多清一项优先）。</summary>
+            Deadline = 2,
+        }
+
+        /// <summary>
+        /// 计划视界求解结果（纯值）。语义见 <see cref="SolvePlanHorizon"/>：
+        ///   A 模式：Window = T*、Finish = P(T*)、AllowGen = 是否值得投资；
+        ///   B 模式：Window = H、Finish = TimeCap、Bought/Left = 截至时限能清掉多少；
+        ///   Legacy：调用方沿用旧窗口逻辑（本结构不参与）。
+        /// </summary>
+        internal struct PlanHorizon
+        {
+            public double Window;    // 视界（秒）：A = T*，B = H（Legacy = NaN）
+            public double Finish;    // A：P(T*) 的完成秒数；B：TimeCap（不可估算）
+            public PlanMode Mode;    // 模式
+            public bool Feasible;    // A：找到可行 T；B：H 内不可行
+            public bool AllowGen;    // false = 本 tick 采用「不投资」计划（不买纯收益型生成器）
+            public int Probes;       // 求解器实际跑了几次 RolloutCore（性能诊断）
+            public double Baseline;  // 不投资基线 B（纯目标计划的用时，秒）
+            public int Bought;       // A/B：被采纳那次推演推进的目标数
+            public int Left;         // A/B：被采纳那次推演结束时的剩余目标数
+        }
+
+        /// <summary>
         /// Rollout 需要的全部节点数据（纯值，不含任何游戏对象），这样推演核心可以脱离 Unity 离线自测。
         /// ScratchCost / BestIdx / BestLog 是复用的 scratch（Rollout 之间顺序执行，不重入）。
         /// </summary>
@@ -139,6 +171,11 @@ namespace CtsAgent
             public readonly double[] BaseBanks = new double[4];
             public readonly double[] BaseIncome = new double[4];
             public bool[] BaseRemain = new bool[0];
+            // 计划视界求解器（SolvePlanHorizon）的 probe scratch：每次 probe 从这里拷一份，顺序执行、不重入。
+            // 复用而不是每次 new，是为了让「一次求解 10+ 次 probe」在活动规模下仍然只有微秒级分配。
+            public readonly double[] ProbeBanks = new double[4];
+            public readonly double[] ProbeIncome = new double[4];
+            public bool[] ProbeRemain = new bool[0];
 
             // ---- 前置解锁模型 ----
             // HasReq=false（没有任何前置）时下面这些字段全部不参与，推演与改动前逐位一致。
@@ -156,6 +193,10 @@ namespace CtsAgent
             public void EnsureBaselineScratch(int n)
             {
                 if (BaseRemain.Length < n) BaseRemain = new bool[n];
+            }
+            public void EnsureProbeScratch(int n)
+            {
+                if (ProbeRemain.Length < n) ProbeRemain = new bool[n];
             }
             public readonly int[] BestIdx = new int[4];
             public readonly double[] BestLog = new double[4];
