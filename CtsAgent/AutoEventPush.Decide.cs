@@ -71,11 +71,20 @@ namespace CtsAgent
             // = 基准推演（一件生成器都不买、纯等收入买完目标）的用时。
             _genWindowSeconds = wait.Baseline;
             if (double.IsNaN(_genWindowSeconds)) _genWindowSeconds = wait.Seconds;
-            // 推演自己都算不出总时长（主模拟里还有等级门、活动里也可能超出 TimeCap）时，
-            // 门槛会用 TimeCap，结果任何回本多久的生成器都合格、一路只买生成器不推目标。
-            // 这时退回一个有限的默认窗口（10 分钟回本以内才值得先投资）。
+            // 推演自己都算不出总时长时（主模拟还有等级门；活动里有些目标必须先把生成器
+            // 堆起来才推得动，于是「不买生成器」的基线必然算不出来），门槛不能用常数。
+            //
+            // 原来的 600 秒是拍脑袋定的：小活动嫌太长（把该攒的钱吃光去买回本很慢的生成器），
+            // 大活动嫌太短（把必须买才能开门的生产型生成器挡在门外，进度直接卡死）。
+            // 这是「不能通用」的根源之一。
+            //
+            // 通用口径：用「本局剩余时间」当窗口 —— 只有能在活动结束前回本的生成器，
+            // 才值得优先于目标去投资。拿不到剩余时间（主模拟）才退回一个保守默认值。
             if (double.IsNaN(_genWindowSeconds) || double.IsInfinity(_genWindowSeconds) || _genWindowSeconds >= TimeCap)
-                _genWindowSeconds = DefaultGenWindowSeconds;
+            {
+                double left = _simLeftSeconds;
+                _genWindowSeconds = (left > 0.0 && !double.IsInfinity(left)) ? left : DefaultGenWindowSeconds;
+            }
 
             // 连「什么都不买」这一支都超预算了，就没有必要再逐个候选推演下去
             if (OverBudget()) _overBudget = true;
