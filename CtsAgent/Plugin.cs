@@ -91,6 +91,11 @@ namespace CtsAgent{
         private double _lastTapGainLog = double.NaN;
         private double _lastDeltaLog = double.NaN;
         private string _lastTapGainKey = "";
+
+        // ---- 收入口径自检（debugIncomeCheck）----
+        private readonly double[] _incomeCheckBanks = { double.NegativeInfinity, double.NegativeInfinity, double.NegativeInfinity, double.NegativeInfinity };
+        private double _incomeCheckAt;
+        private bool _incomeCheckValid;
         /// <summary>
         /// 本次模拟下「点击实测确实入账过」的槽位集合（a/b/e/f 的字母）。
         /// 换模拟/换场景时清空，因为不同场景点击入账的槽位不同。

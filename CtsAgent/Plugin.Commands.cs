@@ -885,6 +885,77 @@ namespace CtsAgent
                     _statusDirty = true;
                 }
                 break;
+                case "debugIncomeCheck": {
+                    // 【测试专用】收入口径自检：用「两次采样之间 bank 的真实增量」反算每槽实测增速，
+                    // 再和推图模型里的 income 对照，用来发现「模型以为的钱 ≠ 游戏实际的钱」。
+                    //
+                    // 为什么必须有这个：2026-11-15 rock 活动里连查出三个收入口径 bug
+                    // （e 槽虚报 50/秒、点击收入按币种数放大 3 倍、回本门槛写死），
+                    // 全都是靠人肉翻日志发现的。有自检就能自己暴露。
+                    //
+                    // 用法：暂停推图与自动点击后再连着执行两次，间隔 ≥15 秒。
+                    // 点击会按币种轮换入账，所以要在「点击也停」的情况下测才准。
+                    double now = Time.realtimeSinceStartup;
+                    var cur = new double[4];
+                    for (int i = 0; i < 4; i++) cur[i] = ReadBankSlotLog10(BankKeys[i]);
+                    if (!_incomeCheckValid) {
+                        Array.Copy(cur, _incomeCheckBanks, 4);
+                        _incomeCheckAt = now;
+                        _incomeCheckValid = true;
+                        cmd.Error = "收入自检：已取首次样本，请等 15 秒以上再执行一次";
+                        break;
+                    }
+                    double dt = now - _incomeCheckAt;
+                    if (dt < 5.0) {
+                        cmd.Error = "收入自检：两次间隔只有 " + dt.ToString("0.0", CultureInfo.InvariantCulture) + " 秒，至少要 5 秒（建议 15 秒以上）";
+                        break;
+                    }
+                    var lines = new List<string>();
+                    lines.Add("收入自检 · 间隔 " + dt.ToString("0.0", CultureInfo.InvariantCulture) + " 秒 · 口径=bank 实测增量 ÷ 间隔");
+                    for (int i = 0; i < 4; i++) {
+                        string slot = BankKeys[i];
+                        double prev = _incomeCheckBanks[i];
+                        string rateText;
+                        double rateLog;
+                        if (double.IsNegativeInfinity(prev) || double.IsNegativeInfinity(cur[i])) {
+                            rateText = "无数据";
+                            rateLog = double.NaN;
+                        } else {
+                            double delta = Math.Pow(10.0, cur[i]) - Math.Pow(10.0, prev);
+                            double rate = delta / dt;
+                            rateLog = rate > 0 ? Math.Log10(rate) : double.NegativeInfinity;
+                            rateText = rate > 0 ? FormatLog10(rateLog) + "/秒" : "零增长";
+                        }
+                        lines.Add("  " + slot + " 实测=" + rateText +
+                                  " · 期间 bank " + FormatLog10(prev) + " → " + FormatLog10(cur[i]));
+                    }
+                    // 和推图模型对照（模型侧只有活动推图在跑时才有意义）
+                    if (_autoEventPush != null) {
+                        double[] model = _autoEventPush.ModelIncomeLogs();
+                        if (model != null) {
+                            lines.Add("  模型 income（推图口径，含产量+点击）:");
+                            for (int i = 0; i < 4 && i < model.Length; i++) {
+                                double prev = _incomeCheckBanks[i];
+                                double curv = cur[i];
+                                if (double.IsNegativeInfinity(prev) || double.IsNegativeInfinity(curv)) continue;
+                                double delta = Math.Pow(10.0, curv) - Math.Pow(10.0, prev);
+                                double rate = delta / dt;
+                                if (rate <= 0) continue;
+                                double empLog = Math.Log10(rate);
+                                double diff = model[i] - empLog;
+                                string verdict = Math.Abs(diff) <= 0.30 ? "吻合"
+                                               : (diff > 0 ? "模型高估 ×" + FormatLog10(diff) : "模型低估 ×" + FormatLog10(-diff));
+                                lines.Add("    " + BankKeys[i] + " 模型=" + FormatLog10(model[i]) +
+                                          " 实测=" + FormatLog10(empLog) + " → " + verdict);
+                            }
+                        }
+                    }
+                    foreach (string line in lines) Log.LogInfo("[CTS Agent] " + line);
+                    Array.Copy(cur, _incomeCheckBanks, 4);
+                    _incomeCheckAt = now;
+                    _statusDirty = true;
+                }
+                break;
                 case "debugBuyReality": // 手动买一轮现实升级（验证用，不触发重启）。
                 Log.LogInfo("[CTS Agent] 自动重启 → " + _autoReboot.BuyRealityNow());
                 _statusDirty = true;

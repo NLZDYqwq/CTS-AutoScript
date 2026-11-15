@@ -219,6 +219,16 @@ namespace CtsAgent
         private double _lastStepMs;    // 上一轮 Step 的总耗时（诊断）
         private bool _overBudget;      // 上一轮是否因超预算放弃推演
 
+        /// <summary>
+        /// 把模型当前认为的「每槽每秒收入」（log10）拷出来，供 debugIncomeCheck 与实测增速对照。
+        /// 只读：调用方拿到副本，改它不会影响推演。
+        /// </summary>
+        public double[] ModelIncomeLogs()
+        {
+            var r = new double[4];
+            Array.Copy(_income, r, 4);
+            return r;
+        }
         /// <summary>单次 Rollout 耗时的指数移动平均（毫秒）：用于把候选数自适应压到 120ms 预算内。</summary>
         private double _rolloutMsEma;
 
