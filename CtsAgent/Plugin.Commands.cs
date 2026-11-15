@@ -819,7 +819,24 @@ namespace CtsAgent
                     const BindingFlags F = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
                     Type itemType = FindType("ItemInfo");
                     if (itemType == null) { cmd.Error = "ItemInfo 未找到"; break; }
-                    MethodInfo findItem = itemType.GetMethod("FindItem", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                    // ★ 不能再用 ItemInfo.FindItem(id)：活动条目不在 ItemInfo._items 表里，
+                    //   FindItem 会按名字回退到主模拟的同名条目，读出来的 baseCost/baseIncomeRate
+                    //   是主模拟的数值（2026-11-15 实测：rock 的 g_crystals 读出 4e11，
+                    //   而活动里实际只有 1104）—— 比读不到更危险。
+                    //   改成从游戏自己的条目枚举按 type 字段精确匹配。
+                    FieldInfo rawTypeField = itemType.GetField("type", F);
+                    var byId = new Dictionary<string, object>(StringComparer.Ordinal);
+                    try {
+                        foreach (object cand in AutoBuy.EnumerateItems()) {
+                            if (cand == null) continue;
+                            string key = rawTypeField == null ? null : Convert.ToString(rawTypeField.GetValue(cand), CultureInfo.InvariantCulture);
+                            if (!string.IsNullOrEmpty(key)) byId[key] = cand;
+                        }
+                    } catch (Exception ex) {
+                        cmd.Error = "枚举条目失败：" + ex.Message;
+                        break;
+                    }
+                    Log.LogInfo("[CTS Agent] 条目表：当前场景枚举到 " + byId.Count + " 条（按 type 精确匹配）");
 
                     // 活动级全局倍率
                     object calc = AutoReward.GetSingletonPublic("Calculator");
@@ -846,9 +863,8 @@ namespace CtsAgent
                     foreach (string raw in v.Split(',')) {
                         string id = raw.Trim();
                         if (id.Length == 0) continue;
-                        object it = null;
-                        try { it = findItem?.Invoke(null, new object[] { id }); } catch { }
-                        if (it == null) { Log.LogInfo("[CTS Agent] " + id + " → FindItem 返回 null"); continue; }
+                        object it;
+                        if (!byId.TryGetValue(id, out it) || it == null) { Log.LogInfo("[CTS Agent] " + id + " → 当前场景没有这个条目"); continue; }
                         Type t = it.GetType();
                         Func<string, string> field = (n) => {
                             var fi = t.GetField(n, F);

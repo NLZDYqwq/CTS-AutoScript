@@ -1197,7 +1197,7 @@ namespace CtsAgent
             catch { return ""; }
         }
 
-        private static IEnumerable<object> EnumerateItems()
+        internal static IEnumerable<object> EnumerateItems()
         {
             IEnumerable<object> result = null;
             try
