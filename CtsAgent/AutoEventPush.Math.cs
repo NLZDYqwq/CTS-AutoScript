@@ -552,6 +552,12 @@ namespace CtsAgent
         ///   simLeft   —— 活动剩余秒数（&gt;1 且有限时按 A/B 模式求解；否则走 Legacy 或平凡见证）。
         ///   maxProbes —— 本次求解最多跑几次 RolloutCore（由调用方按 120ms 预算与单次推演 EMA 反推）。
         ///   hotWindow —— 上一 tick 的 T*（NaN = 冷启动）。
+        ///
+        /// ★ S5（对 top-k 候选各自重解 T_c* 再比较）为什么不做：离线 A/B 复演在 12 个合成活动形状上
+        ///   统计了 2696 次 A 模式决策，「统一窗口 T* 选中的候选」与「对前 3 个候选各自重解 T_c* 后
+        ///   选中的候选」只有 14 次不一致（0.5%）。即统一窗口在 99.5% 的决策里已经等价于
+        ///   「每个候选用自己的 T_c* 比较」，再付 k×(2~4) 次 probe 与复杂度不划算（方案 §5 的前置条件不成立）。
+        ///   该统计由 `_evtpush_selftest/Replay.cs` 的 MeasureS5Pick 在每次自测时复算并打印。
         /// </summary>
         internal static PlanHorizon SolvePlanHorizon(RolloutModel m, double[] banks, double[] income, bool[] remaining,
                                                      int count, double simLeft, int maxProbes, double hotWindow,
