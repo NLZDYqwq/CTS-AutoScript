@@ -1088,10 +1088,23 @@ namespace CtsAgent
                 // 即 3 个活动币种轮换；实测 a、b 各 16.55/秒 ≈ 50/3，与轮换假设吻合。
                 // 早先给每个适用槽都记满 clicksPerSecond，等于把点击收入放大了「币种数」倍
                 // （rock 是 3 倍），时间因此被系统性低估。
+                //
+                // ★ 点击收入只认「真的在点」的速率（ClickRate，Plugin 每秒统计的成功入账点击数）：
+                //   不能用配置速率 —— 自动点击停着时模型会凭空多算一份点击收入。
+                //   游戏口径（out_GameController.CalTap*Value）：活动场景里一次点击 ≈
+                //   该槽每秒产量的 5%（CalculateAddedIncome(1.0)×0.05），所以
+                //   点击收入 / 产量收入 = 0.05 × 每秒点击数 / 适用币种数；
+                //   rock 活动 50 次/秒、3 个币种 → 0.05×50/3 = 0.833，
+                //   点击器停着时每槽收入被系统性高估 1+0.833 = 1.833 倍。
+                //   2026-11-15 真机 A/B（debugIncomeCheck，26 秒窗口）：
+                //     点击停止：a 模型 1.23e5 / 实测 6.7e4（×1.84）· b 模型 1.97e3 / 实测 1.06e3（×1.86）
+                //     点击运行：a 模型 1.23e5 / 实测 1.23e5（1:1）  · b 模型 1.97e3 / 实测 1.96e3（1:1）
+                //   → 产量收入（incomeRate 口径，含 PRODUCTION_RATE/徽章）本身是对的，
+                //     多出来的正好就是这份「不存在的点击收入」。
                 int activeSlots = 0;
                 for (int s = 0; s < 4; s++) if (SlotActiveInSim(s)) activeSlots++;
                 if (activeSlots < 1) activeSlots = 1;
-                double tapsPerSlot = ClicksPerSecond / activeSlots;
+                double tapsPerSlot = ClickRate > 0 ? ClickRate / activeSlots : 0.0;
                 for (int s = 0; s < 4; s++)
                 {
                     // 只给「当前模拟真正在用的币槽」加点击收入。

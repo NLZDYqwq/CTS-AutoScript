@@ -1760,6 +1760,13 @@ namespace CtsAgent
             _autoEventPush.SimType = _simType;
             _autoEventPush.DryRun = _autoReward == null || _autoReward.DryRun;
             _autoEventPush.ClicksPerSecond = Mathf.Clamp(_rate, MinCps, MaxCps);
+            // ★ 点击收入按「真的在点」的速率算（不是配置速率）：
+            //   自动点击停着时 _lastRate = 0 → 模型不加点击收入；在跑时用最近一秒实测成功点击数，
+            //   这样游戏限流/未就绪导致实际点得比配置少时，模型也会跟着降。
+            //   以前一直灌配置速率：点击器停着时模型每槽收入凭空高 1+0.05×50/3 = 1.833 倍
+            //   （2026-11-15 rock 活动实测：a 模型 1.23e5 / 实测 6.7e4，b 模型 1.97e3 / 实测 1.06e3；
+            //    打开点击后实测立刻变成 a=1.23e5、b=1.96e3，与模型 1:1）。
+            _autoEventPush.ClickRate = _running ? Mathf.Max(0, _lastRate) : 0.0;
             _autoEventPush.AutoBuyUpgradeOn = _autoBuy != null && _autoBuy.UpgradeEnabled;
             // 把「点击实测入账的槽位」灌给推图模型：活动里 CalTap*Value 会为不适用的槽返回非零，
             // 但点击并不会入账（2026-11-15 rock 活动：e 槽报 50/秒，实际 80 秒零增长）。

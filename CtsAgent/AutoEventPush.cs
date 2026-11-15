@@ -167,7 +167,19 @@ namespace CtsAgent
         // ---- 由 Plugin 灌入的开关与上下文 ----
         public bool Enabled;
         public bool DryRun;
+        /// <summary>自动点击的**配置**速率（次/秒）。只用于诊断显示，不参与收入计算（见 <see cref="ClickRate"/>）。</summary>
         public double ClicksPerSecond;
+        /// <summary>
+        /// 自动点击的**实际**速率（次/秒）：Plugin 每秒统计一次「成功入账的点击数」，
+        /// 点击器停止时为 0。推图模型的点击收入只认这个值。
+        ///
+        /// ★ 为什么不能用配置速率：活动里一次点击 ≈ 该槽每秒产量的 5%
+        ///   （out_GameController.CalTap*Value 内 left += CalculateAddedIncome(1.0)×0.05），
+        ///   即点击收入/产量收入 = 0.05 × 每秒点击数 / 适用币种数。
+        ///   rock 活动 50 次/秒、3 个币种 → 比值 0.833；自动点击停着时若仍按配置速率加，
+        ///   每槽收入就被系统性高估 1.833 倍（真机表现就是「模型比实测高约 1.83 倍」）。
+        /// </summary>
+        public double ClickRate;
         public string SimType = "";
         public bool AutoBuyUpgradeOn;
 

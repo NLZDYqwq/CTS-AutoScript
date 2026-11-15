@@ -108,7 +108,8 @@ namespace CtsAgent
             RefreshSimLeft();
 
             lines.Add("活动推图诊断 · 开关=" + (Enabled ? "开" : "关") + " · 干跑=" + (DryRun ? "是" : "否") +
-                      " · 点击速率=" + ClicksPerSecond.ToString("0.##", CultureInfo.InvariantCulture) + " 次/秒");
+                      " · 点击速率=" + ClicksPerSecond.ToString("0.##", CultureInfo.InvariantCulture) + " 次/秒（配置）" +
+                      " · 实际=" + ClickRate.ToString("0.##", CultureInfo.InvariantCulture) + " 次/秒（计入模型）");
             lines.Add("仿真类型=" + (string.IsNullOrEmpty(SimType) ? "(未知)" : SimType) + " · 是否活动场景=" + (InSim ? "是" : "否"));
             lines.Add("活动剩余=" + (InSim ? SimLeft : "非活动场景（LteServer.GetTimeLeftInSeconds 取不到或为 0）"));
 
