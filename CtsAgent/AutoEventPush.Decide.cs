@@ -58,32 +58,71 @@ namespace CtsAgent
             _decisionBest = double.PositiveInfinity;
             _decisionWait = double.PositiveInfinity;
             _decisionBestLeft = 0;
+            _decisionBestBought = 0;
             _decisionFallback = false;
 
             System.Diagnostics.Stopwatch phaseSw = System.Diagnostics.Stopwatch.StartNew();
-            RolloutResult wait = RolloutCurrent();
-            phaseSw.Stop();
-            _waitMs = phaseSw.Elapsed.TotalMilliseconds;
+
+            // ============ 统一时间目标（路线 A）：求解本 tick 的计划视界 ============
+            // 启用条件（硬门禁）：活动场景 + 读到活动剩余时间 H。主模拟/恐龙/超越（H=∞）一律走旧路径，
+            // 行为零变化（这是刻意的风险隔离，也是最容易回滚的灰度开关）。
+            bool unified = UseUnifiedHorizon() && _goalCount > 0;
+            RolloutResult wait;
+            if (unified)
+            {
+                _plan = SolvePlanHorizon(_model, _banks, _income, _remain, _goalCount, _simLeftSeconds,
+                                         PlanProbeBudget(), _lastPlanWindow, true);
+                _planMs = phaseSw.Elapsed.TotalMilliseconds;
+                _waitMs = _planMs;
+                if (_plan.Mode == PlanMode.Legacy)
+                {
+                    // 求解器主动退回旧路径（门禁已保证 H 有限，理论上不会走到；保留以防模型数据异常）
+                    unified = false;
+                    phaseSw.Restart();
+                    wait = RolloutCurrent();
+                    phaseSw.Stop();
+                    _waitMs = phaseSw.Elapsed.TotalMilliseconds;
+                }
+                else
+                {
+                    wait = PlanAsWait(_plan);
+                }
+            }
+            else
+            {
+                _plan = new PlanHorizon();
+                _plan.Mode = PlanMode.Legacy;
+                _lastPlanWindow = double.NaN;
+                wait = RolloutCurrent();
+                phaseSw.Stop();
+                _waitMs = phaseSw.Elapsed.TotalMilliseconds;
+            }
+            bool deadlineMode = unified && _plan.Mode == PlanMode.Deadline;
             _decisionWait = wait.Seconds;
             _decisionWaitBought = wait.Bought;
             _decisionWaitLeft = wait.Left;
-            // 回本收手门槛：本轮所有候选共用同一个「剩余待完成总时长」
-            // = 基准推演（一件生成器都不买、纯等收入买完目标）的用时。
-            _genWindowSeconds = wait.Baseline;
-            if (double.IsNaN(_genWindowSeconds)) _genWindowSeconds = wait.Seconds;
-            // 推演自己都算不出总时长时（主模拟还有等级门；活动里有些目标必须先把生成器
-            // 堆起来才推得动，于是「不买生成器」的基线必然算不出来），门槛不能用常数。
-            //
-            // 原来的 600 秒是拍脑袋定的：小活动嫌太长（把该攒的钱吃光去买回本很慢的生成器），
-            // 大活动嫌太短（把必须买才能开门的生产型生成器挡在门外，进度直接卡死）。
-            // 这是「不能通用」的根源之一。
-            //
-            // 通用口径：用「本局剩余时间」当窗口 —— 只有能在活动结束前回本的生成器，
-            // 才值得优先于目标去投资。拿不到剩余时间（主模拟）才退回一个保守默认值。
-            if (double.IsNaN(_genWindowSeconds) || double.IsInfinity(_genWindowSeconds) || _genWindowSeconds >= TimeCap)
+
+            if (unified)
             {
-                double left = _simLeftSeconds;
-                _genWindowSeconds = (left > 0.0 && !double.IsInfinity(left)) ? left : DefaultGenWindowSeconds;
+                // A/B 模式：回本门槛与「推演尾部 / 候选比较」共用同一个计划视界，
+                // 于是「准入 / 尾部 / 比较」三套口径自动合一（这正是路线 A 要解决的核心问题）。
+                _genWindowSeconds = _plan.Window;
+                _lastPlanWindow = _plan.Mode == PlanMode.Clearable ? _plan.Window : double.NaN;
+            }
+            else
+            {
+                // ---- 旧路径（主模拟 / 恐龙 / 超越 / 求解退化）：以下逻辑与改动前逐位一致 ----
+                // 回本收手门槛：本轮所有候选共用同一个「剩余待完成总时长」
+                // = 基准推演（一件生成器都不买、纯等收入买完目标）的用时。
+                _genWindowSeconds = wait.Baseline;
+                if (double.IsNaN(_genWindowSeconds)) _genWindowSeconds = wait.Seconds;
+                // 推演自己都算不出总时长时（主模拟还有等级门），门槛不能用常数：
+                // 用「本局剩余时间」当窗口，拿不到剩余时间（主模拟）才退回保守默认值。
+                if (double.IsNaN(_genWindowSeconds) || double.IsInfinity(_genWindowSeconds) || _genWindowSeconds >= TimeCap)
+                {
+                    double left = _simLeftSeconds;
+                    _genWindowSeconds = (left > 0.0 && !double.IsInfinity(left)) ? left : DefaultGenWindowSeconds;
+                }
             }
 
             // 连「什么都不买」这一支都超预算了，就没有必要再逐个候选推演下去
@@ -124,8 +163,22 @@ namespace CtsAgent
             // 目标候选排在前面，生成器（物品）候选追加在后面：两类的推演结果在同一个循环里比较
             _decisionTargetCount = _candIdx.Count;
             _genCandidateCap = AdaptiveCandidateCap(MaxGeneratorCandidates);
-            AppendGeneratorCandidates(_genWindowSeconds);
+            if (!unified || _plan.AllowGen)
+            {
+                AppendGeneratorCandidates(_genWindowSeconds);
+            }
+            else
+            {
+                // A 模式判定「投资不划算」（AllowGen=false）：本 tick 采用不投资计划，不评估纯收益型生成器。
+                // 目标候选照常比较——买目标本身就是进度，不属于「投资」。
+                _genCandIdx.Clear();
+                _genCandPayback.Clear();
+                _decisionGenCount = 0;
+            }
 
+            // 超时限模式的比较键用局部变量：Bought 降序 → Left 升序 → 平局目标优先
+            int bestBought = deadlineMode ? -1 : 0;
+            int bestLeft = deadlineMode ? int.MaxValue : 0;
             phaseSw.Restart();
             for (int k = 0; k < _candIdx.Count; k++)
             {
@@ -133,21 +186,47 @@ namespace CtsAgent
                 if (OverBudget()) { _overBudget = true; break; }
                 int i = _candIdx[k];
                 long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                RolloutResult r = RolloutAfterBuy(i);
+                // 统一目标：候选推演用本轮同一个计划视界 + 开门豁免（与准入/尾部口径一致）；
+                // 旧路径：逐位保留原入口（74 项离线基准靠它）。
+                RolloutResult r = unified ? RolloutAfterBuy(i, _plan.Window, true) : RolloutAfterBuy(i);
                 RememberRolloutCost(System.Diagnostics.Stopwatch.GetTimestamp() - t0);
+                Node cn = _nodes[i];
+                int candBoughtTotal = r.Bought + (cn.InGoal ? 1 : 0);
                 if (_trace)
                 {
-                    Node cn = _nodes[i];
                     _traceLines.Add("  候选 " + i + " " + cn.Id + " inGoal=" + (cn.InGoal ? "1" : "0") +
                                     " 预测=" + FormatDuration(r.Seconds) + " 剩=" + r.Left +
+                                    " 清=" + candBoughtTotal +
                                     " 回本=" + FormatPayback(cn.PaybackLog) + "s");
                 }
-                if (r.Seconds < _decisionBest)
+                // 比较键：
+                //   A 模式（可清空）= 推演完成时间最小（现状口径 C，但尾部窗口与准入统一成 T*）；
+                //   B 模式（超时限）= 在活动结束前清掉的项数最多（Bought 降序）→ 剩余最少（Left 升序）
+                //                    → 平局时目标优先（买目标一定推进度）。
+                bool better;
+                if (deadlineMode)
                 {
-                    _decisionBest = r.Seconds;
+                    better = candBoughtTotal > bestBought
+                             || (candBoughtTotal == bestBought
+                                 && (r.Left < bestLeft
+                                     || (r.Left == bestLeft && cn.InGoal && _decisionIndex >= 0 && !_nodes[_decisionIndex].InGoal)));
+                    if (better) { bestBought = candBoughtTotal; bestLeft = r.Left; }
+                }
+                else
+                {
+                    better = r.Seconds < _decisionBest;
+                }
+                if (better)
+                {
+                    _decisionBest = deadlineMode ? TimeCap : r.Seconds;
                     _decisionBestLeft = r.Left;
                     _decisionIndex = i;
                 }
+            }
+            if (deadlineMode)
+            {
+                _decisionBestBought = bestBought;   // 超时限模式的进度读数（诊断/日志）
+                _decisionBestLeft = bestLeft;
             }
 
             phaseSw.Stop();
@@ -195,7 +274,24 @@ namespace CtsAgent
             // 于是「立刻买」与「等」两支推演常常算出**完全相同**的用时 —— 若要求「买」严格更优，
             // 这类够钱的升级就永远买不下去（真机现象：「已够钱，等推演给出更优解」一直挂着不买）。
             // 口径：买分支不劣于等分支（含平局）就买，买下本身就是进度，绝不劣于原地等。
-            bool buyNow = _decisionIndex >= 0 && ShouldBuyNow(_decisionBest, _decisionWait);
+            //
+            // ★ 统一目标（A 模式）下「比较是否可信」有了明确判据：两支都由同一条视界推出来且都可估算。
+            //   可信时下面的启发式覆盖一律不生效（让目标函数真正决定行为）；不可信/旧路径时全部保留，
+            //   继续用它们兜死锁（主模拟行为也因此逐位不变）。
+            bool trustedCompare = unified && !deadlineMode && !_overBudget
+                                  && _decisionBest < TimeCap && !double.IsNaN(_decisionBest)
+                                  && wait.Estimable && !double.IsNaN(_decisionWait);
+            bool buyNow = _decisionIndex >= 0 && (deadlineMode || ShouldBuyNow(_decisionBest, _decisionWait));
+            // ★ A 模式可比时的「自己计划的下一步」必须执行：
+            //   计划视界 T* 本身就是从当前状态推出来的，它自己的第一个动作必然与本轮「买它」的候选
+            //   算出完全相同的完成时间（同一个贪心序列）。若还用旧口径的严格比较/5% 阈值把它判掉，
+            //   这个动作会被无限推迟（真机表现=「计划写着买物品，但每轮都取消、进度纹丝不动」）。
+            //   这里给 1e-6 相对容差，把「与计划同等快」判成买；同时 5% 阈值只留给比较不可信的场景。
+            if (!buyNow && trustedCompare && _decisionIndex >= 0
+                && _decisionBest <= _decisionWait * (1.0 + 1e-6))
+            {
+                buyNow = true;
+            }
 
             // 【已够钱就必须买】推演两支都不可估算时，比较没有意义（一边 1e18 一边 1.3e5 年），
             // 结果是「接下来该买的那个目标明明够钱，却一直等推演给出更优解」——真机里表现为
@@ -205,7 +301,8 @@ namespace CtsAgent
             // 推演的两支在极端量级下经常都不可信（甚至算出「还需 0 秒」却判定不买）。
             // 之前这里带 (!waitEst || !bestEst) 条件，两支都能估算时反而不买，真机表现为
             // 「下一步计划写着买，却一直不动」。
-            if (!buyNow)
+            // ★ 统一目标可信时不再启用：那时「买目标还是买生成器」已由同一目标函数比较过。
+            if (!buyNow && !trustedCompare)
             {
                 int bestAffordable = -1;
                 double cheapest = double.PositiveInfinity;
@@ -275,7 +372,7 @@ namespace CtsAgent
                 }
             }
 
-            if (!buyNow && _unmetGoalCount > 0)
+            if (!buyNow && !trustedCompare && _unmetGoalCount > 0)
             {
                 int unlocker = PickUnlockerCandidate(n);
                 if (unlocker >= 0)
@@ -302,6 +399,7 @@ namespace CtsAgent
 
             if (_trace)
             {
+                _traceLines.Add("  " + DescribePlanHorizon());
                 _traceLines.Add("  等分支=" + FormatDuration(_decisionWait) + "（推进 " + _decisionWaitBought +
                                 " 步/剩 " + _decisionWaitLeft + " 项）");
                 _traceLines.Add("  => 选中=" + (_decisionIndex >= 0 ? _nodes[_decisionIndex].Id : "(不买)") +
@@ -313,7 +411,9 @@ namespace CtsAgent
             // 拿这种噪声驱动购买会让钱在物品和目标之间反复摇摆。
             // 注意：必须放在「写死 Plan」之前 —— 之前放在其后，导致卡片写着「买物品」，
             // 实际每轮都被这里取消、一个都没买（真机现象：owned 99 一直不动）。
-            if (buyNow && _decisionIndex >= 0 && !_nodes[_decisionIndex].InGoal && !_decisionFallback)
+            // ★ 统一目标可比时不再启用：那时「买不买」已由同一个目标函数与 T* 比过，平局即买（见上面的容差判定）；
+            //   这里的 5% 阈值只是「比较分辨力不足」时的噪声滤波器。
+            if (!trustedCompare && buyNow && _decisionIndex >= 0 && !_nodes[_decisionIndex].InGoal && !_decisionFallback)
             {
                 double baseWait = Math.Max(_decisionWait, 1e-9);
                 // ★ 只有「两个分支都真的算得出用时」时，比值才有意义。
@@ -374,7 +474,8 @@ namespace CtsAgent
             // 真机现象：每次决策都买一个回本「看起来还行」的物品，把刚攒下的钱清零，
             // 于是「还需 10 分钟」的目标永远差 10 分钟，目标数几小时不动。
             // 判据：目标到达时间 < 物品回本时间 × 2（log 空间比较，避免溢出）。
-            if (buyNow && _decisionIndex >= 0 && !_nodes[_decisionIndex].InGoal)
+            // ★ 统一目标可比时不再覆盖推演结论（它只在「比较不可信」时兜死锁）。
+            if (!trustedCompare && buyNow && _decisionIndex >= 0 && !_nodes[_decisionIndex].InGoal)
             {
                 Node gen = _nodes[_decisionIndex];
 
@@ -428,6 +529,8 @@ namespace CtsAgent
                        FormatDuration(nearShown) + "）";
             }
 
+            LogPlanDiagnostics();
+
             if (!allowBuy || _decisionIndex < 0) return;
 
             Node target = _nodes[_decisionIndex];
@@ -478,6 +581,82 @@ namespace CtsAgent
                     }
                 }
             }
+        }
+
+        // ==================================================================
+        // 统一时间目标（路线 A）接线辅助
+        // ==================================================================
+        /// <summary>统一目标是否启用：硬门禁 = 活动场景且读到活动剩余时间（主模拟/恐龙/超越一律走旧路径）。</summary>
+        private bool UseUnifiedHorizon()
+        {
+            return _simLeftValid && !double.IsNaN(_simLeftSeconds) && !double.IsInfinity(_simLeftSeconds)
+                   && _simLeftSeconds > 1.0;
+        }
+
+        /// <summary>视界求解的探针预算：按实测单次推演 EMA 把耗时压进决策预算的 25%。</summary>
+        private int PlanProbeBudget()
+        {
+            if (_rolloutMsEma <= 0.05) return PlanMaxProbesHard;
+            double budgetMs = DecisionBudgetMs * PlanBudgetRatio;
+            int fit = (int)(budgetMs / _rolloutMsEma);
+            if (fit < PlanMinProbes) fit = PlanMinProbes;
+            if (fit > PlanMaxProbesHard) fit = PlanMaxProbesHard;
+            return fit;
+        }
+
+        /// <summary>把计划视界结果投影成「不买分支」形状，复用 Decide 里既有的 ETA/兜底判据。</summary>
+        private static RolloutResult PlanAsWait(PlanHorizon plan)
+        {
+            RolloutResult r;
+            r.Seconds = (double.IsNaN(plan.Finish) || plan.Finish >= TimeCap) ? TimeCap : plan.Finish;
+            if (plan.Mode == PlanMode.Deadline) r.Seconds = TimeCap;   // 超时限：时间不可估，比较键换成 Bought/Left
+            r.Bought = plan.Bought;
+            r.Left = plan.Left;
+            r.GenBuys = 0;
+            r.Baseline = plan.Baseline;
+            return r;
+        }
+
+        internal static string ModeText(PlanMode mode)
+        {
+            switch (mode)
+            {
+                case PlanMode.Clearable: return "可清空";
+                case PlanMode.Deadline: return "超时限";
+                default: return "旧路径";
+            }
+        }
+
+        /// <summary>一行说清本轮计划视界（诊断/日志/追踪共用）。</summary>
+        private string DescribePlanHorizon()
+        {
+            if (_plan.Mode == PlanMode.Legacy) return "计划视界=旧路径（主模拟或求解退化，沿用旧窗口）";
+            return "计划视界=" + FormatDuration(_plan.Window) + "（模式=" + ModeText(_plan.Mode) +
+                   " · 预测完成=" + FormatDuration(_plan.Finish) +
+                   " · 不投资基线=" + FormatDuration(_plan.Baseline) +
+                   " · 可行=" + (_plan.Feasible ? "是" : "否") +
+                   " · 投资=" + (_plan.AllowGen ? "是" : "否") +
+                   " · 探针=" + _plan.Probes + " 次）";
+        }
+
+        /// <summary>
+        /// 计划视界日志：只在「模式或视界变化 ≥2%」且距上次 ≥10 秒时打一条。
+        /// 真机排查时用日志里的这一行直接核对「这次计划打算多久完成、依据来自哪种模式」。
+        /// </summary>
+        private void LogPlanDiagnostics()
+        {
+            if (_plan.Mode == PlanMode.Legacy) return;
+            double win = _plan.Window;
+            double change = double.IsNaN(_planLoggedWindow) ? double.PositiveInfinity
+                            : Math.Abs(win - _planLoggedWindow) / Math.Max(Math.Abs(_planLoggedWindow), 1.0);
+            if (_plan.Mode == _planLoggedMode && change <= 0.02 && _runSeconds - _planLoggedAt < 10.0) return;
+            _planLoggedAt = _runSeconds;
+            _planLoggedWindow = win;
+            _planLoggedMode = _plan.Mode;
+            Log("活动推图 → " + DescribePlanHorizon() +
+                " · 求解=" + _planMs.ToString("0.00", CultureInfo.InvariantCulture) + "ms" +
+                " · 活动剩余=" + FormatDuration(_simLeftSeconds) +
+                " · 本轮候选=目标 " + _decisionTargetCount + " + 生成器 " + _decisionGenCount);
         }
 
         // 生成器候选（物品）：够钱 && 可重复 && 回本时间短于剩余总时长 && 单次推演还剩次数，

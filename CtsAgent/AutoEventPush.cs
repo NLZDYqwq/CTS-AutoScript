@@ -328,7 +328,23 @@ namespace CtsAgent
 
         // ---- 生成器（物品）----
         private int _genCount;                 // 快照里的生成器条数（诊断用）
-        private double _genWindowSeconds = double.NaN;  // 本轮回本收手门槛：剩余待完成总时长
+        private double _genWindowSeconds = double.NaN;  // 本轮回本收手门槛：统一目标下 = T*，旧路径 = 基线/剩余
+        // ---- 统一时间目标（路线 A）----
+        /// <summary>本轮计划视界求解结果。Mode=Legacy 表示本 tick 走旧路径（主模拟/恐龙/超越/求解退化）。</summary>
+        private PlanHorizon _plan;
+        /// <summary>本轮视界求解耗时（ms）：从候选预算里扣掉它，避免「计划 + 候选」双花 120ms。</summary>
+        private double _planMs;
+        /// <summary>热启动：上一 tick 的 T*（NaN = 冷启动）。活动每 0.5 秒决策一次，视界变化慢，热启动是常态。</summary>
+        private double _lastPlanWindow = double.NaN;
+        /// <summary>计划视界日志节流：模式或视界变化 ≥2% 且距上次 ≥10 秒才打一条，别把日志刷满。</summary>
+        private double _planLoggedAt = double.NegativeInfinity;
+        private double _planLoggedWindow = double.NaN;
+        private PlanMode _planLoggedMode = PlanMode.Legacy;
+        /// <summary>视界求解最多占决策预算的比例（与 AdaptiveCandidateCap 的 0.65 候选预算同源：0.25 + 0.65 ≈ 0.9）。</summary>
+        private const double PlanBudgetRatio = 0.25;
+        /// <summary>视界求解探针数硬上限（1 次基线 + 1 次截止可行性 + ≤12 次二分）。</summary>
+        private const int PlanMaxProbesHard = 14;
+        private const int PlanMinProbes = 3;
         // ---- 实测收入增长率（log10(收入)/秒）----
         // 挂机时收入不是常数：买生成器、拿强化都会让它持续上涨。推演要按这个复利外推，
         // 否则「先花钱买物品提产量」这件明显更快的事在模型里永远算不出收益。
@@ -407,6 +423,7 @@ namespace CtsAgent
         private int _decisionWaitBought;
         private int _decisionWaitLeft;
         private int _decisionBestLeft;
+        private int _decisionBestBought;  // 本轮最优买分支（超时限模式）清掉的目标数
         private bool _decisionFallback;   // 本轮是否走了「两分支都不可估算」的兜底购买
 
         // ==================================================================
