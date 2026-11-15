@@ -294,6 +294,9 @@ namespace CtsAgent
                         // 换算出本次点击后的绝对量级
                         int idx = Array.IndexOf(BankKeys, bestKey);
                         _lastTapGainLog = after[idx];
+                        // 累积「本次模拟下实测确实入账过的槽位」：推图模型用它决定
+                        // 要不要把点击收入加进某个槽（见 TapGainSlotsFromProbe）。
+                        NoteTapGainSlot(bestKey);
                     }
                 }
                 // 入账判定（两种证据，任一成立即算钱已到手）：

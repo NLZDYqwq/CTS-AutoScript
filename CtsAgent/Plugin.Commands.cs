@@ -1598,6 +1598,10 @@ namespace CtsAgent
             _autoEventPush.DryRun = _autoReward == null || _autoReward.DryRun;
             _autoEventPush.ClicksPerSecond = Mathf.Clamp(_rate, MinCps, MaxCps);
             _autoEventPush.AutoBuyUpgradeOn = _autoBuy != null && _autoBuy.UpgradeEnabled;
+            // 把「点击实测入账的槽位」灌给推图模型：活动里 CalTap*Value 会为不适用的槽返回非零，
+            // 但点击并不会入账（2026-11-15 rock 活动：e 槽报 50/秒，实际 80 秒零增长）。
+            // 这里用 bank 前后差值实测的结果，不再采信理论值。
+            _autoEventPush.TapGainSlots = TapGainSlotsFromProbe();
         }
     }
 }

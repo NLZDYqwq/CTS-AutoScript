@@ -165,6 +165,18 @@ namespace CtsAgent
         public string SimType = "";
         public bool AutoBuyUpgradeOn;
 
+        /// <summary>
+        /// 点击**实测**入账的币槽（由 Plugin 每次点击后用 bank 前后差值确认）。
+        /// 逗号分隔的槽位字母（如 "a,b"），空串 = 未知。
+        ///
+        /// ★ 为什么不能靠 <c>CalTap*Value</c> 判断：活动场景里游戏仍会为 b/e/f 槽
+        ///   返回非零的「理论点击值」（内部按 ChangeEffect 算，不检查该槽是不是活动币），
+        ///   但实际点击**并不会**把结果写进那些槽。若采信它，就会给 e 槽凭空加一份
+        ///   每秒收入 —— 真机表现（2026-11-15 rock 活动）：`income e(sci)=1.7`（50/秒）
+        ///   而 e bank 连续 80 秒完全冻结，模型据此误判 e 系「几分钟就能买完」。
+        /// </summary>
+        public string TapGainSlots = "";
+
         // ---- 透出给 status 的读数 ----
         public string State = "";
         public string Plan = "";

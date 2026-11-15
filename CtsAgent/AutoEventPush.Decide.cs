@@ -1076,13 +1076,19 @@ namespace CtsAgent
             {
                 for (int s = 0; s < 4; s++)
                 {
-                    // ★ 只给「当前模拟真正在用的币槽」加点击收入。
+                    // ★ 只给「点击**实测**会入账的槽位」加点击收入。
+                    //
                     // 活动场景是个坑：游戏在 EventController 存在时，b/e/f 槽会被保留旧值，
                     // 而 CalTapIdeaValue/CalTapSciValue/CalTapDinoValue 在活动里照样返回非零
-                    //（它们内部按 ChangeEffect 算，不判断该槽是不是活动币）。
-                    // 以前无条件给四槽都加，导致 b/e/f 三个槽凭空多出一份「每秒 50 次点击」的
-                    // 收入，推演据此认为那些币种也在涨 —— 真机表现为「活动里没出现的货币自己涨」。
+                    //（它们内部按 ChangeEffect 算，不判断该槽是不是活动币），
+                    // 但实际点击并不会把结果写进那些槽。
+                    //
+                    // 2026-11-15 rock 活动实证：`点击每击产量对数` 报 e(sci)=0，
+                    // 而 `各槽 income` 仍报 e=50/秒；停掉推图后 e bank 连续 80 秒完全冻结。
+                    // → 用 TapGainSlots（Plugin 每次点击后用 bank 前后差值实测得到）作为唯一判据；
+                    //   它为空时（还没点过）退回「适用槽位」的保守口径。
                     if (!SlotActiveInSim(s)) continue;
+                    if (TapGainSlots.Length > 0 && !TapGainSlots.Contains(SlotNames[s])) continue;
                     double tapLog = TapValueLog(s);
                     if (tapLog > NegInf && ClicksPerSecond > 0)
                         _income[s] = LogAdd(_income[s], tapLog + Math.Log10(ClicksPerSecond));

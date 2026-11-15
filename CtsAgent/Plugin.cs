@@ -91,6 +91,41 @@ namespace CtsAgent{
         private double _lastTapGainLog = double.NaN;
         private double _lastDeltaLog = double.NaN;
         private string _lastTapGainKey = "";
+        /// <summary>
+        /// 本次模拟下「点击实测确实入账过」的槽位集合（a/b/e/f 的字母）。
+        /// 换模拟/换场景时清空，因为不同场景点击入账的槽位不同。
+        /// 推图模型用它过滤点击收入，避免把 CalTap*Value 的理论值当成真实收入。
+        /// </summary>
+        private readonly HashSet<string> _tapGainSlots = new HashSet<string>(StringComparer.Ordinal);
+        private string _tapGainSlotsSim = "";
+
+        /// <summary>记录一次「实测入账的槽位」（由 DoTap 的 bank 前后差值确认）。</summary>
+        private void NoteTapGainSlot(string slotKey)
+        {
+            if (string.IsNullOrEmpty(slotKey)) return;
+            if (!string.Equals(_tapGainSlotsSim, _simType, StringComparison.Ordinal))
+            {
+                _tapGainSlots.Clear();
+                _tapGainSlotsSim = _simType ?? "";
+            }
+            _tapGainSlots.Add(slotKey);
+        }
+
+        /// <summary>
+        /// 把实测入账槽位拼成模型要的格式（"a,b" 这种）。槽位顺序按 BankKeys。
+        /// 还没点过（集合为空）时返回空串，模型侧退回「适用槽位」的保守口径。
+        /// </summary>
+        private string TapGainSlotsFromProbe()
+        {
+            if (!string.Equals(_tapGainSlotsSim, _simType, StringComparison.Ordinal)) return "";
+            if (_tapGainSlots.Count == 0) return "";
+            var parts = new List<string>(4);
+            for (int i = 0; i < BankKeys.Length; i++)
+            {
+                if (_tapGainSlots.Contains(BankKeys[i])) parts.Add(BankKeys[i]);
+            }
+            return string.Join(",", parts.ToArray());
+        }
         private string _bankLog10Text = "";
         /// <summary>每个已选目标当前量级，形如 "evo:1.61e168,idea:2.57e152"（多选时前端要分别显示）。</summary>
         private string _bankLog10Map = "";
