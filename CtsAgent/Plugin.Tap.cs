@@ -25,8 +25,9 @@ namespace CtsAgent
         /// 多货币（多选）：每次点击按轮转顺序取一个「属于当前仿真」的目标，
         /// 再用它的 ClickerType / CurrencyType 调游戏；不属于当前仿真的目标会被跳过。
         /// 收益确认改为「同时采样 bank.a/b/e/f 四个槽位，取增量最大的那个」，
-        /// 因为游戏在「事件场景」下会互换 Dino/Sci 与 e/f 的对应关系
-        /// （见 TapClasses.cs:648-671），写死单一槽位会误判为未入账。
+        /// 因为游戏在「事件场景」下会互换 Dino/Sci 点击器的 e/f 入账槽位
+        /// （out_TapEmptySpace.ExecuteTriggerBackgroundTap：活动里 Sci→f、Dino→e），
+        /// 写死单一槽位会误判为未入账。点击器类型本身也按同一规则换位，见 TargetToClickerType。
         /// </summary>
         /// <summary>
         /// 进度条型节点（nodeType=PROGRESS_BAR）的自动点击。
@@ -323,6 +324,9 @@ namespace CtsAgent
                             }
                         }
                     }
+                    // 「目标 → 实测入账槽位」绑定：与币种槽位不一致时会告警一次，
+                    // 并供 debugCurrency 展示（点击器类型映射自证）。
+                    NoteTapSlotBinding(target, bestKey.Length > 0 ? bestKey : BankSlotOfTarget(target));
                 }
                 if (tapError != null && !banked) {
                     throw tapError;
@@ -348,6 +352,167 @@ namespace CtsAgent
                     Log.LogError($"[CTS Agent] 点击异常（第 {_failCount} 次）: {e}");
                 }
             }
+        }
+
+        // ================= 点击器类型 → Cry 槽位 映射探针（仅验收用） =================
+        /// <summary>
+        /// 活动币种「点击器类型 → Cry 槽位」映射探针。
+        ///
+        /// 为什么要它：<c>TapEmptySpace.ExecuteTriggerBackgroundTap</c> 在「活动场景」里
+        /// （<c>EventController.instance != null</c>）把 Sci/Dino 两种点击器的入账槽位对调：
+        ///   · 非活动：Sci → cry.e、Dino → cry.f（out_TapEmptySpace.cs 的 default 分支）
+        ///   · 活动：  Sci → cry.f、Dino → cry.e（out_TapEmptySpace.cs:195-218）
+        /// 插件点「第 3 币种」时如果按名字直接发 ClickerType.Sci，在活动里就会入账到 f
+        /// （活动里并不存在的第 4 币种），真机表现就是「f 涨、e 冻结」。
+        /// 这个探针用与生产点击**完全相同的入口**各点一次，用 bank 前后差值把映射钉死，
+        /// 避免只靠反编译推断。
+        ///
+        /// 返回多行文本；唯一副作用是 fire 模式下按一次点击真实入账（不进存档逻辑）。
+        /// </summary>
+        private List<string> TapProbe(string raw)
+        {
+            var lines = new List<string>(32);
+            string v = (raw ?? "").Trim();
+            string lower = v.ToLowerInvariant();
+            // fire        = 按游戏 ClickerType 原始名点（钉死「点击器类型 → Cry 槽位」）
+            // firetargets = 按插件目标名点（走生产同一条 TargetToClickerType 映射，端到端验证）
+            bool fireTypes = lower.StartsWith("fire");
+            bool fireTargets = lower.StartsWith("firetargets");
+            if (fireTargets) fireTypes = false;
+            bool fire = fireTypes || fireTargets;
+
+            lines.Add("点击探针：仿真=" + (_simType ?? "") +
+                      " · EventController.instance=" + (EventController.instance != null) +
+                      " · bank=" + DescribeBanksForProbe() +
+                      " · 模式=" + (fireTargets ? "firetargets(按目标)" : fire ? "fire(按点击器类型)" : "list(只列实例)"));
+
+            // ---- 1) 场景里的 TapEmptySpace 实例清单 ----
+            TapEmptySpace[] all = null;
+            try { all = Resources.FindObjectsOfTypeAll<TapEmptySpace>(); }
+            catch (Exception e) { lines.Add("  实例枚举失败：" + e.Message); }
+            int listed = 0;
+            int total = 0;
+            if (all != null) {
+                for (int i = 0; i < all.Length; i++) {
+                    TapEmptySpace t = all[i];
+                    if (t == null) continue;
+                    total++;
+                    if (listed >= 24) continue;
+                    listed++;
+                    string path = ""; string scene = "?"; bool active = false; string defType = "?";
+                    try {
+                        path = TapPathOf(t.transform);
+                        scene = t.gameObject.scene.IsValid() ? t.gameObject.scene.name : "(asset)";
+                        active = t.gameObject.activeInHierarchy;
+                        defType = t.defaultType.ToString();
+                    }
+                    catch { }
+                    lines.Add("  实例[" + listed + "] type=" + t.type + " defaultType=" + defType +
+                              " allowTap=" + t.allowTap +
+                              " scale=" + t.scale.ToString("0.###", CultureInfo.InvariantCulture) +
+                              " isMap=" + t.isMap + " active=" + active +
+                              " scene=" + scene + " path=" + path);
+                }
+            }
+            lines.Add("  实例合计 " + total + " 个（Resources.FindObjectsOfTypeAll，含未激活/资产模板；已列 " + listed + "）");
+
+            // ---- 2) 每个类型/目标真实点一次，看 bank 哪个槽位增加 ----
+            if (!fire) return lines;
+            List<string> want = new List<string>(4);
+            int colon = v.IndexOf(':');
+            string typeList = colon >= 0 ? v.Substring(colon + 1) : "";
+            foreach (string part in typeList.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)) {
+                string t = part.Trim();
+                if (t.Length > 0) want.Add(t);
+            }
+            if (want.Count == 0) {
+                // 目标模式默认四个目标；类型模式默认四种 ClickerType
+                want.AddRange(fireTargets
+                    ? new[] { "evo", "idea", "sci", "dino" }
+                    : new[] { "Evolution", "Idea", "Sci", "Dino" });
+            }
+            if (GetCalculator() == null) {
+                lines.Add("fire：Calculator 未找到，跳过点击");
+                return lines;
+            }
+            Vector2 pos = new Vector2(Screen.width * 0.5f, Screen.height * 0.5f);
+            foreach (string name in want) {
+                TapEmptySpace.ClickerType type;
+                string label;
+                if (fireTargets) {
+                    string target = name.Trim().ToLowerInvariant();
+                    type = TargetToClickerType(target);
+                    label = "target " + target + " → ClickerType." + type;
+                } else {
+                    switch (name.Trim().ToLowerInvariant()) {
+                        case "evolution": type = TapEmptySpace.ClickerType.Evolution; break;
+                        case "idea": type = TapEmptySpace.ClickerType.Idea; break;
+                        case "sci": type = TapEmptySpace.ClickerType.Sci; break;
+                        case "dino": type = TapEmptySpace.ClickerType.Dino; break;
+                        default: lines.Add("fire：未知点击器类型 " + name + "（只认 Evolution/Idea/Sci/Dino）"); continue;
+                    }
+                    label = "ClickerType." + type;
+                }
+                lines.Add("  " + FireOneProbe(label, type, pos));
+            }
+            return lines;
+        }
+
+        /// <summary>按一次生产同款静态点击，返回「哪个槽位增加了多少」的一行诊断（入账后抛异常也照常统计）。</summary>
+        private static string FireOneProbe(string label, TapEmptySpace.ClickerType type, Vector2 pos)
+        {
+            ReadAllBanks(out double[] before);
+            string err = "";
+            try { TapEmptySpace.ExecuteTriggerBackgroundTap(pos, type, 1.0); }
+            catch (Exception ex) {
+                // 已知：非 EVO 货币时游戏在最后的飘字阶段 NRE；入账在此之前已完成。
+                Exception inner = (ex as TargetInvocationException)?.InnerException ?? ex;
+                err = " · 入账后抛 " + inner.GetType().Name + "（按已入账处理）";
+            }
+            ReadAllBanks(out double[] after);
+            var sb = new StringBuilder();
+            sb.Append("fire ").Append(label).Append(" →");
+            for (int s = 0; s < BankKeys.Length; s++) {
+                double b = before[s], a = after[s];
+                sb.Append(' ').Append(BankKeys[s]).Append(' ');
+                if (double.IsNaN(b) || double.IsNaN(a)) { sb.Append("—"); continue; }
+                double d = a - b;
+                sb.Append(ProbeLogText(b)).Append('→').Append(ProbeLogText(a));
+                // 单次点击相对大 bank 只抬高极小量级（例如 a=3.6e8 时 +3400 只有 log10 +4e-6），
+                // 阈值放到 1e-8 才能把「确实入账」和「完全没入账」区分开。
+                sb.Append(d > 1e-8
+                    ? " (+" + d.ToString("0.########", CultureInfo.InvariantCulture) + "个log10)"
+                    : " (0)");
+            }
+            sb.Append(err);
+            return sb.ToString();
+        }
+
+        /// <summary>bank a/b/e/f 四槽量级一行，形如 a=8.55 b=6.65 e=1.68 f=7.66（0 显示为 0）。</summary>
+        private static string DescribeBanksForProbe()
+        {
+            var sb = new StringBuilder(48);
+            ReadAllBanks(out double[] banks);
+            for (int i = 0; i < BankKeys.Length; i++) {
+                if (i > 0) sb.Append(' ');
+                sb.Append(BankKeys[i]).Append('=').Append(ProbeLogText(banks[i]));
+            }
+            return sb.ToString();
+        }
+
+        private static string ProbeLogText(double log10v)
+        {
+            if (double.IsNaN(log10v)) return "0";
+            return FormatLog10(log10v);
+        }
+
+        /// <summary>GameObject 路径（最多 5 层，从根往下），仅诊断用。</summary>
+        private static string TapPathOf(Transform tr)
+        {
+            var names = new List<string>(5);
+            for (Transform cur = tr; cur != null && names.Count < 5; cur = cur.parent) names.Add(cur.name);
+            names.Reverse();
+            return string.Join("/", names.ToArray());
         }
     }
 }

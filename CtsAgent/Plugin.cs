@@ -104,6 +104,38 @@ namespace CtsAgent{
         private readonly HashSet<string> _tapGainSlots = new HashSet<string>(StringComparer.Ordinal);
         private string _tapGainSlotsSim = "";
 
+        /// <summary>
+        /// 「点击目标 → 最近一次**实测入账**的 bank 槽位」。
+        /// 正常应与 <see cref="BankSlotOfTarget"/>（该币种在游戏数据里的槽位）一致；
+        /// 不一致说明点击器类型映射错了（活动场景里 Sci/Dino 点击器会对调，见 CurrencyTable）。
+        /// debugCurrency 会把它打出来做「三处口径自洽」的自证；换模拟时清空。
+        /// </summary>
+        private readonly Dictionary<string, string> _tapSlotByTarget = new Dictionary<string, string>(StringComparer.Ordinal);
+        private string _tapSlotSim = "";
+        private bool _tapSlotMismatchWarned;
+
+        /// <summary>记录一次「点击目标 → 实测入账槽位」，并在与币种槽位不一致时告警一次（每个模拟一次）。</summary>
+        private void NoteTapSlotBinding(string target, string slotKey)
+        {
+            if (string.IsNullOrEmpty(target) || string.IsNullOrEmpty(slotKey)) return;
+            if (!string.Equals(_tapSlotSim, _simType, StringComparison.Ordinal))
+            {
+                _tapSlotByTarget.Clear();
+                _tapSlotSim = _simType ?? "";
+                _tapSlotMismatchWarned = false;
+            }
+            _tapSlotByTarget[target] = slotKey;
+            string expect = BankSlotOfTarget(target);
+            if (!_tapSlotMismatchWarned && expect.Length > 0
+                && !string.Equals(expect, slotKey, StringComparison.Ordinal))
+            {
+                _tapSlotMismatchWarned = true;
+                Log.LogWarning("[CTS Agent] 点击槽位自检不一致：目标 " + target + " 的币种槽位=Cry." + expect +
+                               "，但点击实测入账=Cry." + slotKey +
+                               "（点击器类型映射与游戏当前场景不符；活动场景应 Sci/Dino 对调）");
+            }
+        }
+
         /// <summary>记录一次「实测入账的槽位」（由 DoTap 的 bank 前后差值确认）。</summary>
         private void NoteTapGainSlot(string slotKey)
         {

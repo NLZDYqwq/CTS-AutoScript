@@ -9,16 +9,20 @@ namespace CtsAgent
     /// 「当前模拟下每个点击目标用哪种货币、叫什么名字」的唯一口径。
     ///
     /// 游戏事实（反编译 Assembly-CSharp.dll 钉死，改动前请重新核对）：
-    ///  1) 槽位 ↔ 点击目标由 TapEmptySpace.DoCurrencyHelper 决定，且**不随模拟变化**：
+    ///  1) 槽位 ↔ 货币类型由 TapEmptySpace.DoCurrencyHelper 决定，且**不随模拟变化**：
     ///     EVO→a、IDEA→b、SCI→e、DINO→f。
-    ///  2) 槽位 ↔ 货币名随模拟变化（Calculator.UpdateStat）：
+    ///  2) 但「目标 → 该发哪个点击器类型」在活动场景里要换位：游戏 ExecuteTriggerBackgroundTap
+    ///     在 EventController.instance 非空时把 ClickerType.Sci 写成 cry.f、ClickerType.Dino 写成
+    ///     cry.e（非活动场景才是 Sci→e、Dino→f）。第 3 币种（SCI）的槽位仍是 e，所以活动里
+    ///     「点第 3 币」必须发 Dino、「点第 4 币」必须发 Sci —— 见 ClickerNameForTarget。
+    ///  3) 槽位 ↔ 货币名随模拟变化（Calculator.UpdateStat）：
     ///     main   a=stat_entropy(熵)  b=stat_idea(想法)
     ///     dino   e=stat_science(突变) f=stat_currency(化石)
     ///     beyond a=stat_stardust(星尘) b=stat_energy(能量) e=stat_dark_matter(暗物质)
     ///     event  a=stat_currency_event b=stat_currency_event_2（游戏只回填前两槽，
     ///            第 3/4 槽 e/f 留给活动自己的自动化，口径与 EventAutomationManager 的
     ///            四组买队列 cost.a / cost.b / cost.e / cost.f 一致）
-    ///  3) 活动货币名 = LocalizationManager.GetTranslation(LTEData.currencyOneKey..FourKey)，
+    ///  4) 活动货币名 = LocalizationManager.GetTranslation(LTEData.currencyOneKey..FourKey)，
     ///     个数 = LTEData.currencyCount（游戏自己在 ItemInfo 里就是这么取名字的）。
     ///     但有些活动这四枚 key 全是空串（游戏 HUD 自己也只显示金额），此时不存在任何
     ///     「真名」可回退，只能由本类自造名字 → 活动币 1..4（见 FallbackEventBySlot）。
@@ -58,6 +62,92 @@ namespace CtsAgent
         {
             { "a", "活动币 1" }, { "b", "活动币 2" }, { "e", "活动币 3" }, { "f", "活动币 4" }
         };
+
+        // ==================== 点击器类型（活动场景对调） ====================
+
+        /// <summary>
+        /// 点击目标 → 游戏 <c>TapEmptySpace.ClickerType</c> 的名字（Evolution / Idea / Sci / Dino）。
+        ///
+        /// ★ 为什么不能按目标名发同名 ClickerType（2026-11-15 rock 活动实测 + 反编译钉死）：
+        ///   游戏在活动场景（<c>EventController.instance != null</c>）里把 Sci / Dino 两种点击器的
+        ///   **入账槽位对调**（out_TapEmptySpace.ExecuteTriggerBackgroundTap）：
+        ///       非活动：ClickerType.Sci → cry.e（CalTapSciValue）、ClickerType.Dino → cry.f（CalTapDinoValue）
+        ///       活动：  ClickerType.Sci → cry.f（CalTapDinoValue）、ClickerType.Dino → cry.e（CalTapSciValue）
+        ///   而「活动第 3 币种」的槽位仍然是 cry.e（不是 f）：
+        ///     · out_Calculator.MakeReadableCry 活动分支：cry.e → thirdCurrencyIcon、cry.f → fourthCurrencyIcon
+        ///     · out_BankGroupUI.Update 活动分支：dinoUI ← bank.e、sciUI ← bank.f
+        ///     · out_EventController.InitData：thirdBankIcon 绑在 bankGrid.dinoUI 上（即第 3 币图标在 dinoUI）
+        ///     · out_EventAutomationManager：第 3 币的购买/生成器队列用 cost.e / baseCost.e / output.e
+        ///   所以「点第 3 币」必须发 ClickerType.Dino、「点第 4 币」必须发 ClickerType.Sci。
+        ///   旧实现按名字发同名类型，导致活动里第 3 币的点击白落到「活动里并不存在的 f 槽」——
+        ///   真机表现就是 f 每秒涨 2e4~4e4 而 e 冻结，模型却把第 3 币的收入算在 e 上。
+        /// </summary>
+        internal static string ClickerNameForTarget(string target)
+        {
+            string t = NormalizeTarget(target);
+            if (t.Length == 0)
+            {
+                return "";
+            }
+            switch (t)
+            {
+                case "evo": return "Evolution";
+                case "idea": return "Idea";
+            }
+            bool swapped = SciDinoClickersSwapped();
+            if (t == "sci")
+            {
+                return swapped ? "Dino" : "Sci";
+            }
+            return swapped ? "Sci" : "Dino";
+        }
+
+        /// <summary>
+        /// 当前场景是否触发「Sci / Dino 点击器对调」。
+        /// 判定条件与游戏自己的 ExecuteTriggerBackgroundTap 分支完全相同：<c>EventController.instance</c>
+        /// 是否非空（活动场景才为真）。反射拿不到时退回仿真类型判断（event）。
+        /// 只读，不切场景、不改任何游戏状态。
+        /// </summary>
+        internal static bool SciDinoClickersSwapped()
+        {
+            try
+            {
+                Type t = FindType("EventController");
+                if (t != null)
+                {
+                    object inst = null;
+                    var f = t.GetField("instance", All);
+                    if (f != null)
+                    {
+                        inst = f.GetValue(null);
+                    }
+                    else
+                    {
+                        var p = t.GetProperty("instance", All);
+                        if (p != null)
+                        {
+                            inst = p.GetValue(null, null);
+                        }
+                    }
+                    if (inst == null)
+                    {
+                        return false;
+                    }
+                    // Unity 对象的「已销毁」要按 UnityEngine.Object 的 == 重载判断：引用非空但 == null。
+                    // 游戏自己的分支写的是 (bool)EventController.instance，语义与此一致。
+                    if (inst is UnityEngine.Object uo)
+                    {
+                        return uo != null;
+                    }
+                    return true;
+                }
+            }
+            catch
+            {
+                // 反射失败：用仿真类型兜底
+            }
+            return string.Equals(ResolveSim(), "event", StringComparison.Ordinal);
+        }
 
         /// <summary>活动货币键名，下标与 <see cref="EventSlots"/> 一致。</summary>
         private static readonly string[] EventKeys =

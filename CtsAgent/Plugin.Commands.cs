@@ -945,7 +945,9 @@ namespace CtsAgent
                         lines.Add("  " + slot + " 实测=" + rateText +
                                   " · 期间 bank " + FormatLog10(prev) + " → " + FormatLog10(cur[i]));
                     }
-                    // 和推图模型对照（模型侧只有活动推图在跑时才有意义）
+                    // 和推图模型对照（模型侧只有活动推图在跑时才有意义）。
+                    // ★ 两个方向都要报：实测零增长而模型有收入 = 模型虚报；实测有收入而模型无收入 = 模型漏算。
+                    //   只报「实测有增长」的一半，正是之前 e/f 槽错配能一直藏着没被发现的原因。
                     if (_autoEventPush != null) {
                         double[] model = _autoEventPush.ModelIncomeLogs();
                         if (model != null) {
@@ -956,7 +958,20 @@ namespace CtsAgent
                                 if (double.IsNegativeInfinity(prev) || double.IsNegativeInfinity(curv)) continue;
                                 double delta = Math.Pow(10.0, curv) - Math.Pow(10.0, prev);
                                 double rate = delta / dt;
-                                if (rate <= 0) continue;
+                                // 推图模型的「无收入」哨兵是 -1e9（AutoEventPush.NegInf）。
+                                bool modelEmpty = model[i] <= -1e8;
+                                if (rate <= 0) {
+                                    if (!modelEmpty) {
+                                        lines.Add("    " + BankKeys[i] + " 模型=" + FormatLog10(model[i]) +
+                                                  " 实测=零增长 → 模型高估（实测该槽没有收入）");
+                                    }
+                                    continue;
+                                }
+                                if (modelEmpty) {
+                                    lines.Add("    " + BankKeys[i] + " 模型=无收入 实测=" + FormatLog10(Math.Log10(rate)) +
+                                              " → 模型低估（实测有收入但模型没算）");
+                                    continue;
+                                }
                                 double empLog = Math.Log10(rate);
                                 double diff = model[i] - empLog;
                                 string verdict = Math.Abs(diff) <= 0.30 ? "吻合"
@@ -1570,6 +1585,19 @@ namespace CtsAgent
                     )) {
                         Log.LogInfo("[CTS Agent] " + line);
                     }
+                    _statusDirty = true;
+                }
+                break;
+                case "debugTapProbe": {
+                    // 【验证专用】活动币种「点击器类型 → Cry 槽位」映射探针。
+                    // 1) 列出场景里所有 TapEmptySpace 实例（type / defaultType / allowTap / 对象路径 / 场景）；
+                    // 2) value 含 fire 时，对四种 ClickerType 各触发一次游戏自己的
+                    //    TapEmptySpace.ExecuteTriggerBackgroundTap（与插件生产点击同一入口），
+                    //    用 bank 前后差值打印「这个点击器类型实际往哪个 Cry 槽位入账」。
+                    // 用法：debugTapProbe（只列实例） / debugTapProbe fire（列 + 四种各点一次）
+                    //       / debugTapProbe fire:Sci,Dino（只点指定类型）
+                    // 只用于验收；fire 会真的入账一笔点击收入（量级 = 一次点击），不碰存档。
+                    foreach (string line in TapProbe(cmd.Value)) Log.LogInfo("[CTS Agent] " + line);
                     _statusDirty = true;
                 }
                 break;

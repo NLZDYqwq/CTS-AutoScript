@@ -200,8 +200,9 @@ namespace CtsAgent
         }
         /// <summary>
         /// 一次采样 bank 的 a/b/e/f 四个槽位（顺序同 <see cref="BankKeys"/>）。
-        /// 单次点击的收益确认必须同时看这四个槽位：游戏在「事件场景」下会互换
-        /// Dino/Sci 与 e/f 的对应关系（见 TapClasses.cs:648-671），写死单一槽位会误判。
+        /// 单次点击的收益确认必须同时看这四个槽位：活动场景里点击器 Sci/Dino 的入账槽位会对调
+        /// （out_TapEmptySpace.ExecuteTriggerBackgroundTap：活动里 Sci→f、Dino→e；非活动 Sci→e、Dino→f），
+        /// 写死单一槽位会误判。详见 <see cref="CurrencyTable.ClickerNameForTarget"/>。
         /// </summary>
         private static void ReadAllBanks(out double[] values)        {
             values = new double[BankKeys.Length];
@@ -231,9 +232,10 @@ namespace CtsAgent
             return false;
         }
         /// <summary>
-        /// 某个点击目标所对应的 bank 槽位字母（用于状态回报里显示「该货币当前量级」）。
-        /// 槽位由 TapEmptySpace.DoCurrencyHelper 决定，**不随模拟变化**：EVO→a / IDEA→b / SCI→e / DINO→f。
-        /// 旧实现在事件场景把 sci/dino 对调成 f/e，与游戏不符，已按 <see cref="CurrencyTable"/> 口径修正。
+        /// 某个点击目标对应的**币种** bank 槽位字母（用于状态回报里显示「该货币当前量级」）。
+        /// 币种槽位由 TapEmptySpace.DoCurrencyHelper 决定，**不随模拟变化**：EVO→a / IDEA→b / SCI→e / DINO→f。
+        /// 注意与「点击器类型」区分：活动场景里，为了把点击入账到第 3 币（槽 e）要发 ClickerType.Dino，
+        /// 但这不改变第 3 币的槽位仍是 e（见 <see cref="CurrencyTable.ClickerNameForTarget"/>）。
         /// </summary>
         private static string BankSlotOfTarget(string target)        {
             string slot;
@@ -307,7 +309,10 @@ namespace CtsAgent
         /// debugCurrency 的输出（只读）：一行诊断，形如
         /// 货币诊断：仿真 主进化(main) · 数量 2 · 适用 evo,idea · evo=熵(a,1.61e168) idea=想法(b,2.57e152) sci=—(e,—) dino=—(f,—)
         /// 取不到量级写 —，不适用的目标名写 —。
-        /// 行尾追加「· 回落 N 个(evo,dino)」：这些槽位的名字是插件自造的（游戏没给真名）。
+        /// 行尾追加「· 本次点击 → 目标(ClickerType.xxx→Cry.slot) · 实测入账=Cry.slot · 点击器换位=是/否」，
+        /// 用来核对「目标 → 点击器类型 → 实际入账槽位 → 该币种槽位」四处是否同一币种
+        /// （活动场景 Sci/Dino 点击器会对调，见 <see cref="CurrencyTable.ClickerNameForTarget"/>）。
+        /// 以及「· 回落 N 个(evo,dino)」：这些槽位的名字是插件自造的（游戏没给真名）。
         /// </summary>
         private string DiagnoseCurrency()        {
             string sim = _simType ?? "";
@@ -327,8 +332,24 @@ namespace CtsAgent
                 string level = FormatLog10(ReadBankSlotLog10(slot));
                 sb.Append(target).Append('=').Append(ok ? name : "—") .Append('(').Append(slot).Append(',') .Append(level.Length > 0 ? level : "—").Append(") ");
             }
-            // 本次实际会点的目标：兜底（所选目标都不适用）时能一眼看出来点了哪个货币。
-            sb.Append("· 本次点击 → ").Append(CurrentTapTarget());
+            // 本次实际会点的目标 + 会发的点击器类型 + 预期入账槽位：三者一起显示，
+            // 活动场景里能一眼看出「点的目标」和「游戏实际入账的 Cry 槽位」是否同一币种。
+            string curTarget = CurrentTapTarget();
+            sb.Append("· 本次点击 → ").Append(curTarget);
+            if (curTarget.Length > 0) {
+                string clicker = CurrencyTable.ClickerNameForTarget(curTarget);
+                if (clicker.Length > 0) {
+                    sb.Append("(ClickerType.").Append(clicker)
+                      .Append("→Cry.").Append(BankSlotOfTarget(curTarget)).Append(')');
+                }
+                string measured;
+                if (string.Equals(_tapSlotSim, _simType, StringComparison.Ordinal)
+                    && _tapSlotByTarget.TryGetValue(curTarget, out measured)) {
+                    sb.Append(" · 实测入账=Cry.").Append(measured);
+                }
+            }
+            // 活动场景 Sci/Dino 点击器对调（游戏口径）：显示出来便于核对第 3 币点击映射。
+            sb.Append(" · 点击器换位=").Append(CurrencyTable.SciDinoClickersSwapped() ? "是(Sci↔Dino)" : "否");
             // 行尾追加：哪些目标用的是自造名（游戏没给真名），避免把自造名当成游戏真名。
             sb.Append(" · 回落 ").Append(CurrencyTable.DescribeFallback());
             return sb.ToString().TrimEnd();
@@ -844,6 +865,20 @@ namespace CtsAgent
             }
         }
         private static TapEmptySpace.ClickerType TargetToClickerType(string target)        {
+            // ★ 不能按目标名直接同名映射：游戏在活动场景里把 Sci/Dino 两种点击器的入账槽位对调
+            //   （out_TapEmptySpace.ExecuteTriggerBackgroundTap，EventController.instance 非空时
+            //    Sci→cry.f、Dino→cry.e）。第 3 币种（sci 目标）的槽位是 e，所以活动里「点第 3 币」
+            //   必须发 ClickerType.Dino，否则点击会落到活动里不存在的 f 槽（真机：f 涨、e 冻结）。
+            //   换位规则由 CurrencyTable 统一给出（与 debugCurrency 显示同一口径）。
+            string name = CurrencyTable.ClickerNameForTarget(target);
+            switch (name) {
+                case "Evolution": return TapEmptySpace.ClickerType.Evolution;
+                case "Idea": return TapEmptySpace.ClickerType.Idea;
+                case "Sci": return TapEmptySpace.ClickerType.Sci;
+                case "Dino": return TapEmptySpace.ClickerType.Dino;
+            }
+            // 兜底：CurrencyTable 反射全失败时仍给出恒定映射（旧行为；活动场景会点错币种，
+            // 但 debugCurrency 的「点击器换位」字段会显示兜底状态）。
             switch (target) {
                 case "idea": return TapEmptySpace.ClickerType.Idea;
                 case "sci": return TapEmptySpace.ClickerType.Sci;
