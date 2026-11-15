@@ -1002,6 +1002,46 @@ namespace CtsAgent
                     _statusDirty = true;
                 }
                 break;
+                case "debugPredictReselect": {
+                    // ★ 验收/排障专用，不是产品配置项：运行时开关「升级后让系统推荐立即生效」。
+                    // 默认开（产品行为 = 常开：AutoPredict.ReselectAfterPromote 默认 true）；
+                    // 置 0 退回旧行为（只调 RunPredictionMatrixAutomation 重算 —— 当前游戏版本下该调用
+                    // 改不了目标，见 AutoPredict.ApplyPromotionRecommendation 注释）。用于同一份 dll 做 A/B 取证。
+                    if (_autoPredict == null) {
+                        cmd.Error = "预测矩阵未初始化";
+                        break;
+                    }
+                    bool reselect;
+                    string reselectRaw = (cmd.Value ?? "").Trim().ToLowerInvariant();
+                    if (reselectRaw == "on") reselect = true;
+                    else if (reselectRaw == "off") reselect = false;
+                    else if (!cmd.TryGetBool(out reselect)) {
+                        cmd.Error = "debugPredictReselect 缺少数值字段 value（1/true/on 或 0/false/off）";
+                        break;
+                    }
+                    _autoPredict.ReselectAfterPromote = reselect;
+                    _statusDirty = true;
+                    Log.LogInfo("[CTS Agent] 预测矩阵 · 升级后立即让推荐生效 = " + reselect +
+                                "（验收/排障开关；默认开，产品行为等同常开）");
+                }
+                break;
+                case "debugPredictAdvance": {
+                    // ★ 验收/排障专用：用游戏自己的 PredictionMatrixResearchManager.AdvanceActiveResearch
+                    // 把「当前活动研究」推进到满级（真实完成研究等级并写存档），用来构造
+                    // 「某单位刚满级可强化 + 另一个单位在跑」的现场。value = 秒数（省略 = 自动算到当前单位满级）。
+                    if (_autoPredict == null) {
+                        cmd.Error = "预测矩阵未初始化";
+                        break;
+                    }
+                    double advanceSeconds = 0;
+                    if (!string.IsNullOrEmpty(cmd.Value)) {
+                        double.TryParse(cmd.Value.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture,
+                            out advanceSeconds);
+                    }
+                    Log.LogInfo("[CTS Agent] " + _autoPredict.DebugAdvance(advanceSeconds));
+                    _statusDirty = true;
+                }
+                break;
                 case "setEventPush": {
                     // 与 setFunction 等价，只是少打一层 id：value 接受 1/0、true/false、on/off。
                     bool on;

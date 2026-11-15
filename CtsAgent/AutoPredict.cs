@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 using System.Text;
@@ -29,6 +30,9 @@ namespace CtsAgent
     /// 2) Tick：Enabled 时每 0.5 秒 EnsureHosted + 刷新读数；每 1 秒把开关重新置 true
     ///    （游戏换场景 / 重启后组件可能掉状态）。Enabled 变 false 时把开关置 false 一次。
     /// 3) RunOnce：反射调私有 RunPredictionMatrixAutomation() 跑一步，给「立即执行」和测试用。
+    /// 4) PromoteReadyUnits：每 0.5 秒扫一遍「已满级可强化」的单位直接 TryPromote（不等游戏推荐排期）；
+    ///    本轮升级过时，用游戏自带的 takeControl 推荐评估 + 公开切换入口让「升级后的推荐」立刻生效
+    ///    （不这么做的话，游戏的自动化要等当前矩阵做完一级才允许换目标 —— 见 ApplyPromotionRecommendation）。
     ///
     /// ── 安全 ──
     /// 全反射实现，不 using 任何游戏类型（游戏更新改名也只是这段功能失效，不会让插件加载失败）。
@@ -84,6 +88,20 @@ namespace CtsAgent
         public double Speed;
         /// <summary>本插件「满级就直接升级」通道累计触发的强化次数。</summary>
         public int Promotions;
+        /// <summary>
+        /// 升级后「让游戏推荐立即生效」的开关。默认 true（产品行为 = 常开）。
+        /// 验收/排障专用：下方 debugPredictReselect 命令可在运行时置 false，退回旧行为
+        /// （只调 RunPredictionMatrixAutomation 重算 —— 当前游戏版本下改不了目标，见该方法注释）。
+        /// 若要转成正式用户配置，需要在 Plugin.cs 的 Config.Bind 里加 AutoPredict/ReselectAfterPromote，
+        /// 并在 ApplyAutoPredictConfig() 里灌进来。
+        /// </summary>
+        public bool ReselectAfterPromote = true;
+        /// <summary>升级后「让游戏推荐立即生效」通道累计成功切换研究目标的次数。</summary>
+        public int Reselects;
+        /// <summary>最近一次升级后立即切换目标的结果（如「21:35:04 已切到 想法」）；空 = 还没切过。</summary>
+        public string LastReselect = "";
+        /// <summary>最近一次直接升级的时间与单位（如「21:35:04 想法 → Lv0/20」）；空 = 还没升级过。</summary>
+        public string LastPromote = "";
         /// <summary>升级后触发推荐重算的累计次数（一个扫描周期内最多 +1，不论这一轮升了几个单位）。</summary>
         public int RecalcAfterPromote;
         /// <summary>最近一次重算结果，含时间（如「21:35:04 已重算」）；空 = 还没重算过。</summary>
@@ -100,6 +118,8 @@ namespace CtsAgent
         private bool _enabledSeen;
         private bool _takeoverLogged;
         private float _promoteTimer = PromoteScanSeconds;
+        /// <summary>本轮扫描成功升级的时刻（Time.realtimeSinceStartup），给「升级后+0.00 秒就切换」取证用。</summary>
+        private float _lastPromoteAt = -1f;
 
         public AutoPredict(ManualLogSource log)
         {
@@ -392,9 +412,13 @@ namespace CtsAgent
         /// 扫一遍预测矩阵的每个单位：研究等级已经顶到上限（面板进度满 = IsPromotionReady）就立刻 TryPromote，
         /// 不等游戏推荐算法挑时机（它为了收益可能把 Refine 压后）。
         ///
-        /// 只要本帧发生过任何一次成功升级，就在整轮扫描结束后重算一次推荐（推荐是按升级前的等级算出来的，
-        /// 升级完不重算会让系统继续押着刚升完的那个矩阵，白白压后下一个目标几小时）。
-        /// 这里用 promoted 标志位把「升级循环」与「重算」分开：一次扫出 5 个可升级单位也只重算 1 次。
+        /// 只要本轮发生过任何一次成功升级，就在整轮扫描结束后做两件事：
+        /// 1) 先用游戏自带的 takeControl 推荐评估 + 公开切换入口，让「升级后的推荐」立即生效
+        ///    （<see cref="ApplyPromotionRecommendation"/>）。不这么做的话，游戏的自动化要等当前矩阵
+        ///    做完一级才允许换目标，刚升级完的矩阵会白等几小时才被研究。
+        /// 2) 再保留原有的一次 <see cref="RecalculateRecommendation"/>（维持既有行为与计数器；
+        ///    该调用本身在当前游戏版本下改不了目标，原因见 ApplyPromotionRecommendation 注释）。
+        /// 用 promoted 标志位把「升级循环」与「重算 / 切换」分开：一次扫出 5 个可升级单位也只处理 1 次。
         /// </summary>
         private void PromoteReadyUnits()
         {
@@ -406,7 +430,8 @@ namespace CtsAgent
                 Type unitType = TypeOf("PredictionMatrixUnitType");
                 if (unitType == null) return;
 
-                bool promoted = false;   // 本轮扫描是否至少成功升级过一个单位（决定扫描后是否重算推荐）
+                bool promoted = false;   // 本轮扫描是否至少成功升级过一个单位（决定扫描后是否重算/切换）
+                List<object> promotedUnits = null;   // 本轮刚升级的单位（决定「推荐立即生效」要不要动游戏目标）
 
                 Array values = Enum.GetValues(unitType);
                 for (int i = 0; i < values.Length; i++)
@@ -424,22 +449,41 @@ namespace CtsAgent
 
                     promoted = true;
                     Promotions++;
+                    _lastPromoteAt = Time.realtimeSinceStartup;
                     string name = UnitName(manager, unit);
                     if (string.IsNullOrEmpty(name)) name = unit.ToString();
+                    LastPromote = DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture) +
+                                  " " + name + " → Lv" + level + "/" + max;
+                    if (promotedUnits == null) promotedUnits = new List<object>(2);
+                    promotedUnits.Add(unit);
                     LogInfo("预测矩阵 → 直接升级：" + name + " Lv" + level + "/" + max +
                             " 已满 · 已强化到下一阶段（本插件累计 " + Promotions + " 次）");
                     RefreshState();
                 }
 
-                // 整轮扫描结束、循环外：本轮升过级才重算一次推荐（不在循环里每升一级调一次）。
-                if (promoted) RecalculateRecommendation();
+                // 整轮扫描结束、循环外：本轮升过级才处理一次（不在循环里每升一级调一次）。
+                if (promoted)
+                {
+                    // 关键修复：让「升级后的系统推荐」立即落地，不等当前矩阵做完一级。
+                    if (ReselectAfterPromote) ApplyPromotionRecommendation(promotedUnits);
+                    // 保留原有的一次重算（计数器 / 自动化上下文照旧；它本身改不了目标）。
+                    RecalculateRecommendation();
+                }
             }
             catch { }
         }
 
         /// <summary>
-        /// 让游戏按「升级后的现状」重新算一遍推荐：反射调私有 RunPredictionMatrixAutomation()（0 参数）。
-        /// 升级本身不受重算影响 —— 失败只节流告警一次，绝不外抛。
+        /// 让游戏自动化「走一步」：反射调私有 RunPredictionMatrixAutomation()（0 参数）。
+        ///
+        /// ⚠ 当前游戏版本（2026-11-11）的反编译证实：这个入口不是「重新挑目标」的入口，而是自动化的一次 tick：
+        ///   RunPredictionMatrixAutomation → PredictionMatrixRecommendation.Evaluate
+        ///   → ForAutomation → 建议动作 switch。
+        /// ForAutomation 有防打断门控：当前活动研究还没「完成一级」（ObservedCompletedLevels 没涨）时，
+        /// 任何换目标的建议都会被压成 ContinueResearch，而 switch 里 ContinueResearch 是空操作。
+        /// 所以只有当「当前研究刚好完成一级 / 当前没有在跑的研究 / 当前目标可强化」时它才会真正换目标；
+        /// 升级后调用它并不能把正在跑的矩阵换掉 —— 真正让推荐立即生效的是 ApplyPromotionRecommendation()。
+        /// 这里保留调用只为维持既有行为（每轮扫描最多 1 次、失败只节流告警、RecalcAfterPromote 计数照旧）。
         /// </summary>
         private void RecalculateRecommendation()
         {
@@ -486,6 +530,287 @@ namespace CtsAgent
             {
                 WarnThrottled("recalc", "预测矩阵 → 升级后重算推荐失败：" + e.Message);
             }
+        }
+
+        // ================= 升级后让系统推荐立即生效（修「切走要等当前矩阵做完」） =================
+
+        /// <summary>
+        /// 升级后让「系统推荐」立即落地（这是修「自动升级后要等当前矩阵做完一级才换目标」的关键）。
+        ///
+        /// ── 为什么只调 RunPredictionMatrixAutomation 不够（当前游戏版本 2026-11-11 反编译） ──
+        /// 那个入口是「自动化的一个 tick」：
+        ///   TuningAutomation_PredictionMatrix.RunPredictionMatrixAutomation()
+        ///   → PredictionMatrixRecommendation.Evaluate(snapshot, schedulingContext)
+        ///   → ForAutomation(state, EvaluateSuggestion(state), context, takeControl:false)。
+        /// ForAutomation 有防打断门控：当前活动研究还没「完成一级」（ObservedCompletedLevels 没涨）时，
+        /// 建议里的换目标会被压成 ContinueResearch，而 switch 里 ContinueResearch 是空操作。
+        /// 因此旧的重算调用在「另一个矩阵正在跑」时什么都不改 —— 必须等那个矩阵做完一级才放行
+        /// （一级可能就是几小时）。这就是用户报的「升级后要等好几个小时才补上」。
+        ///
+        /// ── 这里怎么做 ──
+        /// 1) 用游戏自带的 PredictionMatrixRecommendation.Evaluate(snapshot, context, takeControl:true) 取一次
+        ///    「不受该门控影响」的推荐（takeControl 是游戏自己给自动化留的强制接管开关，游戏原代码里
+        ///    RunPredictionMatrixAutomation 调 Evaluate 时用的是默认 false）。推荐本身仍由游戏自己的
+        ///    PredictionMatrixGoalPlanner 计算，插件不自己写推荐规则。
+        /// 2) 只在「推荐动作 = StartResearch、推荐单位就是本轮刚升级完的单位、且它不是当前在跑的目标」时，
+        ///    用游戏自己的公开切换入口 PredictionMatrixResearchManager.TryStartResearch(unit) 切换。
+        ///    该入口内部先 PauseActiveResearch(旧单位)：把已积累进度写回旧单位 ItemInfo.progress 再清状态，
+        ///    之后才为新单位起 horizon_research_timer —— 不扣资源、不重置旧单位进度（不丢存档级数据）。
+        /// 3) 其它建议（ContinueResearch / Refine / ClaimHolders / None）一律不动游戏状态，交回游戏的
+        ///    0.25 秒自动化循环处理。
+        /// 全程 try/catch：失败只节流告警，绝不影响升级本身。
+        /// </summary>
+        private void ApplyPromotionRecommendation(List<object> promotedUnits)
+        {
+            try
+            {
+                if (promotedUnits == null || promotedUnits.Count == 0) return;
+
+                object manager = GetManager();
+                object matrix = GetPredictionMatrix();
+                if (manager == null || matrix == null) return;
+
+                object recommendation = EvaluateGameRecommendation(matrix, manager);
+                if (recommendation == null) return;
+
+                string action = ReadString(recommendation, "Action");
+                object unit = ReadMember(recommendation, "Unit");
+                if (string.IsNullOrEmpty(action) || unit == null) return;
+                if (action != "StartResearch")
+                {
+                    // 不是「升级后推荐改目标」的场景（ContinueResearch/Refine/ClaimHolders/None）：不动游戏。
+                    return;
+                }
+                if (!ContainsUnit(promotedUnits, unit)) return;
+
+                object active = ReadMember(manager, "ActiveResearch");
+                if (active != null && Equals(active, unit))
+                {
+                    // 推荐的就是正在跑的目标，无需切换。
+                    return;
+                }
+
+                // 切换前先记下旧目标的累计进度（作者口径秒数），切换后再读一次，用于证明「不丢进度」。
+                double oldProgress = active == null ? 0.0
+                    : ToDouble(InvokeInstance(manager, "GetCurrentCompletedResearchWork", 1, active));
+                double oldTarget = active == null ? 0.0
+                    : ToDouble(InvokeInstance(manager, "GetCurrentResearchWorkTarget", 1, active));
+
+                if (!ToBool(InvokeInstance(manager, "TryStartResearch", 1, unit)))
+                {
+                    WarnThrottled("reselect_fail",
+                        "预测矩阵 → 升级后立即改目标失败：游戏拒绝 TryStartResearch（" +
+                        UnitLabel(manager, unit) + "），已交回游戏自动化");
+                    return;
+                }
+
+                Reselects++;
+                string name = UnitLabel(manager, unit);
+                string from = active == null ? "原本无在跑" : ("旧目标 " + UnitLabel(manager, active));
+                LastReselect = DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture) +
+                               " 已切到 " + name;
+
+                // 进度不丢的实证：切换后旧目标的累计进度应保持不变（允许 0.5 秒浮点/采样误差）。
+                string progressText = "";
+                if (active != null)
+                {
+                    double after = ToDouble(InvokeInstance(manager, "GetCurrentCompletedResearchWork", 1, active));
+                    string verdict = Math.Abs(after - oldProgress) <= 0.5 ? "未丢" : "⚠疑似丢失";
+                    progressText = " · 旧目标进度 " + Num(oldProgress) + "/" + Num(oldTarget) +
+                                   " 秒 → 切换后 " + Num(after) + " 秒（" + verdict + "）";
+                    if (verdict != "未丢")
+                    {
+                        WarnThrottled("reselect_progress",
+                            "预测矩阵 → 升级后切换目标后旧目标进度不一致：" + from + " " +
+                            Num(oldProgress) + " → " + Num(after) + " 秒");
+                    }
+                }
+
+                float elapsed = _lastPromoteAt >= 0f ? (Time.realtimeSinceStartup - _lastPromoteAt) : -1f;
+                string elapsedText = elapsed >= 0f
+                    ? "（升级后 +" + elapsed.ToString("0.00", CultureInfo.InvariantCulture) + " 秒，同一轮扫描内）"
+                    : "";
+                LogInfo("预测矩阵 → 升级后立即改研究目标：" + from + " → " + name + elapsedText +
+                        progressText + " · 累计 " + Reselects + " 次");
+                RefreshState();
+            }
+            catch (Exception e)
+            {
+                WarnThrottled("reselect", "预测矩阵 → 升级后立即改目标失败：" + e.Message);
+            }
+        }
+
+        /// <summary>
+        /// 用游戏自己的推荐算法算一次「现在该干什么」，取「不受 ForAutomation 反抖门控」的版本。
+        /// 优先 PredictionMatrixRecommendation.Evaluate(snapshot, context, takeControl:true)；
+        /// 该重载不存在（旧版本游戏）时退回 EvaluateSuggestion(snapshot)。
+        /// 只读（不改游戏状态/不扣资源），失败只节流告警并返回 null。
+        /// </summary>
+        private object EvaluateGameRecommendation(object matrix, object manager)
+        {
+            Type snapshotType = TypeOf("PredictionMatrixRecommendationSnapshot");
+            Type recoType = TypeOf("PredictionMatrixRecommendation");
+            if (snapshotType == null || recoType == null)
+            {
+                WarnThrottled("reco_type",
+                    "预测矩阵 → 未找到游戏的推荐类型（PredictionMatrixRecommendation/Snapshot），升级后不强制换目标");
+                return null;
+            }
+
+            object snapshot;
+            try { snapshot = Activator.CreateInstance(snapshotType); }
+            catch (Exception e)
+            {
+                WarnThrottled("reco_new", "预测矩阵 → 创建推荐快照失败：" + e.Message);
+                return null;
+            }
+            if (snapshot == null) return null;
+
+            MethodInfo capture = FindMethod(snapshotType, "Capture", 2);
+            if (capture == null)
+            {
+                WarnThrottled("reco_capture",
+                    "预测矩阵 → 未找到推荐快照 Capture(matrix, manager)（游戏版本可能已改），升级后不强制换目标");
+                return null;
+            }
+            Invoke(capture, snapshot, new object[] { matrix, manager });
+            if (!ToBool(ReadMember(snapshot, "IsReady")))
+            {
+                WarnThrottled("reco_ready",
+                    "预测矩阵 → 游戏推荐快照未就绪（主模拟/存档尚未绑定），升级后不强制换目标");
+                return null;
+            }
+
+            MethodInfo eval = FindMethod(recoType, "Evaluate", 3);
+            if (eval != null)
+            {
+                Type contextType = TypeOf("PredictionMatrixSchedulingContext");
+                object context = null;
+                if (contextType != null)
+                {
+                    try { context = Activator.CreateInstance(contextType); }
+                    catch { }
+                }
+                if (context != null)
+                {
+                    object rec = InvokeStatic(eval, new object[] { snapshot, context, true }, "reco_eval");
+                    if (rec != null) return rec;
+                }
+            }
+
+            MethodInfo suggestion = FindMethod(recoType, "EvaluateSuggestion", 1);
+            if (suggestion != null)
+            {
+                object rec = InvokeStatic(suggestion, new object[] { snapshot }, "reco_suggest");
+                if (rec != null) return rec;
+            }
+
+            WarnThrottled("reco_entry",
+                "预测矩阵 → 未找到游戏的推荐评估入口（Evaluate / EvaluateSuggestion），升级后不强制换目标");
+            return null;
+        }
+
+        /// <summary>反射调静态方法；失败只节流告警，返回 null。</summary>
+        private object InvokeStatic(MethodInfo m, object[] args, string reason)
+        {
+            if (m == null) return null;
+            try { return m.Invoke(null, args); }
+            catch (TargetInvocationException tie)
+            {
+                WarnThrottled(reason, "预测矩阵 → 调游戏推荐评估失败：" +
+                    (tie.InnerException != null ? tie.InnerException.Message : tie.Message));
+                return null;
+            }
+            catch (Exception e)
+            {
+                WarnThrottled(reason, "预测矩阵 → 调游戏推荐评估失败：" + e.Message);
+                return null;
+            }
+        }
+
+        /// <summary>枚举值/对象是否在列表里（boxed enum 走 Equals 值相等）。</summary>
+        private static bool ContainsUnit(List<object> units, object unit)
+        {
+            if (units == null || unit == null) return false;
+            for (int i = 0; i < units.Count; i++)
+            {
+                if (Equals(units[i], unit)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>单位显示名：ItemInfo.DisplayName → Name → 枚举名。</summary>
+        private string UnitLabel(object manager, object unit)
+        {
+            if (unit == null) return "未知";
+            string name = UnitName(manager, unit);
+            return string.IsNullOrEmpty(name) ? unit.ToString() : name;
+        }
+
+        // ================= 验收辅助（debugPredictAdvance，仅测试用） =================
+
+        /// <summary>
+        /// 仅验收/排障用（对应桌面命令 debugPredictAdvance）：用游戏自己的
+        /// PredictionMatrixResearchManager.AdvanceActiveResearch(seconds) 把「当前活动研究」推进到满级
+        /// （游戏自己的时间跳跃入口，会真实完成研究等级并写存档），用来在真机上构造
+        /// 「某单位刚满级可强化 + 另一个单位在跑」的现场做 A/B 取证。
+        /// seconds &lt;= 0 时自动算到当前单位满级（+5 秒余量）。失败只节流告警并返回说明，不外抛。
+        /// </summary>
+        public string DebugAdvance(double seconds)
+        {
+            try
+            {
+                object manager = GetManager();
+                if (manager == null) return "预测矩阵：manager 未就位（主模拟可能还没加载完）";
+                RefreshState();
+
+                object active = ReadMember(manager, "ActiveResearch");
+                if (active == null) return "预测矩阵：当前没有在跑的研究，无法推进（" + Describe() + "）";
+                string before = UnitLabel(manager, active) + " Lv" + Level + "/" + MaxLevel;
+
+                double advance = seconds;
+                if (advance <= 0.0)
+                {
+                    TimeSpan toMax = ToTimeSpan(InvokeInstance(manager, "GetActiveResearchTimeToMaximum", 0, null));
+                    if (toMax <= TimeSpan.Zero || toMax == TimeSpan.MaxValue || toMax.TotalSeconds > 1.0e9)
+                    {
+                        return "预测矩阵：剩余时间估算不可用（" + before + "），请显式传入要推进的秒数";
+                    }
+                    advance = toMax.TotalSeconds + 5.0;
+                }
+                if (advance > 86400.0 * 30.0) advance = 86400.0 * 30.0;
+
+                int levels = ToInt(InvokeInstance(manager, "AdvanceActiveResearch", 1, advance));
+                RefreshState();
+                string after = string.IsNullOrEmpty(Unit) ? "当前无在跑（等游戏自动化选下一个）" : (Unit + " Lv" + Level + "/" + MaxLevel);
+                string text = "预测矩阵验收：推进 " + Num(advance) + " 秒 → 完成 " + levels +
+                              " 级；" + before + " → " + after;
+                LogInfo(text);
+                return text;
+            }
+            catch (Exception e)
+            {
+                WarnThrottled("advance", "预测矩阵验收推进失败：" + e.Message);
+                return "预测矩阵验收推进失败：" + e.Message;
+            }
+        }
+
+        /// <summary>TimeSpan 读取：拿不到就返回 Zero。</summary>
+        private static TimeSpan ToTimeSpan(object v)
+        {
+            if (v is TimeSpan) return (TimeSpan)v;
+            return TimeSpan.Zero;
+        }
+
+        /// <summary>秒数 → 「x 分 y 秒 / x 小时 y 分」可读文本。</summary>
+        private static string TimeText(TimeSpan t)
+        {
+            if (t == TimeSpan.MaxValue) return "无法估算";
+            double sec = t.TotalSeconds;
+            if (sec < 0) sec = 0;
+            if (sec < 90) return sec.ToString("0.#", CultureInfo.InvariantCulture) + " 秒";
+            if (sec < 5400) return (sec / 60.0).ToString("0.#", CultureInfo.InvariantCulture) + " 分钟";
+            return (sec / 3600.0).ToString("0.##", CultureInfo.InvariantCulture) + " 小时";
         }
 
         /// <summary>各单位等级 + 是否可升级，诊断用一行。</summary>
@@ -575,7 +900,9 @@ namespace CtsAgent
         public string Describe()
         {
             string recalc = " · 升级后重算=" + RecalcAfterPromote + " 次" +
-                            " · 最近重算=" + (string.IsNullOrEmpty(LastRecalc) ? "无" : LastRecalc);
+                            " · 最近重算=" + (string.IsNullOrEmpty(LastRecalc) ? "无" : LastRecalc) +
+                            " · 升级后立即切换=" + Reselects + " 次" +
+                            " · 最近切换=" + (string.IsNullOrEmpty(LastReselect) ? "无" : LastReselect);
 
             if (string.IsNullOrEmpty(Unit))
             {
@@ -590,7 +917,7 @@ namespace CtsAgent
 
         // ================= 诊断（debugPredict） =================
 
-        /// <summary>一行中文诊断：宿主 / 类型 / 目标 / 等级 / 可升级 / 升级数 / 游戏静态开关态。</summary>
+        /// <summary>一行中文诊断：宿主 / 类型 / 目标 / 等级 / 可升级 / 升级数 / 游戏静态开关态 / 升级后切换情况。</summary>
         public string Diagnose()
         {
             RefreshState();
@@ -613,15 +940,33 @@ namespace CtsAgent
             string unitText = string.IsNullOrEmpty(Unit) ? "无（等待游戏解锁）" : (Unit + " Lv" + Level + "/" + MaxLevel);
             string progressText = (Progress * 100.0).ToString("0", CultureInfo.InvariantCulture) + "%";
 
-            return "预测矩阵诊断 · 开关=" + (Enabled ? "开" : "关") +
+            // 当前目标这一级还要多久：「旧行为要等当前矩阵做完一级」到底要等多久，用这个值取证。
+            string remainingText = "无";
+            try
+            {
+                object manager = GetManager();
+                object active = ReadMember(manager, "ActiveResearch");
+                if (manager != null && active != null)
+                {
+                    remainingText = TimeText(ToTimeSpan(InvokeInstance(manager, "GetRemainingTime", 1, active)));
+                }
+            }
+            catch { }
+
+            return "预测矩阵诊断（" + DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture) + "）" +
+                   " · 开关=" + (Enabled ? "开" : "关") +
                    " · 组件类型=" + typeText + " · 宿主=" + hostText +
                    " · 目标=" + unitText + " · 可升级=" + (PromoteReady ? "是" : "否") +
-                   " · 进度=" + progressText + " · 已完成升级=" + Upgrades +
+                   " · 进度=" + progressText + " · 本级剩余=" + remainingText +
+                   " · 已完成升级=" + Upgrades +
                    " · Holder=" + Holders + " · 速度=" + Num(Speed) +
                    " · 游戏静态开关态=" + staticText +
                    " · 直接升级=" + Promotions + " 次" +
+                   " · 最近升级=" + (string.IsNullOrEmpty(LastPromote) ? "无" : LastPromote) +
                    " · 升级后重算=" + RecalcAfterPromote + " 次" +
                    " · 最近重算=" + (string.IsNullOrEmpty(LastRecalc) ? "无" : LastRecalc) +
+                   " · 升级后立即切换=" + (ReselectAfterPromote ? "开" : "关") + "/" + Reselects + " 次" +
+                   " · 最近切换=" + (string.IsNullOrEmpty(LastReselect) ? "无" : LastReselect) +
                    " · 各单位：" + UnitsText();
         }
 
