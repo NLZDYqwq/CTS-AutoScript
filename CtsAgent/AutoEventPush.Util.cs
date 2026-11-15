@@ -485,6 +485,19 @@ namespace CtsAgent
         //     也绝不为了读一个数去改游戏状态。
         //   · 缓存：按帧缓存（与旧实现同粒度），一帧最多重算一次；同一帧内 CalculateAddedIncome 只调一次
         //     （旧实现四个方法各调一次）。单次快照实测仍远低于 120ms 决策预算。
+        //
+        // 覆盖范围与已知局限（务必按此判断证据强度）：
+        //   · 活动(event) 与 主模拟(main) 两个分支已做**真机**逐槽等价验证：同一帧内
+        //     「只读重算值 vs 游戏 CalTap*Value 的非暴击返回值」Δlog=0（main 四槽 236.7498/242.7176/0/2.0374
+        //     与 event 四槽 3.5268/1.7351/0/0 全部一致），且只读路径调用前后
+        //     bank / TapCount / clickValuePerSec / 进度条 progress·running·dVar4·hasCollected 零变化。
+        //   · Beyond / 恐龙 两个分支目前**只有反编译依据**（out_GameController.cs 的 flag2 / 非 event 非 beyond 路径），
+        //     没有真机实测：自动化进入这两类场景的入口不可靠，本机固定活动（rock）也覆盖不到。
+        //     它们的口径来自 BeyondTapIncomeLog / BeyondCycleLog / ProgressPayoutLog / ConstellationBonusLog，
+        //     若以后真机发现偏差，优先核对这几处的倍率与「加后除 / 逐个除」差异
+        //     （Beyond 是 dVar3 ÷ Σ(>1 倍率)，AdvanceProgressBarSystem 是 dVar3 ÷ 各倍率）。
+        //   · 4 币活动里第 4 槽（f=CalTapDinoValue）的进度条加项是按公式重算的，但本机 rock 活动进度条节点=0，
+        //     该加项当前只会算到 0；有进度条的活动（如 pollen）尚未真机覆盖。
         private static readonly double[] _tapCache = { double.NaN, double.NaN, double.NaN, double.NaN };
         private static int _tapFrame = -1;
         private static object _tapCalc;
