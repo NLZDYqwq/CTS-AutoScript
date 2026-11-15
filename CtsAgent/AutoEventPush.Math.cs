@@ -180,6 +180,30 @@ namespace CtsAgent
         }
 
         /// <summary>
+        /// 候选推演（新入口，路线 A 使用）：把「现在买下 cand」完整落账后，
+        /// 用**本轮统一的计划视界 window** 推演尾部（而不是旧实现里那个「来自别人的基线」的窗口）。
+        /// 与旧入口的差别见 <see cref="RolloutAfterBuyCore"/> 的注释（补 N1 效果/涨价、扣可买次数）。
+        ///
+        /// 旧入口 <see cref="RolloutAfterBuy(int)"/> 保持逐位不变：74 项离线基准、主模拟都靠它。
+        /// </summary>
+        private RolloutResult RolloutAfterBuy(int cand, double window, bool gateExempt)
+        {
+            return RolloutAfterBuyCore(_model, _banks, _income, _remain, _goalCount, cand, window, gateExempt);
+        }
+
+        /// <summary>
+        /// 按统一视界推演当前状态（A 模式的不买分支）：不再自己解窗口，直接复用调用方算好的 T*。
+        /// </summary>
+        private RolloutResult RolloutCurrent(double window, bool gateExempt)
+        {
+            int n = _nodes.Length;
+            Array.Copy(_banks, _banksScratch, 4);
+            Array.Copy(_income, _incomeScratch, 4);
+            Array.Copy(_remain, _remainScratch, n);
+            return RolloutAtHorizon(_model, _banksScratch, _incomeScratch, _remainScratch, _goalCount, window, gateExempt, -1, -1, -1);
+        }
+
+        /// <summary>
         /// 回本收手的门槛（log10 秒）：只有「回本时间 &lt; 剩余待完成总时长」才继续买生成器。
         /// 剩余总时长 = 基准推演用时 - 本次推演已用时间（近似的剩余量，随推演推进单调收缩）。
         /// </summary>
@@ -210,9 +234,26 @@ namespace CtsAgent
         ///   · 否则 costLog 最小的那条最早（并列取下标小的，与原实现一致）。
         /// 只有结果撞上 TimeCap 封顶（&gt;= 12）时才回退到逐条精确比较 —— 也就是「全都不可估算」的极少数场景。
         /// </summary>
+        /// <summary>
+        /// 这个生成器是不是「还欠着开门件数」的必经成本：它有出边（它是某个后继的购买型前置），
+        /// 且那条边还没有满足（have ≤ need）。只有这种生成器在推演里可以豁免回本门槛。
+        /// 判据全部来自现成的 CSR 出边表 + have scratch，不需要新数据。
+        /// </summary>
+        private static bool IsGateStillNeeded(RolloutModel m, int i, double[] have)
+        {
+            if (have == null || m.SuccStart == null || m.SuccNode == null || m.SuccNeed == null) return false;
+            if (i < 0 || i + 1 >= m.SuccStart.Length) return false;
+            int from = m.SuccStart[i], to = m.SuccStart[i + 1];
+            for (int e = from; e < to && e < m.SuccNode.Length; e++)
+            {
+                if (have[e] <= m.SuccNeed[e]) return true;
+            }
+            return false;
+        }
+
         private static int PickEarliest(RolloutModel m, int[] idx, bool[] remaining, int[] repeat, bool gen,
                                         double bankLog, double incomeLog, double genLimitLog,
-                                        int[] unmet, bool[] extOk, out double timeLog)
+                                        int[] unmet, bool[] extOk, double[] have, bool gateExempt, out double timeLog)
         {
             timeLog = double.PositiveInfinity;
             if (idx == null) return -1;
@@ -230,8 +271,14 @@ namespace CtsAgent
                 {
                     if (remaining[i]) continue;
                     if (repeat == null || repeat[i] <= 0) continue;
-                    // 回本收手：回本秒数 = 10^(costLog - unitIncLog)，全程用 log 形式比较，避免 10^x 溢出
-                    if (cost[i] - unit[i] >= genLimitLog) continue;
+                    // 回本收手：回本秒数 = 10^(costLog - unitIncLog)，全程用 log 形式比较，避免 10^x 溢出。
+                    // ★ 开门型豁免（gateExempt=true 时生效）：它还有未满足的购买型前置边 → 是必经成本，
+                    //   不能用回本时间衡量（真机现象：把「必须先把生成器堆够件数才解锁目标」的链挡在门外，
+                    //   推演只能报 TimeCap，决策退化成纯启发式）。够数后恢复普通判据，避免超买。
+                    if (cost[i] - unit[i] >= genLimitLog)
+                    {
+                        if (!(gateExempt && IsGateStillNeeded(m, i, have))) continue;
+                    }
                 }
                 else if (!remaining[i]) continue;
                 double c = cost[i];
@@ -258,7 +305,10 @@ namespace CtsAgent
                 {
                     if (remaining[i]) continue;
                     if (repeat == null || repeat[i] <= 0) continue;
-                    if (cost[i] - unit[i] >= genLimitLog) continue;
+                    if (cost[i] - unit[i] >= genLimitLog)
+                    {
+                        if (!(gateExempt && IsGateStillNeeded(m, i, have))) continue;
+                    }
                 }
                 else if (!remaining[i]) continue;
                 double d = TimeToReachLog(bankLog, incomeLog, cost[i]);
@@ -271,14 +321,14 @@ namespace CtsAgent
         // 重扫某一个槽位的「最早到达」动作（胜者算一次 TimeToReachLog 即可）。
         // 动作池 = 剩余目标 ∪ 值得买的生成器：目标优先（并列时先推进度），生成器必须严格更早到达才顶掉目标。
         private static void ScanSlot(RolloutModel m, int s, double[] banks, double[] income, bool[] remaining, int[] repeat,
-                                     double genLimitLog, int[] unmet, bool[] extOk)
+                                     double genLimitLog, int[] unmet, bool[] extOk, double[] have, bool gateExempt)
         {
             int[] idx = m.SlotNodes[s];
             double bankLog = banks[s];
             double incomeLog = income[s];
             double targetLog, genLog;
-            int target = PickEarliest(m, idx, remaining, repeat, false, bankLog, incomeLog, genLimitLog, unmet, extOk, out targetLog);
-            int gen = PickEarliest(m, idx, remaining, repeat, true, bankLog, incomeLog, genLimitLog, unmet, extOk, out genLog);
+            int target = PickEarliest(m, idx, remaining, repeat, false, bankLog, incomeLog, genLimitLog, unmet, extOk, have, gateExempt, out targetLog);
+            int gen = PickEarliest(m, idx, remaining, repeat, true, bankLog, incomeLog, genLimitLog, unmet, extOk, have, gateExempt, out genLog);
             if (gen >= 0 && genLog < targetLog) { m.BestIdx[s] = gen; m.BestLog[s] = genLog; }
             else { m.BestIdx[s] = target; m.BestLog[s] = targetLog; }
         }
@@ -402,7 +452,7 @@ namespace CtsAgent
             if (genSteps <= 0)
             {
                 // 没有生成器：一步都不多走，结果与改动前逐位一致（回归基线）
-                RolloutResult bare = RolloutCore(m, banks, income, remaining, count, preBoughtGen, false, 0, preBoughtNode);
+                RolloutResult bare = RolloutCore(m, banks, income, remaining, count, preBoughtGen, false, 0, preBoughtNode, false, -1);
                 bare.Baseline = bare.Seconds;
                 return bare;
             }
@@ -416,7 +466,7 @@ namespace CtsAgent
                 Array.Copy(banks, m.BaseBanks, 4);
                 Array.Copy(income, m.BaseIncome, 4);
                 Array.Copy(remaining, m.BaseRemain, n);
-                RolloutResult baseline = RolloutCore(m, m.BaseBanks, m.BaseIncome, m.BaseRemain, count, preBoughtGen, false, 0, preBoughtNode);
+                RolloutResult baseline = RolloutCore(m, m.BaseBanks, m.BaseIncome, m.BaseRemain, count, preBoughtGen, false, 0, preBoughtNode, false, -1);
                 window = baseline.Seconds;
                 computedBaseline = true;
             }
@@ -447,7 +497,7 @@ namespace CtsAgent
                     Array.Copy(banks, iterBanks, 4);
                     Array.Copy(income, iterIncome, 4);
                     Array.Copy(remaining, iterRemain, n);
-                    RolloutResult probe = RolloutCore(m, iterBanks, iterIncome, iterRemain, count, preBoughtGen, true, window, preBoughtNode);
+                    RolloutResult probe = RolloutCore(m, iterBanks, iterIncome, iterRemain, count, preBoughtGen, true, window, preBoughtNode, false, -1);
                     double t = probe.Seconds;
                     if (double.IsNaN(t) || double.IsInfinity(t) || t >= TimeCap) break;
                     if (t < bestT) { bestT = t; bestWindow = window; }
@@ -457,7 +507,7 @@ namespace CtsAgent
                 if (bestT < double.PositiveInfinity) window = bestWindow;
             }
 
-            RolloutResult r = RolloutCore(m, banks, income, remaining, count, preBoughtGen, true, window, preBoughtNode);
+            RolloutResult r = RolloutCore(m, banks, income, remaining, count, preBoughtGen, true, window, preBoughtNode, false, -1);
             r.Baseline = window;
             return r;
         }
@@ -481,14 +531,15 @@ namespace CtsAgent
 
         /// <summary>一次 probe：把调用方状态拷进模型 scratch，再跑 RolloutCore。不分配数组。</summary>
         private static RolloutResult PlanProbe(RolloutModel m, double[] banks, double[] income, bool[] remaining,
-                                               int count, double window, bool allowGen)
+                                               int count, double window, bool allowGen, bool gateExempt)
         {
             int n = m.Count;
             m.EnsureProbeScratch(n);
             Array.Copy(banks, m.ProbeBanks, 4);
             Array.Copy(income, m.ProbeIncome, 4);
             Array.Copy(remaining, m.ProbeRemain, n);
-            return RolloutCore(m, m.ProbeBanks, m.ProbeIncome, m.ProbeRemain, count, -1, allowGen, window, -1);
+            return RolloutCore(m, m.ProbeBanks, m.ProbeIncome, m.ProbeRemain, count, -1, allowGen, window, -1,
+                               allowGen && gateExempt, -1);
         }
 
         /// <summary>
@@ -503,7 +554,8 @@ namespace CtsAgent
         ///   hotWindow —— 上一 tick 的 T*（NaN = 冷启动）。
         /// </summary>
         internal static PlanHorizon SolvePlanHorizon(RolloutModel m, double[] banks, double[] income, bool[] remaining,
-                                                     int count, double simLeft, int maxProbes, double hotWindow)
+                                                     int count, double simLeft, int maxProbes, double hotWindow,
+                                                     bool gateExempt = false)
         {
             PlanHorizon plan = new PlanHorizon();
             plan.Mode = PlanMode.Legacy;
@@ -533,7 +585,7 @@ namespace CtsAgent
             // 0b) 场上没有生成器：纯目标计划就是唯一策略，一步到位
             if (GenStepAllowance(m, m.Count) <= 0)
             {
-                RolloutResult solo = PlanProbe(m, banks, income, remaining, count, 0, false);
+                RolloutResult solo = PlanProbe(m, banks, income, remaining, count, 0, false, false);
                 plan.Probes = 1;
                 plan.Baseline = solo.Seconds;
                 plan.Window = solo.Seconds;
@@ -546,7 +598,7 @@ namespace CtsAgent
             }
 
             // 1) 基线：一件生成器都不买、纯攒钱买完目标（也是 H=∞ 时「不投资」的可行见证）
-            RolloutResult baseline = PlanProbe(m, banks, income, remaining, count, 0, false);
+            RolloutResult baseline = PlanProbe(m, banks, income, remaining, count, 0, false, false);
             int probes = 1;
             double bestNoGen = baseline.Seconds;
             plan.Baseline = bestNoGen;
@@ -555,7 +607,7 @@ namespace CtsAgent
             if (!double.IsNaN(simLeft) && !double.IsInfinity(simLeft) && simLeft > 1.0)
             {
                 // 2) 截止可行性：先判「活动剩余 H 内到底能不能清完」——这是 A/B 模式的分水岭
-                RolloutResult atH = PlanProbe(m, banks, income, remaining, count, simLeft, true);
+                RolloutResult atH = PlanProbe(m, banks, income, remaining, count, simLeft, true, gateExempt);
                 probes++;
                 plan.Bought = atH.Bought;
                 plan.Left = atH.Left;
@@ -599,7 +651,7 @@ namespace CtsAgent
                 if (hw >= hi) hw = hi * 0.999;                 // 已知 hi 可行，再往 hi 上方探没有意义
                 if (hw > lo * 1.02)
                 {
-                    RolloutResult rh = PlanProbe(m, banks, income, remaining, count, hw, true);
+                    RolloutResult rh = PlanProbe(m, banks, income, remaining, count, hw, true, gateExempt);
                     probes++;
                     bool hwFeasible = rh.Estimable && rh.Seconds <= hw;
                     if (hwFeasible) { hi = hw; hiFinish = rh.Seconds; plan.Bought = rh.Bought; plan.Left = rh.Left; }
@@ -608,7 +660,7 @@ namespace CtsAgent
                     double hw2 = hwFeasible ? hw * 0.5 : Math.Min(hw * 2.0, hi);
                     if (probes < maxProbes && hw2 > lo * 1.02 && hw2 < hi * 0.999)
                     {
-                        RolloutResult rh2 = PlanProbe(m, banks, income, remaining, count, hw2, true);
+                        RolloutResult rh2 = PlanProbe(m, banks, income, remaining, count, hw2, true, gateExempt);
                         probes++;
                         if (rh2.Estimable && rh2.Seconds <= hw2) { hi = hw2; hiFinish = rh2.Seconds; plan.Bought = rh2.Bought; plan.Left = rh2.Left; }
                         else lo = hw2;
@@ -624,7 +676,7 @@ namespace CtsAgent
                 double span = Math.Log10(hi) - Math.Log10(lo);
                 if (span <= epsLog) break;
                 double mid = Math.Pow(10.0, (Math.Log10(lo) + Math.Log10(hi)) * 0.5);
-                RolloutResult r = PlanProbe(m, banks, income, remaining, count, mid, true);
+                RolloutResult r = PlanProbe(m, banks, income, remaining, count, mid, true, gateExempt);
                 probes++;
                 if (r.Estimable && r.Seconds <= mid)
                 {
@@ -662,17 +714,77 @@ namespace CtsAgent
         /// 按指定视界推演当前状态（A 模式 <see cref="RolloutCurrent"/> 的替代入口）：
         /// 直接 RolloutCore(allowGen:true, window) —— 与候选尾部、生成器准入共用同一个窗口，
         /// 于是「准入 / 推演尾部 / 候选比较」三套口径自动合一。
+        /// gateExempt = true 时启用「开门型生成器豁免回本门槛」（S1 起的新入口才启用，旧入口一律 false）。
         /// </summary>
-        private static RolloutResult RolloutAtHorizon(RolloutModel m, double[] banks, double[] income, bool[] remaining,
-                                                      int count, double window)
+        internal static RolloutResult RolloutAtHorizon(RolloutModel m, double[] banks, double[] income, bool[] remaining,
+                                                       int count, double window, bool gateExempt,
+                                                       int preBoughtGen, int preBoughtNode, int preBoughtCostNode)
         {
-            RolloutResult r = RolloutCore(m, banks, income, remaining, count, -1, true, window, -1);
+            RolloutResult r = RolloutCore(m, banks, income, remaining, count, preBoughtGen, true, window, preBoughtNode,
+                                          gateExempt, preBoughtCostNode);
             r.Baseline = window;
             return r;
         }
 
+        /// <summary>
+        /// 候选预买的纯值核心（RolloutAfterBuy 与离线自测共用）：
+        /// 把「现在买下 cand」这一动作完整落账后，再按统一视界推演剩余部分。
+        ///
+        /// 与旧 <see cref="RolloutAfterBuy(int)"/> 的两个关键差别（只在新入口生效，旧入口逐位不变）：
+        ///   1. **N1 产量效果**：候选买下后施加 EffStart/EffTarget/EffBoostLog。旧实现只对「目标候选」
+        ///      补了效果；生成器候选（非 InGoal）漏算。这里对所有候选统一施加，与 RolloutCore 买下时逐字一致。
+        ///   2. **N1 涨价**：候选买过 1 件后，它的下一次价格要 ×multiplier（preBoughtCostNode）。
+        ///      旧实现从快照原价起步，会低估同一生成器继续买的价格。
+        ///
+        /// count = 当前剩余目标数（含 cand）；cand 是否目标由 remaining[cand] 判定，
+        /// 可重复购买次数由 RepeatInit[cand] &gt; 0 判定，不引入任何新数据。
+        /// </summary>
+        internal static RolloutResult RolloutAfterBuyCore(RolloutModel m, double[] banks, double[] income, bool[] remaining,
+                                                          int count, int cand, double window, bool gateExempt)
+        {
+            RolloutResult done;
+            done.Seconds = 0; done.Bought = 1; done.Left = 0; done.GenBuys = 0; done.Baseline = 0;
+            if (m == null || cand < 0 || cand >= m.Count || banks == null || income == null || remaining == null) return done;
+
+            int n = m.Count;
+            m.EnsureProbeScratch(n);
+            Array.Copy(banks, m.ProbeBanks, 4);
+            Array.Copy(income, m.ProbeIncome, 4);
+            Array.Copy(remaining, m.ProbeRemain, n);
+
+            int s = m.SlotOf[cand];
+            m.ProbeBanks[s] = LogSub(m.ProbeBanks[s], m.CostLog[cand]);
+            m.ProbeIncome[s] = LogAdd(m.ProbeIncome[s], m.UnitIncome[cand]);
+
+            // 条目自带的产量效果：与 RolloutCore 买下节点后那段逐字一致
+            if (m.EffStart != null && m.EffStart.Length > cand + 1 && m.EffTarget != null)
+            {
+                int eFrom = m.EffStart[cand], eTo = m.EffStart[cand + 1];
+                for (int e = eFrom; e < eTo && e < m.EffTarget.Length; e++)
+                {
+                    int effNode = m.EffTarget[e];
+                    if (effNode < 0 || effNode >= n) continue;
+                    m.ProbeIncome[m.SlotOf[effNode]] += m.EffBoostLog[e];
+                }
+            }
+
+            int left = count;
+            int preGen = -1;
+            if (m.ProbeRemain[cand])
+            {
+                m.ProbeRemain[cand] = false;
+                left = count - 1;
+            }
+            // 这一买已经消耗掉 cand 的一次可购买次数（目标候选若同时是生成器也一样要扣）
+            if (m.RepeatInit != null && cand < m.RepeatInit.Length && m.RepeatInit[cand] > 0) preGen = cand;
+            if (left <= 0) return done;
+            return RolloutCore(m, m.ProbeBanks, m.ProbeIncome, m.ProbeRemain, left, preGen, true, window, cand,
+                               gateExempt, cand);
+        }
+
         private static RolloutResult RolloutCore(RolloutModel m, double[] banks, double[] income, bool[] remaining, int count,
-                                                 int preBoughtGen, bool allowGen, double genWindowSeconds, int preBoughtNode)
+                                                 int preBoughtGen, bool allowGen, double genWindowSeconds, int preBoughtNode,
+                                                 bool gateExempt, int preBoughtCostNode)
         {
             int n = m.Count;
             int[] repeat = null;
@@ -717,10 +829,13 @@ namespace CtsAgent
 
             double[] cost = m.ScratchCost;
             for (int i = 0; i < n; i++) cost[i] = m.CostLog[i];
+            // 本轮决策已经先买下的那件（新入口才传）：它的下一次价格要乘自己的 multiplier。
+            // 旧入口一律传 -1，所以这里对旧路径没有任何影响。
+            if (preBoughtCostNode >= 0 && preBoughtCostNode < n) cost[preBoughtCostNode] += m.MultLog[preBoughtCostNode];
 
             // 每个槽位的「最早到达」动作缓存：一趟扫描按槽位分组，买掉某个动作后只重扫该槽。
             double genLimitLog = allowGen ? GenLimitLog(genWindowSeconds, 0) : double.NegativeInfinity;
-            for (int s0 = 0; s0 < 4; s0++) ScanSlot(m, s0, banks, income, remaining, repeat, genLimitLog, unmet, extOk);
+            for (int s0 = 0; s0 < 4; s0++) ScanSlot(m, s0, banks, income, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
 
             double t = 0;
             int bought = 0;
@@ -737,7 +852,7 @@ namespace CtsAgent
                     genBlocked = true;
                     genLimitLog = double.NegativeInfinity;      // -inf 门槛让生成器分支全部跳过
                     for (int s0b = 0; s0b < 4; s0b++)
-                        ScanSlot(m, s0b, banks, income, remaining, repeat, genLimitLog, unmet, extOk);
+                        ScanSlot(m, s0b, banks, income, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
                 }
 
                 int best = -1;
@@ -806,11 +921,11 @@ namespace CtsAgent
                 // 解锁传播：O(后继数)。买下的节点让后继的 Have +1，够数就 Unmet--，
                 // 归零即变为可买 —— 把它所在槽位标脏，下面只重扫那几个槽，绝不整表重扫。
                 dirtyMask = unmet == null ? 0 : PropagateUnlock(m, best, unmet, have, extOk);
-                ScanSlot(m, s, banks, income, remaining, repeat, genLimitLog, unmet, extOk);
+                ScanSlot(m, s, banks, income, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
                 for (int d = 0; d < 4 && dirtyMask != 0; d++)
                 {
                     if (d == s || (dirtyMask & (1 << d)) == 0) continue;
-                    ScanSlot(m, d, banks, income, remaining, repeat, genLimitLog, unmet, extOk);
+                    ScanSlot(m, d, banks, income, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
                 }
             }
 
