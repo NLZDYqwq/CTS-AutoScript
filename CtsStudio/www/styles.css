@@ -953,6 +953,38 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .5; }
 /* 预设按钮组 */
 .preset-row { display: flex; gap: 6px; flex-wrap: wrap; }
 
+/* 「尚未完成」标记：功能已能用，但算法/覆盖范围还没做完，给用户一个可见提示。
+   用虚线描边 + warn 色，不依赖透明混合，深浅主题都能看清。 */
+.wip-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  height: 17px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px dashed var(--warn);
+  background: transparent;
+  color: var(--warn);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  line-height: 1;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.wip-note {
+  margin: 0 0 14px;
+  padding: 9px 12px;
+  border-left: 3px solid var(--warn);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.wip-note strong { color: var(--warn); font-weight: 600; }
+
 .chip {
   flex: 1;
   min-width: 38px;
