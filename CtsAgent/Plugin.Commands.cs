@@ -488,6 +488,188 @@ namespace CtsAgent
                     }
                 }
                 break;
+                case "debugExportAll": {
+                    // 【测试专用】全量导出**所有活动**的节点数据（不受面板分类白名单过滤）。
+                    //
+                    // 为什么需要它：debugDumpItems 走 AutoBuy.DumpAllItems，那里有一层
+                    // 「面板分类白名单」二次断言，非面板条目会被跳过 —— 所以导出来只有
+                    // 当前可见场景的条目（真机实测 664 行、只有 rock 一个活动）。
+                    // 但 ItemInfo.items 是**全表**，20 个活动的节点都在里面。
+                    //
+                    // 用途：把全部活动的成本 / 产出 / 前置 / 效果拿下来，用于验证
+                    // 活动推图算法是否真的通用（而不是只对当前活动的树形成立）。
+                    try {
+                        string outPath = System.IO.Path.Combine(
+                            System.IO.Directory.GetCurrentDirectory(), "CtsAgent-all-events.txt");
+                        var sb = new StringBuilder();
+                        Type itemType = FindType("ItemInfo");
+                        if (itemType == null) { cmd.Error = "ItemInfo 未找到"; break; }
+                        const BindingFlags AF = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+
+                        // 先确认 Effect 结构的字段名（反编译产物里没有该类型，只能反射探）
+                        string effectFields = "?";
+                        object probeItem = null;
+                        var all = new List<object>();
+                        foreach (object o in AutoBuy.EnumerateItems()) {
+                            if (o == null) continue;
+                            all.Add(o);
+                            if (probeItem == null) probeItem = o;
+                        }
+                        if (probeItem != null) {
+                            var ef = itemType.GetField("effects", AF);
+                            var arr = ef?.GetValue(probeItem) as Array;
+                            if (arr != null && arr.Length > 0 && arr.GetValue(0) != null) {
+                                var et = arr.GetValue(0).GetType();
+                                var names = new List<string>();
+                                foreach (var fi in et.GetFields(AF)) names.Add(fi.Name);
+                                foreach (var pi in et.GetProperties(AF)) names.Add(pi.Name + "(属性)");
+                                effectFields = et.Name + "{" + string.Join(",", names.ToArray()) + "}";
+                            }
+                        }
+                        sb.Append("# Effect 结构: ").Append(effectFields).Append('\n');
+                        sb.Append("# 条目总数: ").Append(all.Count).Append('\n');
+
+                        Func<object, string, string> fld = (obj, name) => {
+                            var fi = obj.GetType().GetField(name, AF);
+                            if (fi != null) { try { return Convert.ToString(fi.GetValue(obj), CultureInfo.InvariantCulture); } catch { return "?"; } }
+                            var pi = obj.GetType().GetProperty(name, AF);
+                            if (pi != null) { try { return Convert.ToString(pi.GetValue(obj), CultureInfo.InvariantCulture); } catch { return "?"; } }
+                            return "";
+                        };
+                        // Cry 八槽转成 a1|a2|… 形式
+                        // ★ a / b 两槽在游戏里是 BigDouble（backingA / backingB，字段 _a/_b 是旧序列化遗留，
+                        //   读它得到的是 double.NegativeInfinity 哨兵）；c~h 才是普通 double。
+                        //   所以 a/b 必须走属性 a / b 取 BigDouble，再 ToString 成 10 的幂形式。
+                        Func<object, string, string> cry = (obj, name) => {
+                            var fi = obj.GetType().GetField(name, AF);
+                            object v = fi != null ? fi.GetValue(obj) : null;
+                            if (v == null) { var pi = obj.GetType().GetProperty(name, AF); v = pi?.GetValue(obj, null); }
+                            if (v == null) return "";
+                            var t = v.GetType();
+                            var parts = new List<string>();
+                            for (int i = 0; i < 8; i++) {
+                                string text = "0";
+                                if (i < 2) {
+                                    // a / b：取 BigDouble 属性
+                                    string pn = i == 0 ? "a" : "b";
+                                    var pi2 = t.GetProperty(pn, AF);
+                                    object bd = pi2 != null ? pi2.GetValue(v, null) : null;
+                                    if (bd != null) { try { text = bd.ToString(); } catch { text = "?"; } }
+                                } else {
+                                    string fn = ((char)('a' + i)).ToString();   // c d e f g h
+                                    var f2 = t.GetField(fn, AF);
+                                    double dv = 0;
+                                    if (f2 != null) { try { dv = Convert.ToDouble(f2.GetValue(v), CultureInfo.InvariantCulture); } catch { } }
+                                    text = dv.ToString("0.######", CultureInfo.InvariantCulture);
+                                }
+                                parts.Add(text);
+                            }
+                            return string.Join("|", parts.ToArray());
+                        };
+                        // Req[] -> id:type:need,...
+                        Func<object, string> reqs = (obj) => {
+                            var fi = obj.GetType().GetField("required", AF);
+                            var arr = fi?.GetValue(obj) as Array;
+                            if (arr == null || arr.Length == 0) return "";
+                            var parts = new List<string>();
+                            foreach (object r in arr) {
+                                if (r == null) continue;
+                                string rid = fld(r, "id");
+                                string rneed = fld(r, "need");
+                                string rtype = fld(r, "type");
+                                parts.Add(rid + ":" + rtype + ":" + rneed);
+                            }
+                            return string.Join(",", parts.ToArray());
+                        };
+                        // Effect[] -> id:type:production,...
+                        Func<object, string> effs = (obj) => {
+                            var fi = obj.GetType().GetField("effects", AF);
+                            var arr = fi?.GetValue(obj) as Array;
+                            if (arr == null || arr.Length == 0) return "";
+                            var parts = new List<string>();
+                            foreach (object e in arr) {
+                                if (e == null) continue;
+                                var et = e.GetType();
+                                var names = new List<string>();
+                                foreach (var f2 in et.GetFields(AF)) names.Add(f2.Name);
+                                var vals = new List<string>();
+                                foreach (var n in names) vals.Add(n + "=" + Convert.ToString(et.GetField(n, AF).GetValue(e), CultureInfo.InvariantCulture));
+                                parts.Add(string.Join("&", vals.ToArray()));
+                            }
+                            return string.Join(",", parts.ToArray());
+                        };
+
+                        sb.Append("type\ttitle\tcategory\torigin\tnodeType\towned\tmultiplier\tcostMode\tbaseCost\tbaseIncome\ttags\trequired\teffects\n");
+                        int n = 0;
+                        foreach (object it in all) {
+                            string id = fld(it, "type");
+                            if (string.IsNullOrEmpty(id)) continue;
+                            if (!id.StartsWith("lte_", StringComparison.Ordinal)) continue;   // 只要活动条目
+                            var tg = it.GetType().GetField("tags", AF)?.GetValue(it) as System.Collections.IEnumerable;
+                            string tagText = "";
+                            if (tg != null) { var tl = new List<string>(); foreach (var x in tg) tl.Add(x?.ToString() ?? ""); tagText = string.Join(";", tl.ToArray()); }
+                            sb.Append(id).Append('\t')
+                              .Append(fld(it, "title")).Append('\t')
+                              .Append(fld(it, "category")).Append('\t')
+                              .Append(fld(it, "origin")).Append('\t')
+                              .Append(fld(it, "nodeType")).Append('\t')
+                              .Append(fld(it, "owned")).Append('\t')
+                              .Append(fld(it, "multiplier")).Append('\t')
+                              .Append(fld(it, "costMode")).Append('\t')
+                              .Append(cry(it, "baseCost")).Append('\t')
+                              .Append(cry(it, "_baseIncomeRate")).Append('\t')
+                              .Append(tagText).Append('\t')
+                              .Append(reqs(it)).Append('\t')
+                              .Append(effs(it)).Append('\n');
+                            n++;
+                        }
+                        System.IO.File.WriteAllText(outPath, sb.ToString(), new System.Text.UTF8Encoding(false));
+                        Log.LogInfo("[CTS Agent] 全活动导出完成：" + n + " 条 → " + outPath);
+                        Log.LogInfo("[CTS Agent] Effect 结构：" + effectFields);
+                        cmd.Data = n + " 条";
+                    }
+                    catch (Exception e) {
+                        cmd.Error = "全量导出失败: " + e.Message;
+                    }
+                }
+                break;
+                case "debugSetPlanner": {
+                    // 【测试专用】切换活动推图的新/旧规划器，用于 A/B 验收。
+                    // value = "1"（新规划器）/ "0"（旧路径）；省略则只回报当前状态。
+                    string v = (cmd.Value ?? "").Trim();
+                    if (v == "0") { _useNewPlanner = false; }
+                    else if (v == "1") { _useNewPlanner = true; }
+                    if (_autoEventPush != null) {
+                        SyncAutoEventPushContext();
+                    }
+                    string state = _useNewPlanner ? "新规划器（algo_v7）" : "旧路径（RolloutCore）";
+                    Log.LogInfo("[CTS Agent] 活动推图规划器 = " + state +
+                                " · 仿真=" + _simType +
+                                " · 本轮实际启用=" + (_autoEventPush != null && _autoEventPush.PlannerActive));
+                    if (_autoEventPush != null && _autoEventPush.PlannerActive) {
+                        Log.LogInfo("[CTS Agent] 规划器决策理由：" + _autoEventPush.PlannerReason);
+                    }
+                    cmd.Data = state;
+                }
+                break;
+                case "debugExitEvent": {
+                    // 【测试专用】从活动场景退回主模拟（供批量抓取活动数据时循环使用）。
+                    // 走游戏自己的 UIManager.ExitCurrentSceneAndLoadMain()，不硬改场景状态。
+                    try {
+                        Type ui = FindType("UIManager");
+                        if (ui == null) { cmd.Error = "UIManager 未找到"; break; }
+                        MethodInfo m = ui.GetMethod("ExitCurrentSceneAndLoadMain",
+                            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                        if (m == null) { cmd.Error = "ExitCurrentSceneAndLoadMain 未找到（游戏版本可能已改）"; break; }
+                        m.Invoke(null, null);
+                        Log.LogInfo("[CTS Agent] 已请求退出活动场景，回主模拟");
+                        cmd.Data = "已请求";
+                    }
+                    catch (Exception e) {
+                        cmd.Error = "退出活动失败: " + ((e as TargetInvocationException)?.InnerException?.Message ?? e.Message);
+                    }
+                }
+                break;
                 case "debugPush": {
                     // 【测试专用】说明推图模式此刻为什么买 / 不买。
                     Log.LogInfo("[CTS Agent] " + _autoBuy.DiagnosePush());
@@ -1840,6 +2022,10 @@ namespace CtsAgent
             // 但点击并不会入账（2026-11-15 rock 活动：e 槽报 50/秒，实际 80 秒零增长）。
             // 这里用 bank 前后差值实测的结果，不再采信理论值。
             _autoEventPush.TapGainSlots = TapGainSlotsFromProbe();
+            // 新规划器开关（仅活动场景生效，主模拟走旧路径）。
+            // 默认开：离线用 16 个活动真实数据验证 1×/2×/4× buff 都是 16/16 完成。
+            // 可用 debugSetPlanner 关闭做 A/B。
+            _autoEventPush.UseNewPlannerFlag = _useNewPlanner;
         }
     }
 }

@@ -102,6 +102,13 @@ namespace CtsAgent{
         /// 推图模型用它过滤点击收入，避免把 CalTap*Value 的理论值当成真实收入。
         /// </summary>
         private readonly HashSet<string> _tapGainSlots = new HashSet<string>(StringComparer.Ordinal);
+
+        /// <summary>
+        /// 活动推图是否使用新规划器（algo_v7 的 C# 实现）。
+        /// 默认开：离线 16 个活动 × 1×/2×/4× buff 全部 16/16 完成、物理校验全通过。
+        /// 只在活动场景生效；主模拟/恐龙/超越一律走旧路径（UseNewPlanner() 内有硬门禁）。
+        /// </summary>
+        private bool _useNewPlanner = true;
         private string _tapGainSlotsSim = "";
 
         /// <summary>

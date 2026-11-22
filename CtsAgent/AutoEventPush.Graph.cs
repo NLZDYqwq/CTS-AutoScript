@@ -666,9 +666,24 @@ namespace CtsAgent
         }
 
         /// <summary>每买 1 件带来的每秒收入（log10）：游戏口径 incomeIncreaseFromPurchase(1) 的该条目成本槽。
-        /// 读不出来才退回旧口径（UnitIncomeDynamic：output/owned 或 静态基础收入×payout），并计入降级计数。</summary>
+        /// 读不出来才退回旧口径（UnitIncomeDynamic：output/owned 或 静态基础收入×payout），并计入降级计数。
+        ///
+        /// ★ incomeSlot 输出「产出实际落在哪个槽」——这是新规划器的关键输入：
+        ///   数据实证 120 个生成器里有 17 个「成本币种 ≠ 产出币种」
+        ///   （cheese 6/8、rock 4/6、money 3/5 跨槽）。
+        ///   旧实现只返回数值、丢掉槽位，于是模型把产出记到成本槽，
+        ///   多货币活动完全看不见「这个生成器提升的是哪个币种」。
+        /// </summary>
         private double UnitIncomeLogFor(Type itemType, object item, ItemStatic si, IncomeReading r, int slotIdx, double owned, out string src)
         {
+            int incomeSlot;
+            return UnitIncomeLogFor(itemType, item, si, r, slotIdx, owned, out src, out incomeSlot);
+        }
+
+        private double UnitIncomeLogFor(Type itemType, object item, ItemStatic si, IncomeReading r, int slotIdx, double owned,
+                                        out string src, out int incomeSlot)
+        {
+            incomeSlot = slotIdx;      // 默认：与成本同槽
             if (EnsureIncomeInc(itemType, item, r))
             {
                 double l = r.IncLog[slotIdx];
@@ -682,16 +697,25 @@ namespace CtsAgent
                     return l + boost;
                 }
                 // 少数条目收入落在别的槽（成本与收入不同槽）：取任意非零槽，别把生成器判成「买了不涨」
+                // 同时把该槽记进 incomeSlot —— 新规划器要用它判断「这个生成器提升哪个币种」。
                 for (int s = 0; s < 4; s++)
                 {
                     l = r.IncLog[s];
-                    if (l > NegInf) { _profIncHits++; src = "incomeIncreaseFromPurchase(1)·改槽" + SlotNames[s]; return l; }
+                    if (l > NegInf)
+                    {
+                        _profIncHits++;
+                        incomeSlot = s;
+                        src = "incomeIncreaseFromPurchase(1)·改槽" + SlotNames[s];
+                        return l;
+                    }
                 }
             }
             _profIncFallbacks++;
             object output = owned > 0 ? ReadMember(itemType, item, "output") : null;
             double v = UnitIncomeDynamic(si, output, slotIdx, owned, out src);
             src = src == "none" ? "兜底:none" : "兜底:" + src;
+            // 兜底口径下无法确定产出槽，退回成本槽（保守：至少不会把收入记到不存在的槽）
+            incomeSlot = slotIdx;
             return v;
         }
 

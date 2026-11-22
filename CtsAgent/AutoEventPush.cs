@@ -71,6 +71,15 @@ namespace CtsAgent
             public double CostLog = NegInf;
             public double Mult = 1.15;
             public double UnitIncomeLog = NegInf;
+            /// <summary>
+            /// 生成器「产出」落在哪个币槽（0..3 = a/b/e/f；-1 = 未知/无产出）。
+            ///
+            /// 为什么必须单独记：成本槽（SlotIdx）和产出槽是两个不同的东西。
+            /// 数据实证：120 个生成器里有 17 个「成本币种 ≠ 产出币种」
+            /// （cheese 6/8、rock 4/6、money 3/5 都是跨槽）。
+            /// 旧实现把生成器的收入记到成本槽，导致多货币活动完全看不见它提升的是哪个币种。
+            /// </summary>
+            public int IncomeSlotIdx = -1;
             public string IncomeSrc = "none";   // 产量来源（output / base×mult / …），只用于诊断
             public bool Locked;
         /// <summary>游戏自己的分数/声望门（IsSimScoreLocked）：不是靠买前置能解开的。</summary>
@@ -429,6 +438,13 @@ namespace CtsAgent
         private int _decisionIndex = -1;
         private double _decisionWait = double.PositiveInfinity;
         private double _decisionBest = double.PositiveInfinity;
+
+        /// <summary>
+        /// 新规划器已明确判定「现在就买」——此时 buyNow 直接为真，
+        /// 不让推演的严格比较/5% 阈值把它否决掉。
+        /// 离线 16 个活动 × 1×/2×/4× buff 验证的就是这个决策序列。
+        /// </summary>
+        private bool _plannerForcedBuy;
         private int _decisionWaitBought;
         private int _decisionWaitLeft;
         private int _decisionBestLeft;
