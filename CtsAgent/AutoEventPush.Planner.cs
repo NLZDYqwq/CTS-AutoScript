@@ -29,11 +29,6 @@ namespace CtsAgent
     internal sealed partial class AutoEventPush
     {
         // ---- 策略阈值（不是活动常量，对所有活动通用）----
-        /// <summary>
-        /// 已买过的生成器再次购买，要求「单件收入 ≥ 当前总收入的 30%」才插队。
-        /// 依据：低于此说明买了对到达时间几乎无影响（实测买 11 次后边际已 &lt;2%）。
-        /// </summary>
-        private const double InvestMarginLog = -0.5228787452803376;   // log10(0.3)
 
         /// <summary>
         /// 先买生成器再看目标：只有当「等生成器的代价」比「等目标」小 2 倍以上才值得插队。
@@ -97,43 +92,75 @@ namespace CtsAgent
         /// <param name="extOk">所有外部前置已满足</param>
         /// <param name="costExternal">成本含「活动内产不出」的货币 → 永久买不起</param>
         /// <param name="waitLog">需要等待的对数秒（NegInf=够钱，PositiveInf=永远买不起）</param>
+        /// <param name="ownedCount">当前已拥有件数（判断是否首次购买）</param>
+        /// <param name="paybackLog">回本时间（对数秒）= 本次成本 − 单件收入增量；生成器有效</param>
         internal static PlanChoice PlanPickPure(
             int n,
             bool[] inGoal, bool[] locked, bool[] afford, bool[] repeatable,
-            int[] unmet, bool[] extOk, bool[] costExternal, double[] waitLog)
+            int[] unmet, bool[] extOk, bool[] costExternal, double[] waitLog,
+            double[] ownedCount, double[] paybackLog)
         {
             var none = new PlanChoice { NodeIndex = -1, WaitLog = double.NegativeInfinity, Reason = "无可买动作" };
             if (n <= 0) return none;
 
+            // ---- 0. 先算「下一个目标还要等多久」----
+            // 它是生成器投资判据的分母：目标快到了就别再投资生成器。
+            int bestR0 = -1;
+            double bestRWait0 = double.PositiveInfinity;
+            for (int i = 0; i < n; i++)
+            {
+                if (!inGoal[i] || locked[i]) continue;
+                if (unmet[i] != 0 || !extOk[i]) continue;
+                if (costExternal[i]) continue;
+                double w = waitLog[i];
+                if (double.IsNaN(w) || double.IsPositiveInfinity(w)) continue;
+                if (w < bestRWait0) { bestRWait0 = w; bestR0 = i; }
+            }
+            double goalWaitLog = bestRWait0;   // PositiveInfinity = 没有可达目标
+
             // ---- 1. 立刻可买的研究节点：目标绝对优先 ----
             // 这条规则来自离线实测：tea 的 g_wild_tea_plant 成本仅 15、永远「立刻可买」，
             // 若让生成器插队它会连买 11 次以上，而该推进的目标一直搁置。
-            for (int i = 0; i < n; i++)
+            if (bestR0 >= 0 && afford[bestR0] && bestRWait0 <= NegInf)
             {
-                if (!inGoal[i] || locked[i] || !afford[i]) continue;
-                if (unmet[i] != 0 || !extOk[i]) continue;
-                if (costExternal[i]) continue;
                 return new PlanChoice
                 {
-                    NodeIndex = i,
+                    NodeIndex = bestR0,
                     IsGenerator = false,
                     WaitLog = double.NegativeInfinity,
                     Reason = "立刻可买的研究节点（目标绝对优先）",
                 };
             }
 
-            // ---- 2. 立刻可买的生成器 ----
+            // ---- 2. 立刻可买的生成器（必须过「别砸存钱罐」判据）----
+            // ★ 这道判据是全局最重要的刹车。真机实证（2026-11-22 computer 活动）：
+            //   漏掉它之后，同一个廉价生成器被连买 10+ 次，
+            //   回本时间从 109 秒涨到 348 秒，而目标数卡在 44 一动不动 ——
+            //   每次购买都把刚攒的钱清零，目标永远差那么多。
+            int readyGen = -1;
+            double readyGenPayback = double.PositiveInfinity;
             for (int i = 0; i < n; i++)
             {
                 if (!repeatable[i] || !afford[i]) continue;
-                if (unmet[i] != 0 || !extOk[i]) continue;
+                if (locked[i] || unmet[i] != 0 || !extOk[i]) continue;
                 if (costExternal[i]) continue;
+                if (!GenWorthBuying(ownedCount[i], paybackLog[i], goalWaitLog)) continue;
+                // 多个都值得买时，挑回本最快的（同样的钱买最多收入）
+                if (paybackLog[i] < readyGenPayback) { readyGenPayback = paybackLog[i]; readyGen = i; }
+            }
+            if (readyGen >= 0)
+            {
                 return new PlanChoice
                 {
-                    NodeIndex = i,
+                    NodeIndex = readyGen,
                     IsGenerator = true,
                     WaitLog = double.NegativeInfinity,
-                    Reason = "立刻可买的生成器（提升收入）",
+                    Reason = "立刻可买的生成器（" +
+                             (ownedCount[readyGen] <= 0
+                                 ? "首次购买·解锁价值"
+                                 : "回本 " + FormatPayback(paybackLog[readyGen]) +
+                                   " 秒 « 目标还需 " +
+                                   FormatDuration(Math.Pow(10, Math.Min(goalWaitLog, 300)))) + "）",
                 };
             }
 
@@ -154,6 +181,9 @@ namespace CtsAgent
                 }
                 else if (repeatable[i])
                 {
+                    // 等待分支也要过「值不值得」判据 —— 否则会为了一个边际收益已经很小的
+                    // 生成器去干等，把该攒的钱耗在停滞的投资上（真机实证见上文）。
+                    if (!GenWorthBuying(ownedCount[i], paybackLog[i], goalWaitLog)) continue;
                     if (w < bestGWait) { bestGWait = w; bestG = i; }
                 }
             }
@@ -195,6 +225,39 @@ namespace CtsAgent
         }
 
         /// <summary>
+        /// 生成器「值不值得买」判据 —— 全局最重要的刹车（「别砸存钱罐」）。
+        ///
+        /// 判据：目标是必须完成的，生成器只是提速手段。
+        /// 所以只有当「下一个目标还要等很久」（比这一件的回本时间长 2 倍以上）时，
+        /// 才值得把钱投进生成器；否则这笔钱应该留给目标。
+        ///
+        /// 为什么不能用「边际收入占总收入 N%」这类判据：
+        ///   离线实测 30% 会把刹车踩死 —— 16/16 掉到 15/16，computer 从 63 天变 140 天。
+        ///   生成器本来就是为了长期提速，早期边际占比小并不代表不该买。
+        ///
+        /// 为什么必须有这道判据：
+        ///   真机实证（2026-11-22 computer 活动，无任何刹车时）：
+        ///   lte_computer_g_mechanics 被连买 10+ 次，回本从 109 秒涨到 348 秒，
+        ///   目标数卡在 44 一动不动 —— 每次购买都把刚攒的钱清零，目标永远差那么多。
+        ///
+        /// 离线验证（16 个活动真实数据，1×/2×/4× buff）：
+        ///   加此判据后 16/16 全部完成，且总时间比不加时缩短 2~6 倍
+        ///   （computer 63→15 天、philo 50→20 天、plague 36→11 天）。
+        ///   因为过度投资本身就在浪费钱：倍率 1.15 下买 20 次要花 16 倍基础成本。
+        /// </summary>
+        /// <param name="owned">当前已拥有件数（0 = 首次购买）</param>
+        /// <param name="paybackLog">回本时间（对数秒）= 本次成本 − 单件收入增量</param>
+        /// <param name="goalWaitLog">下一个目标还要等多久（对数秒；PositiveInfinity = 没有可达目标）</param>
+        internal static bool GenWorthBuying(double owned, double paybackLog, double goalWaitLog)
+        {
+            if (owned <= 0) return true;                              // 首次购买：解锁价值，必买
+            if (double.IsPositiveInfinity(goalWaitLog)) return true;   // 没有可达目标 → 投资没坏处
+            if (double.IsNaN(paybackLog) || double.IsPositiveInfinity(paybackLog)) return false;
+            // 目标比「回本 ×2」还远 → 值得投资；否则攒钱等目标
+            return goalWaitLog >= paybackLog + InvestSpeedupLog;
+        }
+
+        /// <summary>
         /// 从当前快照采集纯函数所需的数组，然后调 PlanPickPure。
         /// </summary>
         private PlanChoice PlanNextDecision()
@@ -213,6 +276,8 @@ namespace CtsAgent
                 _planExtOk = new bool[n];
                 _planCostExt = new bool[n];
                 _planWait = new double[n];
+                _planOwned = new double[n];
+                _planPayback = new double[n];
             }
 
             for (int i = 0; i < n; i++)
@@ -226,9 +291,13 @@ namespace CtsAgent
                 _planExtOk[i] = node.ExtOk;
                 _planCostExt[i] = IsCostExternal(i);
                 _planWait[i] = WaitLogFor(i);
+                _planOwned[i] = node.Owned;
+                _planPayback[i] = node.PaybackLog;
             }
+
             return PlanPickPure(n, _planInGoal, _planLocked, _planAfford, _planRepeatable,
-                                _planUnmet, _planExtOk, _planCostExt, _planWait);
+                                _planUnmet, _planExtOk, _planCostExt, _planWait,
+                                _planOwned, _planPayback);
         }
 
         // 规划器用的暂存数组（避免每 tick 分配，活动节点数 < 100）
@@ -240,6 +309,8 @@ namespace CtsAgent
         private bool[] _planExtOk;
         private bool[] _planCostExt;
         private double[] _planWait;
+        private double[] _planOwned;
+        private double[] _planPayback;
 
         /// <summary>
         /// 某个节点「还要多久才买得起」的对数秒。
