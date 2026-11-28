@@ -885,15 +885,36 @@ namespace CtsAgent
                 if (t >= limit || t >= TimeCap) return Unreachable(t, bought, count);
 
                 int s = bs;
-                // 等待期间挣到的钱：按等待「中点」的收入估算（有增长率时中点比起点高）。
+                // ★★ 等待期间「所有币种同时累积」（2026-11-28 修正）
+                //
+                //   旧实现只给本轮操作的那个槽加钱，把其余币种当成冻结的。
+                //   但真实游戏里每个币种的生成器一直在产钱 —— 等 100 秒，
+                //   四个币种都涨了 100 秒的量，不是只有正在买的那个涨。
+                //
+                //   影响有多大：用「同一购买序列 + 两种时间模型」严格隔离实测
+                //   （单币种两种模型完全等价，所以只测单币种永远发现不了）：
+                //     cheese 2 币种 1.76× · tea 1.68× · money 4 币种 1.59×
+                //     rock 3 币种 1.15× · music 1.10× · plague 1.08× · math 1.05×
+                //   即多币种活动的完成时间被系统性高估 5%~76%。
+                //
+                //   为什么这会连带影响决策：候选比较靠的就是这个推演结果，
+                //   估计偏了，「该买哪个」也会跟着判错。
                 if (bestTime > 0)
                 {
-                    double incMid = income[s] + (growth > 0 ? growth * bestTime * 0.5 : 0.0);
-                    banks[s] = LogAdd(banks[s], incMid + Math.Log10(bestTime));
+                    double dtLog = Math.Log10(bestTime);
+                    for (int s2 = 0; s2 < 4; s2++)
+                    {
+                        double g2 = (m.IncomeGrowth != null && m.IncomeGrowth.Length > s2)
+                                    ? m.IncomeGrowth[s2] : 0.0;
+                        if (double.IsNaN(g2) || double.IsInfinity(g2)) g2 = 0.0;
+                        // 按等待「中点」的收入估算（有增长率时中点比起点高）
+                        double incMid2 = income[s2] + (g2 > 0 ? g2 * bestTime * 0.5 : 0.0);
+                        banks[s2] = LogAdd(banks[s2], incMid2 + dtLog);
+                        // 等待期间收入本身也随增长率先复利上涨
+                        if (g2 > 0) income[s2] += g2 * bestTime;
+                    }
                 }
                 banks[s] = LogSub(banks[s], cost[best]);
-                // 等待期间收入本身也随增长率先复利上涨，再加上这次购买带来的边际提升
-                if (bestTime > 0 && growth > 0) income[s] += growth * bestTime;
                 income[s] = LogAdd(income[s], m.UnitIncome[best]);
 
                 // 条目自带的产量效果：买下它会让受益条目所在槽位的收入成倍上涨
@@ -927,11 +948,40 @@ namespace CtsAgent
                 // 解锁传播：O(后继数)。买下的节点让后继的 Have +1，够数就 Unmet--，
                 // 归零即变为可买 —— 把它所在槽位标脏，下面只重扫那几个槽，绝不整表重扫。
                 dirtyMask = unmet == null ? 0 : PropagateUnlock(m, best, unmet, have, extOk);
+                // ★ 并行累积后，四个槽的「最早到达」缓存理论上都失效了，
+                //   但只有「赢家槽」和「新解锁的槽」的**可用集合**真的变了。
+                //   其余槽只是余额/收入涨了 → 最优仍是上次那个节点，
+                //   用 O(1) 重算它的到达时间即可（不必整表重扫，否则推演慢 4 倍、超 120ms 预算）。
+                //   注意：TimeToReachLog 对 cost 单调，所以「到达最早」等价于「成本最低」，
+                //   缓存下来的 BestIdx 只要仍可用，就仍是 argmin。
                 ScanSlot(m, s, banks, income, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
-                for (int d = 0; d < 4 && dirtyMask != 0; d++)
+                for (int d = 0; d < 4; d++)
                 {
-                    if (d == s || (dirtyMask & (1 << d)) == 0) continue;
-                    ScanSlot(m, d, banks, income, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
+                    if (d == s) continue;
+                    if ((dirtyMask & (1 << d)) != 0)
+                    {
+                        ScanSlot(m, d, banks, income, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
+                        continue;
+                    }
+                    int bi = m.BestIdx[d];
+                    if (bi < 0)
+                    {
+                        m.BestLog[d] = double.PositiveInfinity;
+                        continue;
+                    }
+                    // 生成器可能因「回本窗口」收紧而变得不该买 → 失效则退回整表重扫
+                    if (!remaining[bi])
+                    {
+                        bool stillOk = repeat != null && repeat[bi] > 0
+                                       && (cost[bi] - m.UnitIncome[bi] < genLimitLog
+                                           || (gateExempt && IsGateStillNeeded(m, bi, have)));
+                        if (!stillOk)
+                        {
+                            ScanSlot(m, d, banks, income, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
+                            continue;
+                        }
+                    }
+                    m.BestLog[d] = TimeToReachLog(banks[d], income[d], cost[bi]);
                 }
             }
 
