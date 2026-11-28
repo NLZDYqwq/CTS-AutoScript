@@ -1405,19 +1405,23 @@ namespace CtsAgent
             _snapEnumMs = _snapSw.Elapsed.TotalMilliseconds;
             _snapSw.Restart();
 
+            // ★ 外部货币判定（必须在 ResolvePrerequisites 之前）：
+            //   某槽被当成本用过、但活动内没有任何生成器产出它。
+            //   数据实证：money 的 lte_money_r_darwinium_cube 成本是 1 个 c = 达尔文币，
+            //   活动内 5 个生成器的产出槽是 a/b/e/f，都产不出 c。
+            //
+            //   为什么必须在这个位置：ResolvePrerequisites 里要用它把这类节点从「目标」里剔除，
+            //   否则会有两个后果：
+            //     ① 它被当成永远买不起的目标计入分母 → 「买完全部研究节点」永远到不了 100%
+            //     ② 它被当成可购买目标 → 自动购买可能真的花掉玩家的付费货币（真机有 3.4 万达尔文币）
+            RefreshExternalSlots();
+
             // 前置图 + 闭包：算出每个节点的 Reachable / InGoal / Repeatable，
             // 以及分母 Total（闭包内目标数）与 EventPushLocked（闭包外目标数）。
             ResolvePrerequisites(itemType);
             _snapReqMs = _snapSw.Elapsed.TotalMilliseconds;
             _snapSw.Restart();
             ComputeGateCost();
-
-            // ★ 外部货币判定：某槽被当成本用过、但活动内没有任何生成器产出它
-            //   （数据实证：money 的 lte_money_r_darwinium_cube 成本是 1 个 c = 达尔文币，
-            //    活动内 5 个生成器都产不出 c；旧逻辑把它当「买不起的目标」永远计入待办，
-            //    导致「买完全部研究节点」永远差 1 个）。
-            //   放在这里算一次，规划器和诊断共用同一份结果。
-            RefreshExternalSlots();
 
             _genCount = 0;
             for (int i = 0; i < _nodes.Length; i++) if (_nodes[i].Repeatable) _genCount++;

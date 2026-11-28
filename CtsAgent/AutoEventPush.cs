@@ -273,7 +273,13 @@ namespace CtsAgent
         private readonly Dictionary<string, int> _lockedReasons = new Dictionary<string, int>();
         private readonly List<string> _lockedReasonOrder = new List<string>();
         private int _preEdgeCount;     // 购买型前置边数（诊断）
-        private int _extBlockedCount;  // 外部前置未满足的节点数（诊断）
+        private int _extBlockedCount;
+        /// <summary>
+        /// 因「成本含外部货币（付费币）」而被从目标里剔除的节点数。
+        /// 数据实证：money 的 darwinium_cube 要 1 个达尔文币（付费货币），
+        /// 活动内产不出 → 自动购买会花掉玩家的付费货币，所以整类剔除。
+        /// </summary>
+        internal int _extCostExcluded;  // 外部前置未满足的节点数（诊断）
         private int _unmetGoalCount;   // 前置还没满足的目标数（诊断）
         private readonly System.Diagnostics.Stopwatch _budgetSw = new System.Diagnostics.Stopwatch();
         private readonly System.Diagnostics.Stopwatch _snapSw = new System.Diagnostics.Stopwatch();

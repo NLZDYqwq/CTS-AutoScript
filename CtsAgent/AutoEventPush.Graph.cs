@@ -150,6 +150,27 @@ namespace CtsAgent
             int total, goals, lockedCnt;
             AccountClosure(n, _closureReach, _tgtEligTmp, _ownedNowTmp, out total, out goals, out lockedCnt);
 
+            // ★ 外部货币（付费币）节点从「目标」分母里剔除：
+            //   它们靠活动内收入永远买不到（如 money 的 darwinium_cube 要 1 个付费币），
+            //   留在分母里会让「清空进度」永远到不了 100%，
+            //   留在候选里则可能真的花掉玩家的付费货币。
+            int extCostExcluded = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (!_tgtEligTmp[i]) continue;
+                if (_ownedNowTmp[i]) continue;
+                if (!_closureReach[i]) continue;
+                if (!IsCostExternal(i)) continue;
+                extCostExcluded++;
+            }
+            if (extCostExcluded > 0)
+            {
+                goals -= extCostExcluded;
+                total -= extCostExcluded;
+                if (goals < 0) goals = 0;
+                if (total < 0) total = 0;
+            }
+
             int extBlocked = 0, unmetGoals = 0;
             _lockedReasons.Clear();
             _lockedReasonOrder.Clear();
@@ -159,7 +180,9 @@ namespace CtsAgent
                 node.Reachable = _closureReach[i];
                 if (!node.Reachable) { node.Repeatable = false; node.RepeatLeft = 0; }
                 if (!node.ExtOk) extBlocked++;
-                node.InGoal = node.Reachable && node.TargetEligible && node.Owned < 0.5;
+                // 成本含外部货币（付费币）的节点不进目标，也不进候选
+                node.InGoal = node.Reachable && node.TargetEligible && node.Owned < 0.5
+                              && !IsCostExternal(i);
                 node.Buyable = node.InGoal && !node.Locked && node.Unmet == 0 && node.ExtOk && node.Afford;
                 if (node.TargetEligible && !node.Reachable && node.Owned < 0.5) AddLockedReason(node);
                 if (node.InGoal && (node.Unmet > 0 || !node.ExtOk)) unmetGoals++;
@@ -171,6 +194,7 @@ namespace CtsAgent
             _preEdgeCount = ec;
             _extBlockedCount = extBlocked;
             _unmetGoalCount = unmetGoals;
+            _extCostExcluded = extCostExcluded;
 
             // 每节点的前置数组（诊断用；边很少，只有真有前置的节点才分配）
             _preCntTmp = EnsureIntArr(_preCntTmp, n);
