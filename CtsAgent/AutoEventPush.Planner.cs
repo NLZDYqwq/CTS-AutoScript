@@ -230,27 +230,61 @@ namespace CtsAgent
                 return none;
             }
 
-            // 4a. 【关键】没有可买的目标 → 必须去推进「门」，否则永远解锁不了新目标。
-            //     真机实证：computer 买完 data_processing 后这个状态持续了 13 次决策，
-            //     期间反复买廉价生成器、回本涨到 284 秒，活动僵死。
+            // 4a. 【关键】没有可买的目标 → 不要干等着攒钱买门，先用「能压缩时间的投资」。
+            //
+            //     真机实证（2026-11-28 computer）：买完 data_processing 后 41 个研究节点全锁，
+            //     唯一可推的是门 g_computer（25 万）。此处若直接等门，
+            //     或在无判据下乱买，都会让整个活动僵死。
+            //
+            //     ★ 判据（用户提出、数学可证）：
+            //       设门成本 C、余额 B、收入 I、生成器价格 g、买后收入增量 dI
+            //         直接等：   t  = (C−B)/I
+            //         先买再等： t' = (g−B)/I + C/(I+dI)
+            //       t' < t  ⇔  g/dI < (C−B)/I  ⇔  「回本时间 < 到达门的时间」
+            //       即：买它能缩短买门的时间，就该买；这里留 2 倍余量。
+            //       自限性：买了收入涨 → 到达时间缩 → 很快没有生成器满足条件 → 自然转向攒钱买门。
             if (bestR < 0)
             {
-                if (bestGate >= 0)
+                int tgt = bestGate >= 0 ? bestGate : bestG;
+                if (tgt < 0)
+                {
+                    none.Reason = "没有可推进的动作（前置未满足或收入不足）";
+                    return none;
+                }
+                double etaGate = waitLog[tgt];
+
+                int invest = -1;
+                double investPb = double.PositiveInfinity;
+                if (!double.IsPositiveInfinity(etaGate))
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (i == tgt || !repeatable[i]) continue;
+                        if (locked[i] || unmet[i] != 0 || !extOk[i] || costExternal[i]) continue;
+                        double pb = paybackLog[i];
+                        if (double.IsNaN(pb) || double.IsPositiveInfinity(pb)) continue;
+                        // 要快 2 倍以上才值得插队（否则为了丁点收益反复买卖，反而拖慢）
+                        if (pb >= etaGate - InvestSpeedupLog) continue;
+                        if (pb < investPb) { investPb = pb; invest = i; }
+                    }
+                }
+                if (invest >= 0)
                 {
                     return new PlanChoice
                     {
-                        NodeIndex = bestGate, IsGenerator = true, WaitLog = bestGateWait,
-                        Reason = "没有可买的目标：攒钱买【门】生成器（买了解锁新节点）",
+                        NodeIndex = invest, IsGenerator = true, WaitLog = waitLog[invest],
+                        Reason = "没有可买的目标：先买生成器压缩买门的时间（回本 " +
+                                 FormatPayback(investPb) + " 秒 « 门还需 " +
+                                 FormatDuration(Math.Pow(10, Math.Min(etaGate, 300))) + "）",
                     };
                 }
-                if (bestG >= 0)
+                return new PlanChoice
                 {
-                    return new PlanChoice
-                    {
-                        NodeIndex = bestG, IsGenerator = true, WaitLog = bestGWait,
-                        Reason = "没有可买的目标、也没有门生成器，等最便宜的生成器",
-                    };
-                }
+                    NodeIndex = tgt, IsGenerator = true, WaitLog = etaGate,
+                    Reason = bestGate >= 0
+                        ? "没有可买的目标：攒钱买【门】生成器（买了解锁新节点）"
+                        : "没有可买的目标、也没有门生成器，等最便宜的生成器",
+                };
             }
 
             // 4b. 目标可达：门比目标快一大截时先买门（买门能解锁更多目标，价值高于纯收益）
