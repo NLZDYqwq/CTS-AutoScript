@@ -633,25 +633,6 @@ namespace CtsAgent
                     }
                 }
                 break;
-                case "debugSetPlanner": {
-                    // 【测试专用】切换活动推图的新/旧规划器，用于 A/B 验收。
-                    // value = "1"（新规划器）/ "0"（旧路径）；省略则只回报当前状态。
-                    string v = (cmd.Value ?? "").Trim();
-                    if (v == "0") { _useNewPlanner = false; }
-                    else if (v == "1") { _useNewPlanner = true; }
-                    if (_autoEventPush != null) {
-                        SyncAutoEventPushContext();
-                    }
-                    string state = _useNewPlanner ? "新规划器（algo_v7）" : "旧路径（RolloutCore）";
-                    Log.LogInfo("[CTS Agent] 活动推图规划器 = " + state +
-                                " · 仿真=" + _simType +
-                                " · 本轮实际启用=" + (_autoEventPush != null && _autoEventPush.PlannerActive));
-                    if (_autoEventPush != null && _autoEventPush.PlannerActive) {
-                        Log.LogInfo("[CTS Agent] 规划器决策理由：" + _autoEventPush.PlannerReason);
-                    }
-                    cmd.Data = state;
-                }
-                break;
                 case "debugExitEvent": {
                     // 【测试专用】从活动场景退回主模拟（供批量抓取活动数据时循环使用）。
                     // 走游戏自己的 UIManager.ExitCurrentSceneAndLoadMain()，不硬改场景状态。
@@ -2022,10 +2003,6 @@ namespace CtsAgent
             // 但点击并不会入账（2026-11-15 rock 活动：e 槽报 50/秒，实际 80 秒零增长）。
             // 这里用 bank 前后差值实测的结果，不再采信理论值。
             _autoEventPush.TapGainSlots = TapGainSlotsFromProbe();
-            // 新规划器开关（仅活动场景生效，主模拟走旧路径）。
-            // 默认开：离线用 16 个活动真实数据验证 1×/2×/4× buff 都是 16/16 完成。
-            // 可用 debugSetPlanner 关闭做 A/B。
-            _autoEventPush.UseNewPlannerFlag = _useNewPlanner;
         }
     }
 }

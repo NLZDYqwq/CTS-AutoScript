@@ -194,7 +194,6 @@ namespace CtsAgent
             _preEdgeCount = ec;
             _extBlockedCount = extBlocked;
             _unmetGoalCount = unmetGoals;
-            _extCostExcluded = extCostExcluded;
 
             // 每节点的前置数组（诊断用；边很少，只有真有前置的节点才分配）
             _preCntTmp = EnsureIntArr(_preCntTmp, n);

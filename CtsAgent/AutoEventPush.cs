@@ -37,6 +37,11 @@ namespace CtsAgent
         /// 每次迭代是一次完整推演，实测：3 次会把 900 目标基准测到 166ms（超 120ms 预算），2 次能压回预算内。
         /// </summary>
         private const int HorizonFixedPointIters = 2;
+        /// <summary>
+        /// 生成器/门的「投资插队」倍率门槛：只有当它比目标快 2 倍以上才值得插队
+        /// （= log10(2)）。用于全锁状态下判断「买它能压缩多少到达门的时间」。
+        /// </summary>
+        private const double InvestSpeedupLog = 0.30102999566398120;
         private static readonly int[] EmptyInts = new int[0];
         private static readonly double[] EmptyDoubles = new double[0];
         private const float DecisionIntervalSeconds = 0.5f;
@@ -310,7 +315,6 @@ namespace CtsAgent
         /// 数据实证：money 的 darwinium_cube 要 1 个达尔文币（付费货币），
         /// 活动内产不出 → 自动购买会花掉玩家的付费货币，所以整类剔除。
         /// </summary>
-        internal int _extCostExcluded;  // 外部前置未满足的节点数（诊断）
         private int _unmetGoalCount;   // 前置还没满足的目标数（诊断）
         private readonly System.Diagnostics.Stopwatch _budgetSw = new System.Diagnostics.Stopwatch();
         private readonly System.Diagnostics.Stopwatch _snapSw = new System.Diagnostics.Stopwatch();
@@ -476,12 +480,6 @@ namespace CtsAgent
         private double _decisionWait = double.PositiveInfinity;
         private double _decisionBest = double.PositiveInfinity;
 
-        /// <summary>
-        /// 新规划器已明确判定「现在就买」——此时 buyNow 直接为真，
-        /// 不让推演的严格比较/5% 阈值把它否决掉。
-        /// 离线 16 个活动 × 1×/2×/4× buff 验证的就是这个决策序列。
-        /// </summary>
-        private bool _plannerForcedBuy;
         private int _decisionWaitBought;
         private int _decisionWaitLeft;
         private int _decisionBestLeft;

@@ -80,18 +80,6 @@ namespace CtsAgent
             _decisionBestBought = 0;
             _decisionFallback = false;
 
-            // ============ 新规划器（algo_v7 的 C# 实现）============
-            // 离线用 16 个活动真实数据验证：1×/2×/4× buff 下都是 16/16 完成，物理校验全通过。
-            // 接线方式：不接管整个 Decide，只把「候选列表」收窄成规划器选中的那一个，
-            // 下游的推演/购买/计数逻辑一律照旧 —— 这样既换了策略，又不碰任何真机修好的路径。
-            bool plannerOn = UseNewPlanner();
-            PlanChoice planChoice = default(PlanChoice);
-            if (plannerOn)
-            {
-                planChoice = PlanNextDecision();
-                PlannerReason = planChoice.Reason ?? "";
-            }
-
             System.Diagnostics.Stopwatch phaseSw = System.Diagnostics.Stopwatch.StartNew();
 
             // ============ 统一时间目标（路线 A）：求解本 tick 的计划视界 ============
@@ -225,40 +213,6 @@ namespace CtsAgent
                 _decisionGenCount = 0;
             }
 
-            // ★ 新规划器：把候选列表收窄成「规划器选中的那一个」。
-            //
-            //   放在这里而不是 Decide 开头：下游还有 ETA、Plan 文案、多道死锁兜底、
-            //   TryBuy 执行、计数器更新 —— 全是真机踩坑修出来的，一行都不能跳过。
-            //   这里只换「选谁」，执行路径完全复用。
-            //
-            //   两种结果：
-            //     · 规划器说「现在就买」→ 单候选 = 它，并强制 buyNow（策略已定，不再被推演否决）
-            //     · 规划器说「还得等钱」  → 清空候选，本 tick 不买（攒够了下一 tick 自然可买）
-            _plannerForcedBuy = false;
-            if (plannerOn)
-            {
-                if (planChoice.NodeIndex >= 0 && planChoice.WaitLog <= NegInf)
-                {
-                    _candIdx.Clear();
-                    _candIdx.Add(planChoice.NodeIndex);
-                    // 诊断口径要准：生成器不算「目标候选」
-                    bool isTarget = _nodes[planChoice.NodeIndex].InGoal;
-                    _decisionTargetCount = isTarget ? 1 : 0;
-                    _genCandIdx.Clear();
-                    _genCandPayback.Clear();
-                    _decisionGenCount = isTarget ? 0 : 1;
-                    _plannerForcedBuy = true;
-                }
-                else
-                {
-                    _candIdx.Clear();
-                    _decisionTargetCount = 0;
-                    _genCandIdx.Clear();
-                    _genCandPayback.Clear();
-                    _decisionGenCount = 0;
-                }
-            }
-
             // 超时限模式的比较键用局部变量：Bought 降序 → Left 升序 → 平局目标优先
             int bestBought = deadlineMode ? -1 : 0;
             int bestLeft = deadlineMode ? int.MaxValue : 0;
@@ -366,9 +320,6 @@ namespace CtsAgent
                                   && wait.Estimable && !double.IsNaN(_decisionWait);
             bool buyNow = _decisionIndex >= 0 && (deadlineMode || ShouldBuyNow(_decisionBest, _decisionWait));
 
-            // ★ 新规划器已决定「现在就买」：策略层已定，不再让推演的严格比较/5% 阈值否决它。
-            //   （离线 16/16 验证的就是这个决策序列；这里若被否决，就退化成旧的摇摆行为。）
-            if (_plannerForcedBuy && _decisionIndex >= 0) buyNow = true;
             // ★ A 模式可比时的「自己计划的下一步」必须执行：
             //   计划视界 T* 本身就是从当前状态推出来的，它自己的第一个动作必然与本轮「买它」的候选
             //   算出完全相同的完成时间（同一个贪心序列）。若还用旧口径的严格比较/5% 阈值把它判掉，
@@ -500,7 +451,7 @@ namespace CtsAgent
             // 实际每轮都被这里取消、一个都没买（真机现象：owned 99 一直不动）。
             // ★ 统一目标可比时不再启用：那时「买不买」已由同一个目标函数与 T* 比过，平局即买（见上面的容差判定）；
             //   这里的 5% 阈值只是「比较分辨力不足」时的噪声滤波器。
-            if (!trustedCompare && !_plannerForcedBuy && buyNow && _decisionIndex >= 0 && !_nodes[_decisionIndex].InGoal && !_decisionFallback)
+            if (!trustedCompare && buyNow && _decisionIndex >= 0 && !_nodes[_decisionIndex].InGoal && !_decisionFallback)
             {
                 double baseWait = Math.Max(_decisionWait, 1e-9);
                 // ★ 只有「两个分支都真的算得出用时」时，比值才有意义。
@@ -562,7 +513,7 @@ namespace CtsAgent
             // 于是「还需 10 分钟」的目标永远差 10 分钟，目标数几小时不动。
             // 判据：目标到达时间 < 物品回本时间 × 2（log 空间比较，避免溢出）。
             // ★ 统一目标可比时不再覆盖推演结论（它只在「比较不可信」时兜死锁）。
-            if (!trustedCompare && !_plannerForcedBuy && buyNow && _decisionIndex >= 0 && !_nodes[_decisionIndex].InGoal)
+            if (!trustedCompare && buyNow && _decisionIndex >= 0 && !_nodes[_decisionIndex].InGoal)
             {
                 Node gen = _nodes[_decisionIndex];
 
@@ -618,10 +569,6 @@ namespace CtsAgent
 
             LogPlanDiagnostics();
 
-            // ★ 新规划器决策日志：确认它真的在跑，并说清这一步为什么这么选。
-            //   之前只有 debugSetPlanner 才输出理由，正常运行时完全看不到
-            //   —— 真机排查时只能靠猜「计划视界=…」那些旧路径日志。
-            if (plannerOn) LogPlannerDiagnostics(planChoice);
 
             if (!allowBuy || _decisionIndex < 0) return;
 
@@ -725,7 +672,6 @@ namespace CtsAgent
             if (_plan.Mode == PlanMode.Legacy) return "计划视界=旧路径（主模拟或求解退化，沿用旧窗口）";
             return "计划视界=" + FormatDuration(_plan.Window) + "（模式=" + ModeText(_plan.Mode) +
                    " · 预测完成=" + FormatDuration(_plan.Finish) +
-                   " · 不投资基线=" + FormatDuration(_plan.Baseline) +
                    " · 可行=" + (_plan.Feasible ? "是" : "否") +
                    " · 投资=" + (_plan.AllowGen ? "是" : "否") +
                    " · 探针=" + _plan.Probes + " 次）";
