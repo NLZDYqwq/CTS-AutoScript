@@ -177,6 +177,16 @@ namespace CtsAgent
             public int Count;
             public double[] CostLog = new double[0];     // 每节点当前花费（log10），Rollout 内部改写第 k 件
             public int[] SlotOf = new int[0];
+            /// <summary>
+            /// 每节点的「产出槽」——买下它之后钱加到哪里。
+            ///
+            /// 为什么不等于 SlotOf：成本币种与产出币种可以不同。数据实证 120 个生成器里
+            /// 17 个是跨槽（cheese 6/8、rock 4/6、money 3/5），money 更是整条 a→b→e→f 转换链。
+            /// 旧实现把产出记到成本槽（<c>income[SlotOf[i]]</c>），于是买一个「花 a 产 b」的
+            /// 生成器，推演会把 b 的产能记到 a 头上 —— 转换链在模型里根本走不通。
+            /// 长度不足时回退到 SlotOf（非活动场景行为不变）。
+            /// </summary>
+            public int[] IncomeSlotOf = new int[0];
             public double[] MultLog = new double[0];     // log10(multiplier)
             public double[] UnitIncome = new double[0];  // 每买 1 件增加的每秒收入（log10）
             // 每槽「实测收入增长率」：log10(收入)/秒。挂机时收入本身在涨（活动里 10 分钟能涨两个数量级），

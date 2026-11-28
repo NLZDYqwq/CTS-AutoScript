@@ -497,6 +497,9 @@ namespace CtsAgent
                 Node node = _nodes[i];
                 m.CostLog[i] = node.CostLog;
                 m.SlotOf[i] = node.SlotIdx;
+                // 产出槽：跨槽生成器（花 a 产 b）的 b 产能必须记到 b 上，否则转换链在推演里走不通
+                if (m.IncomeSlotOf.Length < n) m.IncomeSlotOf = new int[n];
+                m.IncomeSlotOf[i] = node.IncomeSlotIdx >= 0 ? node.IncomeSlotIdx : node.SlotIdx;
                 m.MultLog[i] = Math.Log10(node.Mult > 1.0 ? node.Mult : 1.15);
                 m.UnitIncome[i] = node.UnitIncomeLog;
                 m.RepeatInit[i] = node.Repeatable ? node.RepeatLeft : 0;

@@ -878,7 +878,13 @@ namespace CtsAgent
                 // 到达时间用「实测收入增长率」复利求解：挂机时收入在涨，
                 // 只按当前收入线性累加会把 ETA 算成几万年，也会让「先买物品提产量」看不出收益。
                 double growth = m.IncomeGrowth != null && m.IncomeGrowth.Length > bs ? m.IncomeGrowth[bs] : 0.0;
-                double bestTime = TimeToReachGrow(banks[bs], income[bs], cost[best], growth);
+                // ★ 若预算扫描已判定「现在就买得起」（-inf），等待时间必须是 0。
+                //   TimeToReachGrow 在「该槽收入为 0」时会返回 +Infinity —— 哪怕钱早就够
+                //   （例如靠初始现金/点击收入攒下了一笔，但该槽还没买过任何生成器）。
+                //   旧写法直接用它的返回值，会把「明明买得起」判成「永远买不起 → 推演不可估算」。
+                double bestTime = bestLog <= NegInf
+                    ? 0.0
+                    : TimeToReachGrow(banks[bs], income[bs], cost[best], growth);
                 // 判死口径：活动里按「活动剩余时间」，超过就意味着这局来不及；非活动用绝对上限兜底。
                 double limit = (m.Horizon > 0 && !double.IsInfinity(m.Horizon)) ? m.Horizon : RolloutUnreachable;
                 if (double.IsInfinity(bestTime) || bestTime >= limit) return Unreachable(t, bought, count);
@@ -917,7 +923,11 @@ namespace CtsAgent
                     }
                 }
                 banks[s] = LogSub(banks[s], cost[best]);
-                income[s] = LogAdd(income[s], m.UnitIncome[best]);
+                // ★ 产出记到「产出槽」而不是成本槽：跨槽生成器（花 a 产 b）必须把 b 的产能记到 b 上，
+//   否则转换链在模型里走不通（旧实现记到成本槽，money 的 a→b→e→f 整条链失效）。
+int islot = (m.IncomeSlotOf != null && m.IncomeSlotOf.Length > best) ? m.IncomeSlotOf[best] : s;
+if (islot < 0 || islot >= 4) islot = s;
+income[islot] = LogAdd(income[islot], m.UnitIncome[best]);
 
                 // 条目自带的产量效果：买下它会让受益条目所在槽位的收入成倍上涨
                 // （活动里「买升级让生成器产量 ×10」就是这条，漏了就会一直低估买升级）。
@@ -928,7 +938,9 @@ namespace CtsAgent
                     {
                         int effNode = m.EffTarget[e];
                         if (effNode < 0 || effNode >= n) continue;
-                        income[m.SlotOf[effNode]] += m.EffBoostLog[e];
+                        int eslot = (m.IncomeSlotOf != null && m.IncomeSlotOf.Length > effNode) ? m.IncomeSlotOf[effNode] : m.SlotOf[effNode];
+if (eslot < 0 || eslot >= 4) eslot = m.SlotOf[effNode];
+income[eslot] += m.EffBoostLog[e];
                     }
                 }
                 cost[best] += m.MultLog[best];
