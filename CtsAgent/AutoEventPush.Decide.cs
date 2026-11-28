@@ -618,6 +618,11 @@ namespace CtsAgent
 
             LogPlanDiagnostics();
 
+            // ★ 新规划器决策日志：确认它真的在跑，并说清这一步为什么这么选。
+            //   之前只有 debugSetPlanner 才输出理由，正常运行时完全看不到
+            //   —— 真机排查时只能靠猜「计划视界=…」那些旧路径日志。
+            if (plannerOn) LogPlannerDiagnostics(planChoice);
+
             if (!allowBuy || _decisionIndex < 0) return;
 
             Node target = _nodes[_decisionIndex];

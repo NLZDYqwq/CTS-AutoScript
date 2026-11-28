@@ -53,11 +53,12 @@ namespace CtsAgent
         private bool UseNewPlanner()
         {
             PlannerActive = false;
-            if (!UseNewPlannerFlag) return false;
+            if (!UseNewPlannerFlag) { LogPlannerStateOnce(); return false; }
             // 硬门禁：只在活动场景启用。主模拟 / 恐龙 / 超越一律走旧路径。
-            if (!string.Equals(SimType, "event", StringComparison.Ordinal)) return false;
-            if (_nodes == null || _nodes.Length == 0) return false;
+            if (!string.Equals(SimType, "event", StringComparison.Ordinal)) { LogPlannerStateOnce(); return false; }
+            if (_nodes == null || _nodes.Length == 0) { LogPlannerStateOnce(); return false; }
             PlannerActive = true;
+            LogPlannerStateOnce();
             return true;
         }
 
@@ -223,6 +224,58 @@ namespace CtsAgent
                 Reason = "等目标更快",
             };
         }
+
+        /// <summary>
+        /// 规划器状态变化时输出一次（启用了 / 没启用、为什么）——用于真机确认它到底跑没跑。
+        /// </summary>
+        private void LogPlannerStateOnce()
+        {
+            if (_plannerLoggedActive == PlannerActive) return;
+            _plannerLoggedActive = PlannerActive;
+            if (PlannerActive)
+                Log("活动推图·规划器 → 已启用【新规划器 algo_v7】" +
+                    "（目标绝对优先 + 生成器「别砸存钱罐」判据）· 节点 " + (_nodes != null ? _nodes.Length : 0) +
+                    " · 目标 " + _goalCount);
+            else
+                Log("活动推图·规划器 → 未启用，走旧路径。开关=" + UseNewPlannerFlag +
+                    " · 仿真=" + SimType + " · 节点数=" + (_nodes != null ? _nodes.Length : 0) +
+                    "（只有「开关开 + 仿真=event + 有节点」三者同时成立才启用）");
+        }
+
+        /// <summary>
+        /// 输出一次规划器决策。决策变化时立即输出，否则每 5 秒一次（防刷屏）。
+        /// 内容：选中什么、要等多久、还剩几个目标、以及**为什么这么选**（Reason）。
+        /// </summary>
+        private void LogPlannerDiagnostics(PlanChoice choice)
+        {
+            if (!PlannerActive) return;
+
+            bool changed = choice.NodeIndex != _plannerLoggedNode;
+            if (!changed && _runSeconds - _plannerLoggedAt < 5.0) return;
+            _plannerLoggedNode = choice.NodeIndex;
+            _plannerLoggedAt = _runSeconds;
+
+            string what;
+            if (choice.NodeIndex >= 0 && choice.NodeIndex < _nodes.Length)
+            {
+                Node node = _nodes[choice.NodeIndex];
+                what = (choice.IsGenerator ? "[生成器] " : "[目标] ") + node.Id + "(" + node.Name + ")";
+            }
+            else what = "(本 tick 不买)";
+
+            string when;
+            if (double.IsNegativeInfinity(choice.WaitLog)) when = "立刻可买";
+            else if (double.IsPositiveInfinity(choice.WaitLog)) when = "当前收入永远买不起";
+            else when = "还需 " + FormatDuration(Math.Pow(10, Math.Min(choice.WaitLog, 300)));
+
+            Log("活动推图·规划器 → " + what + " · " + when + " · 剩 " + _goalCount + " 项" +
+                " · 理由：" + choice.Reason);
+        }
+
+        // 规划器日志节流状态
+        private bool _plannerLoggedActive;
+        private int _plannerLoggedNode = -2;
+        private double _plannerLoggedAt = -1e9;
 
         /// <summary>
         /// 生成器「值不值得买」判据 —— 全局最重要的刹车（「别砸存钱罐」）。
