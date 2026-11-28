@@ -105,10 +105,20 @@ namespace CtsAgent{
 
         /// <summary>
         /// 活动推图是否使用新规划器（algo_v7 的 C# 实现）。
-        /// 默认开：离线 16 个活动 × 1×/2×/4× buff 全部 16/16 完成、物理校验全通过。
-        /// 只在活动场景生效；主模拟/恐龙/超越一律走旧路径（UseNewPlanner() 内有硬门禁）。
+        ///
+        /// ★ 默认关闭（2026-11-28 复盘）：旧路径用 <c>RolloutAfterBuy</c> 做多步前瞻比较，
+        ///   那是**全局口径**——它把「买了这个之后一路买下去」完整模拟，天然算得上升级的
+        ///   乘数效应（数据实证：math 最高 ×4e20、plague ×2e32，中位 3~135 倍）。
+        ///   新规划器只有廉价的局部判据（回本/ETA），恰恰会像用户指出的那样
+        ///   「为了把买升级的时间缩短 20% 而推迟一个 ×100 的升级」。
+        ///   实测复现：把「一步前瞻总完成时间」写成算法（algo_v9）后，
+        ///   16 个活动只剩 14/16、多个活动时间爆到几百年~上亿年。
+        ///   旧路径另外已有 <c>IsGateGenerator</c>/<c>GateRemaining</c>（门不受回本窗口约束）
+        ///   与 P1-4「目标全锁时不买纯收益型」的防僵死守卫，正是新规划器重新发明且做差的部分。
+        ///
+        /// 保留本开关仅供 A/B 与排查（debugSetPlanner 1/0），默认走旧路径。
         /// </summary>
-        private bool _useNewPlanner = true;
+        private bool _useNewPlanner = false;
         private string _tapGainSlotsSim = "";
 
         /// <summary>

@@ -802,7 +802,7 @@ namespace CtsAgent
                 // P1-3：生成器分两类。
                 //   开门型 —— 它的产量是某个目标（直接或间接）的前置门槛：不受回本窗口约束，
                 //             但门槛已满足就不再买它（多买纯浪费）。
-                //   纯收益型 —— 仍用回本窗口；全锁时直接不买（P1-4）。
+                //   纯收益型 —— 仍用回本窗口；全锁时改用「能否压缩买门时间」判据（P1-4 改良）。
                 bool gate = IsGateGenerator(i);
                 if (gate)
                 {
@@ -810,7 +810,25 @@ namespace CtsAgent
                 }
                 else
                 {
-                    if (allLocked) continue;                  // P1-4：全锁时不买纯收益型
+                    // ★ P1-4 改良（2026-11-28，用户指出「不能干等着买门」）：
+                    //   原来这里是「目标全锁时，纯收益型生成器一律不买」——那是干等着攒钱买门。
+                    //   但买几个回本很快的生成器，能把「买到门的时间」压缩一大段。
+                    //
+                    //   判据（可证）：设门成本 C、余额 B、收入 I、生成器价格 g、买后增量 dI
+                    //     直接等：   t  = (C−B)/I
+                    //     先买再等： t' = (g−B)/I + C/(I+dI)
+                    //     t' < t  ⇔  g/dI < (C−B)/I  ⇔  「回本时间 < 到达门的时间」
+                    //   所以全锁时：回本比到达门快 2 倍以上才买，否则仍然攒钱。
+                    //   自限性：买了收入涨 → 到达时间缩 → 很快没有生成器满足条件 → 转向买门。
+                    //
+                    //   这里没有「错过升级乘数」的风险 —— 全锁意味着当前没有任何可买的升级；
+                    //   一旦有升级可买，就走上面的 rollout 多方比较（全局口径，能算乘数效应）。
+                    if (allLocked)
+                    {
+                        double gateEtaLog = NearestGateEtaLog();
+                        if (double.IsPositiveInfinity(gateEtaLog)) continue;
+                        if (!(node.PaybackLog < gateEtaLog - InvestSpeedupLog)) continue;
+                    }
                     if (!(node.PaybackLog < windowLog)) continue;
                 }
 
@@ -885,6 +903,31 @@ namespace CtsAgent
         /// P1-3：这个开门型生成器「还要再买几件」才够满足它所有后继的要求。
         /// 0（或负数）= 门槛已满足，不该再为开门买它。
         /// </summary>
+        /// <summary>
+        /// P1-3：这个开门型生成器「还要再买几件」才够满足它所有后继的要求。
+        /// 0（或负数）= 门槛已满足，不该再为开门买它。
+        /// </summary>
+        private double NearestGateEtaLog()
+        {
+            // 「还要多久才能买到最近的门」——用于全锁状态下判断「买生成器压缩时间」值不值。
+            // 取所有未锁、可反复购买、且门槛还没满足的门生成器里，到达时间最短的那个。
+            double best = double.PositiveInfinity;
+            if (_nodes == null) return best;
+            for (int i = 0; i < _nodes.Length; i++)
+            {
+                Node nd = _nodes[i];
+                if (!nd.Repeatable || nd.Locked) continue;
+                if (!IsGateGenerator(i)) continue;
+                if (GateRemaining(i) <= 0.0) continue;      // 门槛已满足，不算「要买」
+                int s = nd.SlotIdx;
+                if (s < 0 || s >= 4) continue;
+                double eta = TimeToReachLog(_banks[s], _income[s], nd.CostLog);
+                if (double.IsNaN(eta) || double.IsPositiveInfinity(eta)) continue;
+                if (eta < best) best = eta;
+            }
+            return best;
+        }
+
         private double GateRemaining(int idx)
         {
             double worst = 0.0;
