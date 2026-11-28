@@ -95,11 +95,12 @@ namespace CtsAgent
         /// <param name="waitLog">需要等待的对数秒（NegInf=够钱，PositiveInf=永远买不起）</param>
         /// <param name="ownedCount">当前已拥有件数（判断是否首次购买）</param>
         /// <param name="paybackLog">回本时间（对数秒）= 本次成本 − 单件收入增量；生成器有效</param>
+        /// <param name="requiredCount">需要拥有的件数才能满足所有后继解锁需求（SuccMaxNeed+1）；生成器有效</param>
         internal static PlanChoice PlanPickPure(
             int n,
             bool[] inGoal, bool[] locked, bool[] afford, bool[] repeatable,
             int[] unmet, bool[] extOk, bool[] costExternal, double[] waitLog,
-            double[] ownedCount, double[] paybackLog)
+            double[] ownedCount, double[] paybackLog, double[] requiredCount)
         {
             var none = new PlanChoice { NodeIndex = -1, WaitLog = double.NegativeInfinity, Reason = "无可买动作" };
             if (n <= 0) return none;
@@ -133,21 +134,49 @@ namespace CtsAgent
                 };
             }
 
-            // ---- 2. 立刻可买的生成器（必须过「别砸存钱罐」判据）----
-            // ★ 这道判据是全局最重要的刹车。真机实证（2026-11-22 computer 活动）：
+            // ---- 2. 立刻可买的生成器 ----
+            // ★ 「别砸存钱罐」判据是全局最重要的刹车。真机实证（2026-11-22 computer 活动）：
             //   漏掉它之后，同一个廉价生成器被连买 10+ 次，
             //   回本时间从 109 秒涨到 348 秒，而目标数卡在 44 一动不动 ——
             //   每次购买都把刚攒的钱清零，目标永远差那么多。
+            //
+            // ★★ 但「门」生成器例外（2026-11-28 真机第二次实证）：
+            //   computer 买完 data_processing 后，它的唯一后继是 g_computer（生成器，25 万），
+            //   41 个研究节点全部未解锁 → 「没有可买的目标」。
+            //   此时若无条件套用「别砸存钱罐」，会在 goalWaitLog=+∞ 时判定「投资没坏处」，
+            //   于是反复买 535 块的 g_mechanics，回本从 46.8 秒一路涨到 284 秒，
+            //   永远攒不到 25 万去买真正的门 —— 整个活动僵死。
+            //   判据：凡「还没买够件数、买了能解锁新节点」的生成器（门），
+            //   不受收益判据约束，必须优先推进。
+            // 先判断有没有「门」生成器（还没买够件数 → 买了会解锁新节点）。
+            // 有门时，本轮必须为门让路：非门的廉价生成器再便宜也不该抢这笔钱，
+            // 否则会像真机那样反复买廉价生成器、永远攒不到门的钱。
+            bool hasAnyGate = false;
+            for (int i = 0; i < n; i++)
+            {
+                if (!repeatable[i]) continue;
+                if (locked[i] || unmet[i] != 0 || !extOk[i]) continue;
+                if (costExternal[i]) continue;
+                if (ownedCount[i] < requiredCount[i]) { hasAnyGate = true; break; }
+            }
+
             int readyGen = -1;
             double readyGenPayback = double.PositiveInfinity;
+            bool readyGenIsGate = false;
             for (int i = 0; i < n; i++)
             {
                 if (!repeatable[i] || !afford[i]) continue;
                 if (locked[i] || unmet[i] != 0 || !extOk[i]) continue;
                 if (costExternal[i]) continue;
-                if (!GenWorthBuying(ownedCount[i], paybackLog[i], goalWaitLog)) continue;
-                // 多个都值得买时，挑回本最快的（同样的钱买最多收入）
-                if (paybackLog[i] < readyGenPayback) { readyGenPayback = paybackLog[i]; readyGen = i; }
+                bool isGate = ownedCount[i] < requiredCount[i];   // 还没买够 → 买了会解锁新节点
+                // 有门存在时，非门生成器本轮不参与（攒钱给门）
+                if (hasAnyGate && !isGate) continue;
+                if (!isGate && !GenWorthBuying(ownedCount[i], paybackLog[i], goalWaitLog)) continue;
+                // 门优先于纯收益型；同类里挑回本最快的（同样的钱买最多收入）
+                bool better = readyGen < 0
+                              || (isGate && !readyGenIsGate)
+                              || (isGate == readyGenIsGate && paybackLog[i] < readyGenPayback);
+                if (better) { readyGenPayback = paybackLog[i]; readyGen = i; readyGenIsGate = isGate; }
             }
             if (readyGen >= 0)
             {
@@ -156,18 +185,18 @@ namespace CtsAgent
                     NodeIndex = readyGen,
                     IsGenerator = true,
                     WaitLog = double.NegativeInfinity,
-                    Reason = "立刻可买的生成器（" +
-                             (ownedCount[readyGen] <= 0
-                                 ? "首次购买·解锁价值"
-                                 : "回本 " + FormatPayback(paybackLog[readyGen]) +
-                                   " 秒 « 目标还需 " +
-                                   FormatDuration(Math.Pow(10, Math.Min(goalWaitLog, 300)))) + "）",
+                    Reason = readyGenIsGate
+                        ? "立刻可买的【门】生成器（还没买够件数，买了解锁新节点）"
+                        : "立刻可买的生成器（回本 " + FormatPayback(paybackLog[readyGen]) +
+                          " 秒 « 目标还需 " + FormatDuration(Math.Pow(10, Math.Min(goalWaitLog, 300))) + "）",
                 };
             }
 
-            // ---- 3/4. 都要等待：比较「等生成器」与「等目标」 ----
+            // ---- 3/4. 都要等待：比较「等门生成器」「等普通生成器」「等目标」 ----
             int bestR = -1;
             double bestRWait = double.PositiveInfinity;
+            int bestGate = -1;
+            double bestGateWait = double.PositiveInfinity;
             int bestG = -1;
             double bestGWait = double.PositiveInfinity;
             for (int i = 0; i < n; i++)
@@ -175,47 +204,80 @@ namespace CtsAgent
                 if (locked[i] || unmet[i] != 0 || !extOk[i]) continue;
                 if (costExternal[i]) continue;
                 double w = waitLog[i];
-                if (double.IsPositiveInfinity(w) || double.IsNaN(w) || w <= NegInf) continue;
+                if (double.IsPositiveInfinity(w) || double.IsNaN(w)) continue;
+
                 if (inGoal[i])
                 {
+                    if (w <= NegInf) continue;          // 够钱的已在规则 1 处理
                     if (w < bestRWait) { bestRWait = w; bestR = i; }
                 }
                 else if (repeatable[i])
                 {
-                    // 等待分支也要过「值不值得」判据 —— 否则会为了一个边际收益已经很小的
-                    // 生成器去干等，把该攒的钱耗在停滞的投资上（真机实证见上文）。
-                    if (!GenWorthBuying(ownedCount[i], paybackLog[i], goalWaitLog)) continue;
-                    if (w < bestGWait) { bestGWait = w; bestG = i; }
+                    bool isGate = ownedCount[i] < requiredCount[i];
+                    if (!isGate && !GenWorthBuying(ownedCount[i], paybackLog[i], goalWaitLog)) continue;
+                    if (w <= NegInf) continue;          // 够钱的已在规则 2 处理
+                    if (isGate)
+                    {
+                        if (w < bestGateWait) { bestGateWait = w; bestGate = i; }
+                    }
+                    else if (w < bestGWait) { bestGWait = w; bestG = i; }
                 }
             }
 
-            if (bestR < 0 && bestG < 0)
+            if (bestR < 0 && bestGate < 0 && bestG < 0)
             {
                 none.Reason = "没有可推进的动作（前置未满足或收入不足）";
                 return none;
             }
+
+            // 4a. 【关键】没有可买的目标 → 必须去推进「门」，否则永远解锁不了新目标。
+            //     真机实证：computer 买完 data_processing 后这个状态持续了 13 次决策，
+            //     期间反复买廉价生成器、回本涨到 284 秒，活动僵死。
             if (bestR < 0)
             {
-                return new PlanChoice
+                if (bestGate >= 0)
                 {
-                    NodeIndex = bestG, IsGenerator = true, WaitLog = bestGWait,
-                    Reason = "没有可买的目标，等最便宜的生成器",
-                };
+                    return new PlanChoice
+                    {
+                        NodeIndex = bestGate, IsGenerator = true, WaitLog = bestGateWait,
+                        Reason = "没有可买的目标：攒钱买【门】生成器（买了解锁新节点）",
+                    };
+                }
+                if (bestG >= 0)
+                {
+                    return new PlanChoice
+                    {
+                        NodeIndex = bestG, IsGenerator = true, WaitLog = bestGWait,
+                        Reason = "没有可买的目标、也没有门生成器，等最便宜的生成器",
+                    };
+                }
             }
-            if (bestG < 0)
+
+            // 4b. 目标可达：门比目标快一大截时先买门（买门能解锁更多目标，价值高于纯收益）
+            if (bestGate >= 0 && bestGateWait < bestRWait - InvestSpeedupLog)
             {
                 return new PlanChoice
                 {
-                    NodeIndex = bestR, IsGenerator = false, WaitLog = bestRWait,
-                    Reason = "没有可买的生成器，等最便宜的目标",
+                    NodeIndex = bestGate, IsGenerator = true, WaitLog = bestGateWait,
+                    Reason = "等【门】生成器比等目标快 2 倍以上（买门解锁新节点）",
                 };
             }
-            if (bestGWait < bestRWait - InvestSpeedupLog)
+            if (bestG >= 0 && bestGWait < bestRWait - InvestSpeedupLog)
             {
                 return new PlanChoice
                 {
                     NodeIndex = bestG, IsGenerator = true, WaitLog = bestGWait,
                     Reason = "等生成器比等目标快 2 倍以上",
+                };
+            }
+            if (bestR < 0)
+            {
+                // 理论上已被 4a 覆盖；留作兜底
+                return new PlanChoice
+                {
+                    NodeIndex = bestGate >= 0 ? bestGate : bestG, IsGenerator = true,
+                    WaitLog = bestGate >= 0 ? bestGateWait : bestGWait,
+                    Reason = "兜底：等生成器",
                 };
             }
             return new PlanChoice
@@ -331,6 +393,7 @@ namespace CtsAgent
                 _planWait = new double[n];
                 _planOwned = new double[n];
                 _planPayback = new double[n];
+                _planRequired = new double[n];
             }
 
             for (int i = 0; i < n; i++)
@@ -346,11 +409,13 @@ namespace CtsAgent
                 _planWait[i] = WaitLogFor(i);
                 _planOwned[i] = node.Owned;
                 _planPayback[i] = node.PaybackLog;
+                // 门判据：还需要多少件才能满足全部后继需求（0 表示这个节点没有后继要求）
+                _planRequired[i] = node.SuccMaxNeed + 1.0;
             }
 
             return PlanPickPure(n, _planInGoal, _planLocked, _planAfford, _planRepeatable,
                                 _planUnmet, _planExtOk, _planCostExt, _planWait,
-                                _planOwned, _planPayback);
+                                _planOwned, _planPayback, _planRequired);
         }
 
         // 规划器用的暂存数组（避免每 tick 分配，活动节点数 < 100）
@@ -364,6 +429,7 @@ namespace CtsAgent
         private double[] _planWait;
         private double[] _planOwned;
         private double[] _planPayback;
+        private double[] _planRequired;
 
         /// <summary>
         /// 某个节点「还要多久才买得起」的对数秒。
