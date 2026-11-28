@@ -275,7 +275,8 @@ namespace CtsAgent
                     // ★ 开门型豁免（gateExempt=true 时生效）：它还有未满足的购买型前置边 → 是必经成本，
                     //   不能用回本时间衡量（真机现象：把「必须先把生成器堆够件数才解锁目标」的链挡在门外，
                     //   推演只能报 TimeCap，决策退化成纯启发式）。够数后恢复普通判据，避免超买。
-                    if (cost[i] - unit[i] >= genLimitLog)
+                    bool crossSlot = m.GenExempt.Length > i && m.GenExempt[i];
+                    if (!crossSlot && cost[i] - unit[i] >= genLimitLog)
                     {
                         if (!(gateExempt && IsGateStillNeeded(m, i, have))) continue;
                     }
@@ -305,7 +306,8 @@ namespace CtsAgent
                 {
                     if (remaining[i]) continue;
                     if (repeat == null || repeat[i] <= 0) continue;
-                    if (cost[i] - unit[i] >= genLimitLog)
+                    bool crossSlot = m.GenExempt.Length > i && m.GenExempt[i];
+                    if (!crossSlot && cost[i] - unit[i] >= genLimitLog)
                     {
                         if (!(gateExempt && IsGateStillNeeded(m, i, have))) continue;
                     }

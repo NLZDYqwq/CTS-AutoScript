@@ -501,6 +501,9 @@ namespace CtsAgent
                 m.UnitIncome[i] = node.UnitIncomeLog;
                 m.RepeatInit[i] = node.Repeatable ? node.RepeatLeft : 0;
             }
+            // 跨槽生成器豁免推演内部的「回本窗口」门槛（伪值会把它们误筛，见 RolloutModel.GenExempt）
+            if (m.GenExempt.Length < n) m.GenExempt = new bool[n];
+            for (int i = 0; i < n; i++) m.GenExempt[i] = _nodes[i].CrossSlotIncome;
             for (int s = 0; s < 4; s++) m.IncomeGrowth[s] = _incomeGrowth[s];
             m.Horizon = (_simLeftValid && _simLeftSeconds > 0) ? _simLeftSeconds : double.PositiveInfinity;
             for (int i = 0; i < n; i++)

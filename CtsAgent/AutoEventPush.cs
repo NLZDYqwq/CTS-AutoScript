@@ -80,6 +80,18 @@ namespace CtsAgent
             /// 旧实现把生成器的收入记到成本槽，导致多货币活动完全看不见它提升的是哪个币种。
             /// </summary>
             public int IncomeSlotIdx = -1;
+            /// <summary>
+            /// 生成器的「成本币种」与「产出币种」不一致 —— 它是货币转换器。
+            ///
+            /// 数据实证：120 个生成器里 17 个是跨槽，且分布极不均匀：
+            ///   cheese 6/8、rock 4/6、money 3/5（这三个活动几乎全靠跨槽生成器产出目标币种）、
+            ///   math 1/8、music 1/7、tea 1/9。
+            ///
+            /// 为什么必须单独标记：<c>PaybackLog = CostLog − UnitIncomeLog</c> 在跨槽时是**伪值**
+            /// —— 那是「A 币的成本对数」减「B 币的收入对数」，两种货币不可通约。
+            /// 用这个伪值去筛候选，会误杀「唯一能产出目标币种的产能」。
+            /// </summary>
+            public bool CrossSlotIncome;
             public string IncomeSrc = "none";   // 产量来源（output / base×mult / …），只用于诊断
             public bool Locked;
         /// <summary>游戏自己的分数/声望门（IsSimScoreLocked）：不是靠买前置能解开的。</summary>
@@ -181,6 +193,15 @@ namespace CtsAgent
             public double[] ScratchCost = new double[0];
             public int[] RepeatInit = new int[0];        // 每节点可反复购买次数（生成器 = MaxGeneratorBuys，其余 0）
             public int[] Repeat = new int[0];            // 推演内剩余次数（scratch，每次 Rollout 从 RepeatInit 重置）
+            /// <summary>
+            /// 跨槽生成器（成本币种 ≠ 产出币种）。长度为 0 = 没有这种节点，相关逻辑全部不参与。
+            ///
+            /// 推演内部的「回本窗口」门槛用的是 <c>cost[i] − unit[i]</c>，
+            /// 对跨槽生成器同样是伪值（A 币成本 − B 币收入），会把它们误筛掉。
+            /// 数据实证：cheese 6/8、rock 4/6、money 3/5 的生成器都是跨槽 ——
+            /// 被筛掉这些活动的「目标币种」就断了唯一产能。
+            /// </summary>
+            public bool[] GenExempt = new bool[0];
             // 基准推演（不买生成器）用的 scratch 副本：算「剩余待完成总时长」时不能污染调用方传进来的数组
             public readonly double[] BaseBanks = new double[4];
             public readonly double[] BaseIncome = new double[4];

@@ -808,6 +808,14 @@ namespace CtsAgent
                 {
                     if (GateRemaining(i) <= 0.0) continue;   // 门槛已够，不再买
                 }
+                else if (node.CrossSlotIncome)
+                {
+                    // ★ 跨槽生成器（货币转换器）不做回本筛选。
+                    //   它的 PaybackLog 是伪值（成本 A 币 − 收入 B 币），拿它比回本窗口会误杀。
+                    //   数据实证：cheese 6/8、rock 4/6、money 3/5 的生成器都是跨槽 ——
+                    //   它们是这些活动里「目标币种」的唯一产能，被筛掉就直接卡死。
+                    //   交给 rollout 判断值不值（rollout 已正确建模多币种并行累积）。
+                }
                 else
                 {
                     // ★ P1-4 改良（2026-11-28，用户指出「不能干等着买门」）：
@@ -825,8 +833,13 @@ namespace CtsAgent
                     //   一旦有升级可买，就走上面的 rollout 多方比较（全局口径，能算乘数效应）。
                     if (allLocked)
                     {
-                        double gateEtaLog = NearestGateEtaLog();
+                        int gateSlot;
+                        double gateEtaLog = NearestGateEtaLog(out gateSlot);
                         if (double.IsPositiveInfinity(gateEtaLog)) continue;
+                        // ★ 只在同一种货币里比较：跨槽的「回本时间」不可通约
+                        //   （A 币 10 秒回本 与 B 币 10 秒回本不是同一回事）。
+                        if (gateSlot < 0 || node.SlotIdx != gateSlot) continue;
+                        if (node.CrossSlotIncome) continue;    // 跨槽生成器回本也是伪值
                         double ppLog = PaybackPeriodLog(node);
                         if (double.IsPositiveInfinity(ppLog)) continue;
                         if (!(ppLog < gateEtaLog - InvestSpeedupLog)) continue;
@@ -932,10 +945,21 @@ namespace CtsAgent
 
         /// <summary>
         /// 「还要多久才能买到最近的门」（对数秒）——用于全锁状态下判断「买生成器压缩时间」值不值。
-        /// 取所有未锁、可反复购买、且门槛还没满足的门生成器里，到达时间最短的那个。
         /// </summary>
         private double NearestGateEtaLog()
         {
+            int ignored;
+            return NearestGateEtaLog(out ignored);
+        }
+
+        /// <summary>
+        /// 同 NearestGateEtaLog()，另外带出「最近的那个门花的是哪种货币」。
+        /// 用于保证 ETA 投资判据只在**同一种货币**内比较 ——
+        /// 跨槽的回本时间不可通约（A 币的「10 秒回本」和 B 币的「10 秒回本」不是一回事）。
+        /// </summary>
+        private double NearestGateEtaLog(out int gateSlot)
+        {
+            gateSlot = -1;
             double best = double.PositiveInfinity;
             if (_nodes == null) return best;
             for (int i = 0; i < _nodes.Length; i++)
@@ -943,12 +967,12 @@ namespace CtsAgent
                 Node nd = _nodes[i];
                 if (!nd.Repeatable || nd.Locked) continue;
                 if (!IsGateGenerator(i)) continue;
-                if (GateRemaining(i) <= 0.0) continue;      // 门槛已满足，不算「要买」
+                if (GateRemaining(i) <= 0.0) continue;
                 int s = nd.SlotIdx;
                 if (s < 0 || s >= 4) continue;
                 double eta = TimeToReachLog(_banks[s], _income[s], nd.CostLog);
                 if (double.IsNaN(eta) || double.IsPositiveInfinity(eta)) continue;
-                if (eta < best) best = eta;
+                if (eta < best) { best = eta; gateSlot = s; }
             }
             return best;
         }
@@ -1417,6 +1441,15 @@ namespace CtsAgent
                 // 生成器必须能算出「每买 1 件增加多少收入」，否则没法算回本时间，只当普通目标
                 node.Repeatable = genCandidate && node.UnitIncomeLog > NegInf;
                 node.RepeatLeft = node.Repeatable ? MaxGeneratorBuys : 0;
+                // ★ 跨槽生成器（成本币种 ≠ 产出币种）：它是货币转换器，
+                //   PaybackLog = CostLog − UnitIncomeLog 在这里是**伪值**
+                //   （A 币成本对数 − B 币收入对数，两种货币不可通约）。
+                //   标记出来，让候选过滤与 rollout 内部门槛都别用它。
+                //   注意：PaybackLog 仍按原式保留 —— 它还被用于候选**排序**（只影响评估顺序，
+                //   无害）；真正有害的是拿它当**筛选门槛**把候选整个删掉。
+                node.CrossSlotIncome = node.UnitIncomeLog > NegInf
+                                       && node.IncomeSlotIdx >= 0
+                                       && node.IncomeSlotIdx != slotIdx;
                 node.PaybackLog = node.UnitIncomeLog > NegInf
                     ? node.CostLog - node.UnitIncomeLog
                     : double.PositiveInfinity;
