@@ -10,7 +10,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>CtsStudio</AssemblyName>
     <RootNamespace>CtsStudio</RootNamespace>
-    <Version>1.3.5</Version>
+    <Version>1.3.6</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- 程序图标（exe / 任务栏 / 窗口都取这里），由 build/make-icon.py 生成 -->
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>

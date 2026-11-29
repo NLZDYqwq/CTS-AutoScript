@@ -4,7 +4,7 @@
     <TargetFramework>net472</TargetFramework>
     <AssemblyName>CtsAgent</AssemblyName>
     <RootNamespace>CtsAgent</RootNamespace>
-    <Version>1.3.5</Version>
+    <Version>1.3.6</Version>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>

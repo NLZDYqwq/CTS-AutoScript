@@ -467,6 +467,9 @@ namespace CtsStudio.Core
                 Copy(src, obj, "banks");
                 Copy(src, obj, "logits");
                 Copy(src, obj, "tapTargets");
+                // ★ 点击目标的多选结果（空 = 全部适用）：前端用它渲染选中态，
+                //   漏了就会让「点击货币清单」永远显示全选。
+                Copy(src, obj, "tapTargetsSelected");
                 Copy(src, obj, "simType");
                 Copy(src, obj, "simSkips");
                 Copy(src, obj, "currencyNames");
@@ -515,6 +518,12 @@ namespace CtsStudio.Core
                 Copy(src, obj, "rebootCount");
                 Copy(src, obj, "realityBought");
                 Copy(src, obj, "rebootOrderSource");
+                // ★ 购买模式（auto / priority / cost）：插件一直在回传，但这一层漏了透传，
+                //   导致前端拿到 undefined → 回落到 "auto" → 每次 status 刷新（宿主每 1 秒一次）
+                //   都把用户刚点的按钮改回「推荐优先」。真机表现就是「点哪个都弹提示、按钮不动」。
+                Copy(src, obj, "realityBuyMode");
+                // 同上：前端用它判断「推荐项买不起、已降价兜底」这句提示，漏了就不显示。
+                Copy(src, obj, "realityFallbackToCost");
                 Copy(src, obj, "autoReboot");
                 Copy(src, obj, "rebootAutoBuy");
                 Copy(src, obj, "rebootMode");

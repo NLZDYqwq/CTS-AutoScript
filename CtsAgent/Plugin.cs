@@ -37,7 +37,7 @@ namespace CtsAgent{
     {
         public const string PluginGuid = "local.cts.agent";
         public const string PluginName = "CTS AutoScript";
-        public const string PluginVersion = "1.3.5";
+        public const string PluginVersion = "1.3.6";
         internal static ManualLogSource Log;
         // 速率上下限：与原 Plugin.cs:102-106 的 AcceptableValueRange(1f, 50f) 一致
         private const float MinCps = 1f;
