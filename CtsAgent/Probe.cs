@@ -523,9 +523,8 @@ namespace CtsAgent
                     string type = it.GetField("type", All)?.GetValue(item) as string ?? "";
                     if (string.IsNullOrEmpty(type)) continue;
 
-                    // 口径与 Probe.GardenList / AutoBuy.BuyGardenOnce 完全一致，改动必须三处同步。
                     string category = it.GetField("category", All)?.GetValue(item)?.ToString() ?? "";
-                    if (!IsGardenEntry(item, type, category) || (life ? category != "UPGRADE" : category != "UPGRADE_TECH")) continue;
+                    if (!IsGardenListEntry(item, type, category, life)) continue;
 
                     if (seen.Add(type)) types.Add(type);
                 }
@@ -570,11 +569,11 @@ namespace CtsAgent
                         string type = it.GetField("type", All)?.GetValue(item) as string ?? "";
                         if (string.IsNullOrEmpty(type)) continue;
 
-                        // 口径来自游戏自己的「进化 / 技术」名单（见 IsGardenEntry），不再写死 MetaTag：
+                        // 口径来自游戏自己的「进化 / 技术」名单（见 IsGardenListEntry / IsGardenEntry），不再写死 MetaTag：
                         // 带同一批 MetaTag 的研究节点（RESEARCH / RESEARCH_TECH，例如 Wings、Mayfly）和奖杯
                         // 在游戏那两页里根本不出现，混进来只会是一堆「已拥有 1」。
                         string category = it.GetField("category", All)?.GetValue(item)?.ToString() ?? "";
-                        if (!IsGardenEntry(item, type, category) || (life ? category != "UPGRADE" : category != "UPGRADE_TECH")) continue;
+                        if (!IsGardenListEntry(item, type, category, life)) continue;
 
                         // owned == 0 也要列：游戏「文明」页里「新石器时代」这类还没买过（显示 X0）但在售的条目
                         // 属于同一批面板条目，滤掉就会漏项。真的买不到的条目由 AutoBuy 的 IsUnlocked / 买得起判定拦。
@@ -922,6 +921,20 @@ namespace CtsAgent
                 if (!life && (s == "CIV_GARDEN" || s == "MODERN_GARDEN" || s == "FUTURE_GARDEN")) return true;
             }
             return false;
+        }
+
+        /// <summary>
+        /// 「生命 / 文明」列表页的条目判定：type 非空 + <see cref="IsGardenEntry"/> + category 分流
+        /// （生命 = UPGRADE，文明 = UPGRADE_TECH）。
+        ///
+        /// GardenTypes / GardenList 共用这一处；AutoBuy.BuyGardenOnce 同时买两类、不走分流，
+        /// 只调 IsGardenEntry —— 这个差异是有意的，不是漏同步。
+        /// </summary>
+        internal static bool IsGardenListEntry(object item, string type, string category, bool life)
+        {
+            if (string.IsNullOrEmpty(type)) return false;
+            if (!IsGardenEntry(item, type, category)) return false;
+            return life ? category == "UPGRADE" : category == "UPGRADE_TECH";
         }
 
         /// <summary>
