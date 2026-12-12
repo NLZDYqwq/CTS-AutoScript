@@ -412,25 +412,5 @@ namespace CtsStudio.Core
             return Path.Combine(appData, "Low", "Computer Lunch", "Cell to Singularity");
         }
 
-        /// <summary>在默认目录里按修改时间倒序列出候选存档文件。</summary>
-        public static List<string> ListSaveFiles(string dir)
-        {
-            var outList = new List<string>();
-            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return outList;
-
-            var files = new List<FileInfo>();
-            try
-            {
-                foreach (var f in new DirectoryInfo(dir).GetFiles("savedGames*.gd"))
-                    files.Add(f);
-                foreach (var f in new DirectoryInfo(dir).GetFiles("*.gd"))
-                    if (!f.Name.StartsWith("savedGames", StringComparison.OrdinalIgnoreCase)) files.Add(f);
-            }
-            catch { return outList; }
-
-            files.Sort(delegate (FileInfo x, FileInfo y) { return y.LastWriteTime.CompareTo(x.LastWriteTime); });
-            foreach (var f in files) outList.Add(f.FullName);
-            return outList;
-        }
     }
 }

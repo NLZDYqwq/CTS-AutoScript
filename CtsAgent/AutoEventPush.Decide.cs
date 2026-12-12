@@ -1174,13 +1174,6 @@ namespace CtsAgent
             try { return ToDouble(_pOwned.GetValue(item, null)); }
             catch { return -1.0; }
         }
-        /// <summary>同一条目的「未成交」日志最多每 10 秒一条，避免刷屏。</summary>
-        private void LogBuySkip(Node node, string reason)
-        {
-            if (string.IsNullOrEmpty(reason)) return;
-            if (!ItemLogAllowed("skip:" + node.Id, _runSeconds + 5.0)) return;
-            Log("活动推图 → 未成交 " + node.Id + "(" + node.Name + ")：" + reason);
-        }
 
         private bool TryBuy(Node node, out string reason)
         {

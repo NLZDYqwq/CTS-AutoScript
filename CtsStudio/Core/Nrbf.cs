@@ -155,18 +155,6 @@ namespace CtsStudio.Core
         public IDictionary<string, int> Counts { get { return _counts; } }
         public int TypeMetadataCount { get { return _classInfo.Count; } }
 
-        /// <summary>所有实例中类型名等于 tname 的对象（O(n)，n≈17k，够快）。</summary>
-        public List<NrbfObject> AllOfType(string tname)
-        {
-            var outList = new List<NrbfObject>();
-            foreach (var o in _obj.Values)
-            {
-                var no = o as NrbfObject;
-                if (no != null && no.TypeName == tname) outList.Add(no);
-            }
-            return outList;
-        }
-
         private static readonly Dictionary<int, char> PrimTag = new Dictionary<int, char>
         {
             {1,'b'},   // bool
@@ -548,14 +536,6 @@ namespace CtsStudio.Core
             return root;
         }
 
-        public static NrbfReader FromFile(string path)
-        {
-            byte[] data = File.ReadAllBytes(path);
-            var nr = new NrbfReader();
-            nr._r = new ByteReader(data);
-            return nr;
-        }
-
         public static NrbfReader FromBytes(byte[] data)
         {
             var nr = new NrbfReader();
@@ -666,15 +646,6 @@ namespace CtsStudio.Core
             if (o == null) return null;
             object v;
             return o.Fields.TryGetValue(name, out v) ? v : null;
-        }
-
-        /// <summary>BigDouble {mantissa, exponent} → double（可能溢出为 Infinity，调用方需容错）。</summary>
-        public static double BigDoubleValue(NrbfObject bd)
-        {
-            if (bd == null) return 0;
-            object m = Field(bd, "mantissa"), e = Field(bd, "exponent");
-            double mant = ToDouble(m), exp = ToDouble(e);
-            return mant * Math.Pow(10, exp);
         }
 
         public static double ToDouble(object v)
