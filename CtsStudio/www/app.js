@@ -1855,7 +1855,6 @@
     });
 
     $('#viewTitle').textContent = VIEW_META[name].title;
-    $('#viewSub').textContent = VIEW_META[name].sub;
 
     // 进入特定视图时的刷新动作
     if (isFunctionView(name) || name === 'stats') send({ type: 'agent', command: 'refreshStatus' });

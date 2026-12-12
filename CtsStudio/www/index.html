@@ -162,7 +162,6 @@
     <header class="topbar">
       <div class="topbar-left">
         <h1 class="topbar-title" id="viewTitle">自动点击</h1>
-        <p class="topbar-sub" id="viewSub">游戏内的自动化工具集合</p>
       </div>
       <div class="topbar-right">
         <div class="conn" id="connBadge" data-tip="游戏连接状态">
@@ -180,8 +179,7 @@
           <div class="fn-home-main">
             <div class="fn-home-text">
               <h3 class="fn-home-name">自动点击</h3>
-              <p class="fn-home-desc">按你设定的频率自动点击当前目标</p>
-            </div>
+                </div>
             <div class="fn-home-side">
               <span class="fn-home-state" id="fnHomeState-autoTap">已停止</span>
               <button class="btn fn-home-toggle" id="fnHomeToggle-autoTap" data-fn-toggle="autoTap" data-state="stopped">开启</button>
@@ -193,8 +191,7 @@
           <div class="fn-home-main">
             <div class="fn-home-text">
               <h3 class="fn-home-name">自动领奖励</h3>
-              <p class="fn-home-desc">到点就领加速、机器人与离线奖励，不用守着弹窗</p>
-            </div>
+                </div>
             <div class="fn-home-side">
               <span class="fn-home-state" id="fnHomeState-autoReward">已停止</span>
               <button class="btn fn-home-toggle" id="fnHomeToggle-autoReward" data-fn-toggle="autoReward" data-state="stopped">开启</button>
@@ -206,8 +203,7 @@
           <div class="fn-home-main">
             <div class="fn-home-text">
               <h3 class="fn-home-name">自动机器人</h3>
-              <p class="fn-home-desc">机器人充满即用，按你选的资源自动补充</p>
-            </div>
+                </div>
             <div class="fn-home-side">
               <span class="fn-home-state" id="fnHomeState-autoNanobot">已停止</span>
               <button class="btn fn-home-toggle" id="fnHomeToggle-autoNanobot" data-fn-toggle="autoNanobot" data-state="stopped">开启</button>
@@ -219,8 +215,7 @@
           <div class="fn-home-main">
             <div class="fn-home-text">
               <h3 class="fn-home-name">购买 · 进化技术</h3>
-              <p class="fn-home-desc">只在进化与技术面板里出手，买得起又已解锁的条目统统买下</p>
-            </div>
+                </div>
             <div class="fn-home-side">
               <span class="fn-home-state" id="fnHomeState-autoBuyUpgrade">已停止</span>
               <button class="btn fn-home-toggle" id="fnHomeToggle-autoBuyUpgrade" data-fn-toggle="autoBuyUpgrade" data-state="stopped">开启</button>
@@ -232,8 +227,7 @@
           <div class="fn-home-main">
             <div class="fn-home-text">
               <h3 class="fn-home-name">购买 · 生命文明</h3>
-              <p class="fn-home-desc">按你的逐项配置购买生命与文明，新条目自动入列</p>
-            </div>
+                </div>
             <div class="fn-home-side">
               <span class="fn-home-state" id="fnHomeState-autoBuyGarden">已停止</span>
               <button class="btn fn-home-toggle" id="fnHomeToggle-autoBuyGarden" data-fn-toggle="autoBuyGarden" data-state="stopped">开启</button>
@@ -245,8 +239,7 @@
           <div class="fn-home-main">
             <div class="fn-home-text">
               <h3 class="fn-home-name">自动重启</h3>
-              <p class="fn-home-desc">出现「建议重新启动」提示时跳过动画直接重启</p>
-            </div>
+                </div>
             <div class="fn-home-side">
               <span class="fn-home-state" id="fnHomeState-autoReboot">已停止</span>
               <button class="btn fn-home-toggle" id="fnHomeToggle-autoReboot" data-fn-toggle="autoReboot" data-state="stopped">开启</button>
@@ -258,8 +251,7 @@
           <div class="fn-home-main">
             <div class="fn-home-text">
               <h3 class="fn-home-name">预测矩阵</h3>
-              <p class="fn-home-desc">跟随游戏推荐目标自动研究，满级后自动升级</p>
-            </div>
+                </div>
             <div class="fn-home-side">
               <span class="fn-home-state" id="fnHomeState-autoPredict">已停止</span>
               <button class="btn fn-home-toggle" id="fnHomeToggle-autoPredict" data-fn-toggle="autoPredict" data-state="stopped">开启</button>
@@ -271,8 +263,7 @@
           <div class="fn-home-main">
             <div class="fn-home-text">
               <h3 class="fn-home-name">活动推图</h3>
-              <p class="fn-home-desc">用最短时间买完当前模拟的所有节点，显示预计完成时间</p>
-            </div>
+                </div>
             <div class="fn-home-side">
               <span class="fn-home-state" id="fnHomeState-autoEventPush">已关闭</span>
               <button class="btn fn-home-toggle" id="fnHomeToggle-autoEventPush" data-fn-toggle="autoEventPush" data-state="stopped">开启</button>
@@ -337,12 +328,10 @@
                   <input type="checkbox" id="respectLimit" checked disabled>
                   <span>遵守游戏限流</span>
                 </label>
-                <p class="hint hint-sm">开启后，达到游戏侧速率上限时自动让步，避免触发风控。</p>
                 <label class="check-line">
                   <input type="checkbox" id="progressBarAuto" checked disabled>
                   <span>自动点进度条</span>
                 </label>
-                <p class="hint hint-sm">活动里「点一下才跑条、跑满给货币」的节点（比如蜜蜂），开启后会自动帮你点。</p>
               </div>
 
               <!-- 点击货币：可多选；只列出当前模拟适用的货币 -->
@@ -356,7 +345,6 @@
                 <div class="currency-list" id="currencyList" data-probe>
                   <span class="currency-item is-empty">—</span>
                 </div>
-                <p class="hint hint-sm">点击切换选中；只有当前模拟适用的货币会出现，切换场景会自动按交集生效。全部不选 = 点全部适用货币。</p>
               </div>
             </div>
 
@@ -410,7 +398,6 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>加速续满</strong>
-                  <span class="auto-state" id="boostFillText" data-probe>开启后连续续到计时器上限</span>
                 </div>
                 <div class="auto-control">
                   <label class="check-line" id="boostFillToggle" data-probe aria-label="加速续满">
@@ -460,7 +447,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>补充方式</strong>
-                  <span class="auto-state">免费冷却没好时，允许用哪种资源补充</span>
+                  
                 </div>
                 <div class="auto-control">
                   <div class="segmented" id="nanobotRechargeSeg" role="group" aria-label="机器人补充方式">
@@ -507,7 +494,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>购买间隔</strong>
-                  <span class="auto-state">每轮自动购买的间隔（秒）</span>
+                  
                 </div>
                 <div class="auto-control">
                   <div class="field-inline">
@@ -520,7 +507,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>已买项数</strong>
-                  <span class="auto-state">本存档已自动买下的进化 / 技术条目</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="upgradeBoughtText" data-probe>0 项</span>
@@ -552,7 +539,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>购买数量</strong>
-                  <span class="auto-state">生命 / 文明每次购买的数量</span>
+                  
                 </div>
                 <div class="auto-control">
                   <div class="segmented" id="gardenAmountSeg" role="group" aria-label="购买数量">
@@ -567,7 +554,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>购买间隔</strong>
-                  <span class="auto-state">每轮自动购买的间隔（秒）</span>
+                  
                 </div>
                 <div class="auto-control">
                   <div class="field-inline">
@@ -580,7 +567,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>购买顺序</strong>
-                  <span class="auto-state">按次序 = 用下方「次序」列；按成本 = 便宜的先买；按效率 = 每秒产量增量 ÷ 花费 最高的先买</span>
+                  
                 </div>
                 <div class="auto-control">
                   <div class="segmented" id="gardenOrderSeg" role="group" aria-label="购买顺序">
@@ -594,7 +581,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>推图模式</strong>
-                  <span class="auto-state">地图上还没有任何数量的生命 / 文明，不等购买间隔，直接买到最大</span>
+                  
                 </div>
                 <div class="auto-control">
                   <label class="switch" id="gardenPushToggle" data-probe aria-label="推图模式">
@@ -606,7 +593,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>自动同步列表</strong>
-                  <span class="auto-state">开启时与游戏研究树比对，自动增删列表条目；已有条目的设置保持不变，每 10 分钟巡检一次</span>
+                  
                 </div>
                 <div class="auto-control">
                   <label class="switch" id="gardenSyncToggle" data-probe aria-label="自动同步列表">
@@ -618,7 +605,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>上次同步</strong>
-                  <span class="auto-state">最近一次与游戏研究树比对的结果</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="gardenSyncText" data-probe>尚未同步</span>
@@ -627,7 +614,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>立即同步</strong>
-                  <span class="auto-state">马上与游戏研究树比对一次，结果写入下方列表</span>
+                  
                 </div>
                 <div class="auto-control">
                   <button class="btn btn-ghost btn-sm" id="gardenSyncNow" data-probe>立即同步</button>
@@ -636,7 +623,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>已买数</strong>
-                  <span class="auto-state">本存档已自动买下的生命 / 文明条目</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="gardenBoughtText" data-probe>0 项</span>
@@ -687,6 +674,7 @@
               </tbody>
             </table>
           </div>
+        <p class="hint" id="gardenDirtyHint" hidden>有未应用的修改，请点右上角「应用配置」。</p>
           <div class="pager">
             <button class="btn btn-ghost btn-sm" id="gardenPrev">上一页</button>
             <span class="pager-info" id="gardenPageInfo">第 1 / 1 页</span>
@@ -699,18 +687,6 @@
           </div>
         </div>
 
-        <div class="card">
-          <div class="card-head"><h2 class="card-title">说明</h2></div>
-          <p class="hint">
-            这里只列出<span id="gardenScopeHint">当前分组</span>中你已经解锁（已拥有 &gt; 0）的条目；
-            未解锁的条目不显示，因为它们现在还买不到。
-          </p>
-          <p class="hint">
-            「数量」填 −1 表示一次买到最大，填 0 表示跟随自动购买页的全局数量，正数表示固定数量。
-            「上限」为 0 表示不限制，达到上限后不再购买。「次序」越小越先买。
-          </p>
-          <p class="hint" id="gardenDirtyHint" hidden>有未应用的修改，请点右上角「应用配置」。</p>
-        </div>
       </section>
 
       <!-- ---------------------- 自动重启 ---------------------- -->
@@ -734,7 +710,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>重启条件</strong>
-                  <span class="auto-state">系统建议 = 出现「建议重新启动」提示时才重启；按时间 / 按飞升罐 = 满足数值才重启</span>
+                  
                 </div>
                 <div class="auto-control">
                   <div class="segmented" id="rebootModeSeg" role="group" aria-label="重启条件">
@@ -748,7 +724,7 @@
               <div class="auto-row" id="rebootTimeRow" hidden>
                 <div class="auto-label">
                   <strong>重启间隔</strong>
-                  <span class="auto-state">每隔这么多分钟重启一次</span>
+                  
                 </div>
                 <div class="auto-control">
                   <div class="field-inline">
@@ -762,7 +738,7 @@
               <div class="auto-row" id="rebootFillsRow" hidden>
                 <div class="auto-label">
                   <strong>飞升罐目标</strong>
-                  <span class="auto-state">填到这么多个飞升罐再重启，0 = 跟随游戏要求</span>
+                  
                 </div>
                 <div class="auto-control">
                   <div class="field-inline">
@@ -776,7 +752,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>重启进度</strong>
-                  <span class="auto-state">游戏自己判定：飞升罐填充数超过所需数即推荐重启</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="rebootFillText" data-probe>飞升罐 0 / 2</span>
@@ -786,7 +762,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>已重启次数</strong>
-                  <span class="auto-state">本存档由自动重启完成的次数</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="rebootCountText" data-probe>0 次</span>
@@ -815,7 +791,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>购买模式</strong>
-                  <span class="auto-state">按什么顺序买现实升级</span>
+                  
                 </div>
                 <div class="auto-control">
                   <div class="segmented" id="realityModeRow" role="group" aria-label="购买模式">
@@ -829,7 +805,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>购买顺序来源</strong>
-                  <span class="auto-state">每轮按哪张表决定先后</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="rebootOrderText" data-probe>—</span>
@@ -839,7 +815,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>现实升级币</strong>
-                  <span class="auto-state">熵比特与想法比特，重启后不清零</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="rebootCoinsText" data-probe>熵比特 0 · 想法比特 0</span>
@@ -849,7 +825,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>已买现实升级</strong>
-                  <span class="auto-state">本存档已自动买下的现实升级条目</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="rebootBoughtText" data-probe>0 项</span>
@@ -883,7 +859,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>当前研究目标</strong>
-                  <span class="auto-state">跟随游戏自带推荐算法自动切换</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="predictUnitText" data-probe>等待游戏解锁</span>
@@ -893,7 +869,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>等级</strong>
-                  <span class="auto-state">当前研究目标的等级 / 满级</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="predictLevelText" data-probe>Lv0 / 0</span>
@@ -903,7 +879,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>升级进度</strong>
-                  <span class="auto-state">进度练满即执行升级</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="progress-bar"><span class="progress-fill" id="predictProgressFill"></span></span>
@@ -914,7 +890,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>可升级</strong>
-                  <span class="auto-state">场上有单位满级就立刻直接升级（Refine），不等游戏推荐挑时机</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="predictPromoteText" data-probe>未满级</span>
@@ -924,7 +900,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>已完成升级</strong>
-                  <span class="auto-state">本存档由预测矩阵完成的升级次数</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="predictUpgradesText" data-probe>0 次</span>
@@ -934,7 +910,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>已解锁 Holder</strong>
-                  <span class="auto-state">参与本次研究推进的 Holder 数量</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="predictHoldersText" data-probe>0 项</span>
@@ -944,7 +920,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>研究速度</strong>
-                  <span class="auto-state">当前研究速度倍率</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="predictSpeedText" data-probe>x1.00</span>
@@ -954,7 +930,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>说明</strong>
-                  <span class="auto-state">自动跟随游戏自带的推荐算法选择研究目标，等级练满后自动升级（Refine），与游戏内置自动化行为一致；该项需要游戏内已解锁 Prediction Matrix。</span>
+                  
                 </div>
               </div>
             </div>
@@ -993,7 +969,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>清空进度</strong>
-                  <span class="auto-state">每个节点买过 1 次即算清空</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="eventPushProgressText" data-probe>—</span>
@@ -1003,7 +979,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>待解锁节点</strong>
-                  <span class="auto-state">需等级或商店解锁，不计入清空进度</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="eventPushLockedText" data-probe>—</span>
@@ -1013,7 +989,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>预计清空用时</strong>
-                  <span class="auto-state">按当前产出的滚动推演，会随购买实时刷新</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="eventPushRemainText" data-probe>—</span>
@@ -1023,7 +999,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>预计完成时刻</strong>
-                  <span class="auto-state">本地时间</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="eventPushEtaText" data-probe>—</span>
@@ -1033,7 +1009,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>活动剩余时间</strong>
-                  <span class="auto-state">不在活动场景时显示「非活动场景」</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="eventPushSimLeftText" data-probe>—</span>
@@ -1043,7 +1019,7 @@
               <div class="auto-row">
                 <div class="auto-label">
                   <strong>下一步计划</strong>
-                  <span class="auto-state">规划器当前决定买什么，或攒钱等升级</span>
+                  
                 </div>
                 <div class="auto-control">
                   <span class="fn-value" id="eventPushPlanText" data-probe>—</span>
@@ -1165,12 +1141,12 @@
             <div class="stat-card">
               <div class="stat-label">当前模拟</div>
               <div class="stat-value" id="statsSim">—</div>
-              <div class="stat-sub">游戏当前所处的时代</div>
+              
             </div>
             <div class="stat-card">
               <div class="stat-label">连接状态</div>
               <div class="stat-value" id="statsConn">未连接</div>
-              <div class="stat-sub">与游戏内插件的通信</div>
+              
             </div>
             <div class="stat-card">
               <div class="stat-label">点击速率</div>
@@ -1180,17 +1156,17 @@
             <div class="stat-card">
               <div class="stat-label">已点击次数</div>
               <div class="stat-value" id="statsTap">—</div>
-              <div class="stat-sub">发起的点击总数</div>
+              
             </div>
             <div class="stat-card">
               <div class="stat-label">点击确认成功</div>
               <div class="stat-value" id="statsVerified">—</div>
-              <div class="stat-sub">被游戏记录入账的点击</div>
+              
             </div>
             <div class="stat-card">
               <div class="stat-label">失败次数</div>
               <div class="stat-value" id="statsFail">—</div>
-              <div class="stat-sub">目标未就绪等原因未生效</div>
+              
             </div>
           </div>
         </div>
@@ -1201,7 +1177,7 @@
             <div class="stat-card" id="statsLogitsCard">
               <div class="stat-label">罗吉特</div>
               <div class="stat-value" id="statsLogits">—</div>
-              <div class="stat-sub">当前累计的罗吉特数量</div>
+              
             </div>
           </div>
         </div>
@@ -1247,12 +1223,12 @@
             <div class="stat-card">
               <div class="stat-label">达尔文</div>
               <div class="stat-value" id="statsDarwin">—</div>
-              <div class="stat-sub">当前余量</div>
+              
             </div>
             <div class="stat-card">
               <div class="stat-label">机器人次数</div>
               <div class="stat-value" id="statsNanobot">—</div>
-              <div class="stat-sub">剩余可用次数</div>
+              
             </div>
             <div class="stat-card">
               <div class="stat-label">加速剩余</div>
@@ -1393,7 +1369,6 @@
             <button class="btn" id="pickSaveDirBtn">浏览…</button>
             <button class="btn btn-ghost" id="applySaveDirBtn">保存</button>
           </div>
-          <p class="hint">游戏存档目录，用于自动发现与载入存档文件。</p>
           <p class="hint mono" id="saveDirHint"></p>
         </div>
 
@@ -1404,7 +1379,6 @@
             <button class="segment" data-theme-value="light" role="radio" aria-checked="false">浅色</button>
             <button class="segment" data-theme-value="dark" role="radio" aria-checked="false">深色</button>
           </div>
-          <p class="hint">「跟随系统」会随 Windows 的浅色 / 深色设置自动切换。</p>
         </div>
 
         <div class="card">
@@ -1412,14 +1386,14 @@
           <label class="switch-row">
             <span class="switch-text">
               <span class="switch-title">游戏进程检测</span>
-              <span class="switch-desc">自动检测《从细胞到奇点》是否运行，并启用代理控制。</span>
+              
             </span>
             <span class="switch"><input type="checkbox" id="detectGame" checked><span class="switch-track"></span></span>
           </label>
           <label class="switch-row">
             <span class="switch-text">
               <span class="switch-title">启动时自动载入最新存档</span>
-              <span class="switch-desc">启动 CTS AutoScript 后自动解析存档目录中修改时间最新的文件。</span>
+              
             </span>
             <span class="switch"><input type="checkbox" id="autoLoad" checked><span class="switch-track"></span></span>
           </label>
@@ -1429,7 +1403,6 @@
             <div class="kv-row"><dt>插件</dt><dd id="setPluginState">—</dd></div>
             <div class="kv-row"><dt>WebView2</dt><dd id="setWebviewState">—</dd></div>
           </dl>
-          <p class="hint">首次使用请先安装前置，安装进度会实时写入日志页。</p>
           <div class="field-row">
             <button class="btn btn-primary" id="prereqInstallBtn">一键安装前置</button>
             <button class="btn" id="prereqRecheckBtn">重新检测</button>
@@ -1443,14 +1416,14 @@
           <label class="switch-row">
             <span class="switch-text">
               <span class="switch-title">干跑模式</span>
-              <span class="switch-desc">只看流程不动手：日志照常记录，点击与购买都不会真正执行。</span>
+              
             </span>
             <span class="switch" id="dryRunToggle"><input type="checkbox" id="dryRunToggleInput"><span class="switch-track"></span></span>
           </label>
           <div class="auto-row">
             <div class="auto-label">
               <strong>达尔文护栏</strong>
-              <span class="auto-state">达尔文余量低于该值时，自动购买会停下来</span>
+              
             </div>
             <div class="auto-control">
               <div class="field-inline">
@@ -1472,7 +1445,7 @@
           <div class="auto-row">
             <div class="auto-label">
               <strong>更新源</strong>
-              <span class="auto-state">填发布页的 owner/repo，检查更新时从这里读取版本说明。</span>
+              
             </div>
             <div class="auto-control">
               <div class="field-inline">
