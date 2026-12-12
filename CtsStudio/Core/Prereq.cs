@@ -58,6 +58,10 @@ namespace CtsStudio.Core
     /// 这里的全部方法都是**同步阻塞**的（动文件、读注册表、解压），
     /// 调用方必须在 Task.Run 里跑，绝不能在 UI 线程直接调。
     /// 进度通过 Action&lt;PrereqProgress&gt; 逐行回调，日志由本类自己写 HostLog。
+    ///
+    /// 与 deploy\install.ps1（无界面 / 脚本化安装）是**有意保留的双实现**：
+    /// 改 BepInEx 版本 / 插件路径 / 配置路径 / 卸载语义必须两边同步，
+    /// 跑 CtsStudio\_test\check-prereq-sync.ps1 可机器检查是否分叉。
     /// </summary>
     public static class Prereq
     {

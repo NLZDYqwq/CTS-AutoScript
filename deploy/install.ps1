@@ -13,6 +13,9 @@
 #    powershell ... -File install.ps1 -Uninstall -RemoveBepInEx   # 连 BepInEx 一起卸
 #
 #  本脚本不写注册表、不改系统设置、不联网，只在游戏目录里放文件。
+#  与 CtsStudio/Core/Prereq.cs（宿主 GUI 一键安装）是有意保留的双实现：
+#  改 BepInEx 版本 / 插件路径 / 配置路径 / 卸载语义必须两边同步，
+#  跑 CtsStudio\_test\check-prereq-sync.ps1 可机器检查。
 # ============================================================================
 [CmdletBinding()]
 param(

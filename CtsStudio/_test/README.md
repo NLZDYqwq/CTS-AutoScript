@@ -262,3 +262,22 @@ pwsh -NoProfile -File CtsStudio\_test\check-status-fields.ps1 -AgentClientPath $
 ```
 
 发布前建议跑一次；它不依赖游戏或宿主，纯静态检查。
+
+## 9. 一键安装双实现同步（check-prereq-sync.ps1）
+
+前置安装有两套**有意保留**的实现：
+- 宿主 GUI：`CtsStudio/Core/Prereq.cs`（发行版普通用户走这条）
+- 无界面 / 脚本化：`deploy/install.ps1` + `一键安装.bat` / `卸载.bat`
+
+两套各自维护 BepInEx 版本、插件目标路径、配置路径与卸载语义，一边改了另一边没跟
+不会报错，只会让用户拿到两套行为不同的安装结果。
+
+```powershell
+# 退出码：0 = 一致；1 = 发现分叉（会列出差异行）
+pwsh -NoProfile -File CtsStudio\_test\check-prereq-sync.ps1
+```
+
+检查项：BepInEx 包文件名、插件 dll 文件名、插件配置相对路径（两边基准目录不同，已归一化）、
+插件目标目录、卸载语义（只卸插件 / 连 BepInEx 一起卸）。
+
+改任一侧的安装行为后跑一次；分叉时按提示同步另一侧。
