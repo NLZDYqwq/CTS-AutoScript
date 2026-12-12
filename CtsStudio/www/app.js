@@ -53,16 +53,6 @@
     saveDir: '',
     save: null,                        // { path, size, mtime, sha1, counts, bank, items, timers, custom }
 
-    // 道具表格
-    items: [],
-    itemQuery: '',
-    itemGroup: 'all',
-    itemOnlyOwned: false,
-    sortKey: 'id',
-    sortDir: 'asc',
-    page: 1,
-    pageSize: 50,
-
     // 代理
     agent: {
       connected: false, running: false, rate: 10, respectLimit: true,
@@ -90,9 +80,6 @@
       // 货币存量，形如 "熵 1.61e168;想法 2.57e152"（宿主已按当前模拟过滤好，前端只按 ; 拆）
       banks: ''
     },
-
-    // 计时器
-    timers: [],
 
     // 日志
     logs: [],
@@ -564,29 +551,6 @@
     return n.toLocaleString('en-US');
   }
 
-  /** 字节数 → 人类可读 */
-  function formatBytes(n) {
-    n = Number(n);
-    if (!isFinite(n) || n <= 0) return '—';
-    var units = ['B', 'KB', 'MB', 'GB'];
-    var i = 0;
-    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-    return (i === 0 ? n : n.toFixed(2)) + ' ' + units[i];
-  }
-
-  /** 把可能是 ticks 的超大整数安全转成 BigInt（失败则返回 null） */
-  function toBigIntSafe(v) {
-    if (v === null || v === undefined || v === '') return null;
-    try {
-      if (typeof v === 'bigint') return v;
-      var s = String(v).trim();
-      if (/^[+-]?\d+$/.test(s)) return BigInt(s);
-      var n = Number(s);
-      if (isFinite(n)) return BigInt(Math.trunc(n));
-    } catch (err) { /* 忽略 */ }
-    return null;
-  }
-
   /** 吐司提示 */
   function toast(message, kind) {
     var host_ = $('#toastHost');
@@ -692,9 +656,6 @@
      ====================================================================== */
 
   var VIEW_META = {
-    overview:  { title: '概览',   sub: '存档概览与游戏连接状态' },
-    items:     { title: '道具',   sub: '浏览与检索存档中的全部道具条目' },
-    timers:    { title: '计时器', sub: '游戏内计时器的剩余时间与进度' },
     functions: { title: '函数',   sub: '全部函数一览，可快速开关、固定到侧栏' },
     agent:     { title: '自动点击', sub: '控制游戏内代理插件' },
     reward:    { title: '自动领奖励', sub: '把没满的加速续满（可选），并领掉离线奖励' },
@@ -1888,7 +1849,7 @@
       b.classList.toggle('is-active', b.getAttribute('data-view') === name);
     });
     $$('.view').forEach(function (v) {
-      // 带 hidden 的视图（概览 / 道具 / 计时器）已从界面摘除，永远不点亮
+      // 带 hidden 的视图不点亮（保留该机制：以后新增隐藏页时不用改这里）
       var reachable = !v.hasAttribute('hidden');
       v.classList.toggle('is-active', reachable && v.getAttribute('data-view') === name);
     });
@@ -1899,7 +1860,6 @@
     // 进入特定视图时的刷新动作
     if (isFunctionView(name) || name === 'stats') send({ type: 'agent', command: 'refreshStatus' });
     if (name === 'garden') loadGardenList();
-    if (name === 'timers') renderTimers();
     if (name === 'news') { renderAppInfo(); renderUpdateText(); renderChangelog(); }
 
     // 切换视图后把内容区滚回顶部：
@@ -1912,353 +1872,17 @@
     scheduleProbe('view:' + name);
   }
 
-  /* ========================================================================
-     四、概览页
-     ====================================================================== */
-
-  var COUNT_LABELS = {
-    metaVars: 'metaVars（元变量）',
-    customVars: 'customVars（自定义变量）',
-    mainItems: 'mainItems（主进化道具）',
-    dinoItems: 'dinoItems（恐龙时代）',
-    beyondItems: 'beyondItems（超越时代）',
-    eventItems: 'eventItems（活动道具）',
-    timers: 'timers（计时器）',
-    stateVars: 'stateVars（状态变量）',
-    mainRanks: 'mainRanks（主线等级）',
-    dinoRanks: 'dinoRanks（恐龙等级）',
-    beyondRanks: 'beyondRanks（超越等级）',
-    eventRanks: 'eventRanks（活动等级）'
-  };
-
-  /** 当前载入的存档（单存档模型） */
-  function activeSave() { return state.save; }
-
-  function renderOverview() {
-    var sv = activeSave();
-
-    // —— 顶部统计卡片 ——
-    if (sv) {
-      var totalEntries = sv.items ? sv.items.length : 0;
-      var ownedCount = sv.items ? sv.items.filter(function (it) {
-        var p = parseBig(it.owned);
-        return p && (p.m !== 0);
-      }).length : 0;
-
-      $('#statEntries').textContent = formatInt(totalEntries);
-      $('#statEntriesSub').textContent = '含 ' + formatInt(countGroups(sv.items)) + ' 个分类';
-      $('#statOwned').textContent = formatInt(ownedCount);
-      $('#statOwnedSub').textContent = totalEntries
-        ? '解锁率 ' + (ownedCount / totalEntries * 100).toFixed(1) + '%'
-        : 'owned > 0 的道具';
-      $('#statEvo').textContent = (sv.bank && sv.bank.evo) ? formatNumber(sv.bank.evo) : '—';
-      $('#statEvoSub').textContent = (sv.bank && sv.bank.evo) ? '熵 / 进化点' : '存档中无 EVO 字段';
-    } else {
-      $('#statEntries').textContent = '—';
-      $('#statEntriesSub').textContent = '尚未载入存档';
-      $('#statOwned').textContent = '—';
-      $('#statOwnedSub').textContent = 'owned > 0 的道具';
-      $('#statEvo').textContent = '—';
-      $('#statEvoSub').textContent = '熵 / 进化点';
-    }
-
-    renderConnUI();
-
-    // —— 存档文件信息 ——
-    if (sv) {
-      var pathEl = $('#metaPath');
-      pathEl.textContent = sv.path || '—';
-      pathEl.setAttribute('data-tip', sv.path || '');
-      $('#metaSize').textContent = formatBytes(sv.size) + (sv.size ? '（' + formatInt(sv.size) + ' 字节）' : '');
-      $('#metaMtime').textContent = sv.mtime || '—';
-      var sha = sv.sha1 || '';
-      $('#metaSha1').textContent = sha ? sha.slice(0, 12) + '…' : '—';
-      $('#metaSha1').setAttribute('data-tip', sha || '');
-    } else {
-      $('#metaPath').textContent = '—';
-      $('#metaSize').textContent = '—';
-      $('#metaMtime').textContent = '—';
-      $('#metaSha1').textContent = '—';
-    }
-
-    // —— 分类计数表 ——
-    var body = $('#overviewCounts');
-    if (sv && sv.counts) {
-      var rows = Object.keys(COUNT_LABELS).map(function (k) {
-        var v = sv.counts[k];
-        if (v === undefined || v === null) return '';
-        return '<tr><td>' + esc(COUNT_LABELS[k]) + '</td>' +
-               '<td class="num">' + esc(formatInt(v)) + '</td></tr>';
-      }).join('');
-      body.innerHTML = rows || '<tr class="empty-row"><td colspan="2">存档中没有计数信息</td></tr>';
-    } else {
-      body.innerHTML = '<tr class="empty-row"><td colspan="2">尚未载入存档</td></tr>';
-    }
-  }
-
-  /** 统计道具涉及多少个分类 */
-  function countGroups(items) {
-    if (!items) return 0;
-    var set = {};
-    items.forEach(function (it) { set[it.group] = 1; });
-    return Object.keys(set).length;
-  }
-
-  /** 顶部连接状态徽章 + 概览页的连接卡片 */
+  /** 顶部连接状态徽章 */
   function renderConnUI() {
     var on = !!state.connected;
     var badge = $('#connBadge');
     badge.classList.toggle('is-on', on);
     $('#connText').textContent = on ? '已连接游戏' : '未连接';
 
-    $('#statConn').textContent = on ? '已连接' : '未连接';
-    $('#statConn').style.color = on ? 'var(--ok)' : '';
-    $('#statConnSub').textContent = on
-      ? (state.agent.running ? '代理运行中 · ' + state.agent.rate + ' 次/秒' : '代理已停止')
-      : '未检测到游戏进程';
-
     var about = $('#aboutHost');
     if (about) about.textContent = host ? '已连接到 WebView2 宿主' : '未检测到 WebView2 宿主';
     var src = $('#aboutSource');
     if (src) src.textContent = IS_PREVIEW ? 'mock.js（预览数据）' : '宿主实时数据';
-  }
-
-  /* ========================================================================
-     五、道具页
-     ====================================================================== */
-
-  // 道具数据源版本号：每次载入/清除存档时自增，用于道具列表缓存失效
-  var itemsVersion = 0;
-
-  function currentItemsSource() {
-    var sv = state.save;
-    return sv && sv.items ? sv.items : [];
-  }
-
-  /**
-   * 过滤 + 排序后的完整结果集。
-   * 2500+ 条目下，排序成本不低，这里按「数据源版本 + 过滤条件 + 排序条件」做缓存，
-   * 同一批参数在翻页时只会计算一次。
-   */
-  var itemCache = { key: '', list: [] };
-
-  function itemsCacheKey() {
-    // 数据源用一个自增版本号标记，避免每次拼接 item id 造成额外开销
-    return [itemsVersion, state.itemQuery, state.itemGroup,
-            state.itemOnlyOwned ? 1 : 0, state.sortKey, state.sortDir].join('|');
-  }
-
-  function computeItems() {
-    var key = itemsCacheKey();
-    if (itemCache.key === key) return itemCache.list;
-
-    var src = currentItemsSource();
-    var q = state.itemQuery.trim().toLowerCase();
-    var grp = state.itemGroup;
-    var onlyOwned = state.itemOnlyOwned;
-
-    var out = src.filter(function (it) {
-      if (grp !== 'all' && it.group !== grp) return false;
-      if (onlyOwned) {
-        var p = parseBig(it.owned);
-        if (!p || p.m === 0) return false;
-      }
-      if (q && String(it.id).toLowerCase().indexOf(q) < 0) return false;
-      return true;
-    });
-
-    var sk = state.sortKey;
-    var dir = state.sortDir === 'asc' ? 1 : -1;
-
-    out.sort(function (a, b) {
-      var r;
-      if (sk === 'owned') {
-        r = compareBig(a.owned, b.owned);
-      } else if (sk === 'ownedExponent' || sk === 'progress' || sk === 'automationLevel') {
-        var na = Number(a[sk]) || 0;
-        var nb = Number(b[sk]) || 0;
-        r = na - nb;
-      } else {
-        r = String(a[sk]).localeCompare(String(b[sk]));
-      }
-      if (r === 0) r = String(a.id).localeCompare(String(b.id));   // 稳定排序
-      return r * dir;
-    });
-
-    itemCache = { key: key, list: out };
-    return out;
-  }
-
-  function renderItems() {
-    var list = computeItems();
-    var total = list.length;
-    var pageSize = state.pageSize;
-    var pageCount = Math.max(1, Math.ceil(total / pageSize));
-
-    if (state.page > pageCount) state.page = pageCount;
-    if (state.page < 1) state.page = 1;
-
-    var start = (state.page - 1) * pageSize;
-    var rows = list.slice(start, start + pageSize);
-
-    var body = $('#itemBody');
-    if (!rows.length) {
-      var src = currentItemsSource();
-      body.innerHTML = '<tr class="empty-row"><td colspan="6">' +
-        (src.length ? '没有匹配的道具' : '尚未载入存档') + '</td></tr>';
-    } else {
-      body.innerHTML = rows.map(function (it) {
-        var ownedP = parseBig(it.owned);
-        var ownedCls = (ownedP && ownedP.m !== 0) ? '' : ' style="color:var(--text-3)"';
-        return '<tr>' +
-          '<td class="mono-cell">' + esc(it.id) + '</td>' +
-          '<td>' + esc(it.group) + '</td>' +
-          '<td class="num"' + ownedCls + ' title="' + esc(it.owned) + '">' + esc(formatNumber(it.owned)) + '</td>' +
-          '<td class="num">' + esc(it.ownedExponent) + '</td>' +
-          '<td class="num">' + esc(formatNumber(it.progress)) + '</td>' +
-          '<td class="num">' + esc(it.automationLevel) + '</td>' +
-        '</tr>';
-      }).join('');
-    }
-
-    $('#itemCount').textContent = '共 ' + formatInt(total) + ' 条' +
-      (total !== currentItemsSource().length ? '（已筛选）' : '');
-    $('#pageInfo').textContent = '第 ' + state.page + ' / ' + pageCount + ' 页';
-    $('#pagePrev').disabled = state.page <= 1;
-    $('#pageNext').disabled = state.page >= pageCount;
-
-    // 表头排序标记
-    $$('#itemTable th.sortable').forEach(function (th) {
-      var k = th.getAttribute('data-sort');
-      th.classList.toggle('sorted-asc', k === state.sortKey && state.sortDir === 'asc');
-      th.classList.toggle('sorted-desc', k === state.sortKey && state.sortDir === 'desc');
-    });
-  }
-
-  /* ========================================================================
-     七、计时器页
-     ====================================================================== */
-
-  // .NET DateTime.Ticks：1 秒 = 10^7 ticks
-  var TICKS_PER_SECOND = 10000000n;
-
-  // .NET ticks 的纪元是 0001-01-01，而 Unix 纪元(1970-01-01)对应的 ticks 就是下面这个常量。
-  // 换算当前时间必须补上这段偏移，否则 elapsed 会算成巨大的负数，
-  // 所有计时器都会被误判为「基准未知」。
-  var DOTNET_EPOCH_TICKS = 621355968000000000n;
-
-  function renderTimers() {
-    var list = state.timers || [];
-    var body = $('#timerBody');
-    $('#timerCount').textContent = '共 ' + formatInt(list.length) + ' 个计时器';
-
-    if (!list.length) {
-      body.innerHTML = '<tr class="empty-row"><td colspan="5">尚未载入存档</td></tr>';
-      return;
-    }
-
-    body.innerHTML = list.map(function (t, i) {
-      return '<tr data-timer="' + i + '">' +
-        '<td class="mono-cell">' + esc(t.id) + '</td>' +
-        '<td class="num mono-cell">' + esc(String(t.startTime)) + '</td>' +
-        '<td class="num mono-cell">' + esc(String(t.duration)) + '</td>' +
-        '<td class="timer-remain">—</td>' +
-        '<td><div class="progress-bar"><span class="progress-fill"></span></div>' +
-        '<span class="progress-text"></span></td>' +
-      '</tr>';
-    }).join('');
-
-    tickTimers();
-  }
-
-  /**
-   * 计算单个计时器的剩余 ticks（BigInt 安全）。
-   * 返回 { remain, dur, elapsed, stale } —— stale 表示 startTime 的时间基准
-   * 与 .NET ticks 不匹配（存档里出现过来自未来的超大值），此时不臆造进度。
-   */
-  function timerRemain(t) {
-    var start = toBigIntSafe(t.startTime);
-    var dur = toBigIntSafe(t.duration);
-    if (start === null || dur === null || dur <= 0n) return null;
-
-    var nowTicks = BigInt(Date.now()) * 10000n + DOTNET_EPOCH_TICKS;   // 当前时间 → .NET ticks
-    var elapsed = nowTicks - start;
-
-    // startTime 落在未来超过一年：说明该存档用的是别的时间基准，
-    // 此时只显示时长，不显示一个错误的倒计时。
-    var oneYearTicks = 365n * 24n * 3600n * 10000000n;
-    if (elapsed < -oneYearTicks) {
-      return { remain: dur, dur: dur, elapsed: 0n, stale: true };
-    }
-
-    if (elapsed < 0n) elapsed = 0n;
-
-    var remain = dur - elapsed;
-    if (remain < 0n) remain = 0n;
-
-    return { remain: remain, dur: dur, elapsed: elapsed, stale: false };
-  }
-
-  /** 把 ticks 差格式化为「1天2小时3分4秒」 */
-  function formatDuration(ticksBig) {
-    var totalSec = Number(ticksBig / TICKS_PER_SECOND);   // 已足够显示，不需要更高精度
-    if (!isFinite(totalSec) || totalSec < 0) return '—';
-
-    var d = Math.floor(totalSec / 86400);
-    var h = Math.floor((totalSec % 86400) / 3600);
-    var m = Math.floor((totalSec % 3600) / 60);
-    var s = Math.floor(totalSec % 60);
-
-    if (d > 0) return d + '天' + h + '小时';
-    if (h > 0) return h + '小时' + m + '分';
-    if (m > 0) return m + '分' + s + '秒';
-    return s + '秒';
-  }
-
-  /** 每秒刷新一次剩余时间与进度条（只改单元格，不重建表格） */
-  function tickTimers() {
-    var list = state.timers || [];
-    if (!list.length) return;
-
-    list.forEach(function (t, i) {
-      var row = document.querySelector('tr[data-timer="' + i + '"]');
-      if (!row) return;
-
-      var info = timerRemain(t);
-      var remainCell = $('.timer-remain', row);
-      var fill = $('.progress-fill', row);
-      var text = $('.progress-text', row);
-
-      if (!info) {
-        if (remainCell) remainCell.textContent = '—';
-        return;
-      }
-
-      // 时间基准不匹配：只显示总时长，不显示会误导的倒计时
-      if (info.stale) {
-        if (remainCell) {
-          remainCell.textContent = '基准未知（时长 ' + formatDuration(info.dur) + '）';
-          remainCell.style.color = 'var(--text-3)';
-        }
-        if (fill) { fill.style.width = '0%'; fill.style.background = 'var(--text-3)'; }
-        if (text) text.textContent = '—';
-        return;
-      }
-
-      var pct = info.dur > 0n
-        ? Math.min(100, Math.max(0, Number(info.elapsed * 10000n / info.dur) / 100))
-        : 100;
-
-      if (remainCell) {
-        remainCell.textContent = info.remain === 0n ? '已完成' : formatDuration(info.remain);
-        remainCell.style.color = info.remain === 0n ? 'var(--ok)' : '';
-      }
-      if (fill) {
-        fill.style.width = pct.toFixed(1) + '%';
-        fill.style.background = info.remain === 0n ? 'var(--ok)' : 'var(--accent)';
-      }
-      if (text) text.textContent = pct.toFixed(0) + '%';
-    });
   }
 
   /* ========================================================================
@@ -3144,18 +2768,8 @@
 
     var sv = state.save;
 
-    // 道具页 / 计时器页数据源
-    state.items = sv.items;
-    state.timers = sv.timers;
-    state.page = 1;
-    itemsVersion++;          // 使道具列表缓存失效
-
     log('INFO', '已载入存档：' + (sv.path || '(未知路径)') +
         '，条目 ' + (sv.items ? sv.items.length : 0) + ' 个，计时器 ' + (sv.timers ? sv.timers.length : 0) + ' 个');
-
-    renderOverview();
-    renderItems();
-    renderTimers();
   }
 
   /**
@@ -3207,73 +2821,6 @@
     });
 
     /* —— 次级标签旁的一键启动按钮在 initAutoView() 里统一绑定（6 个函数标签走 setFunction，预测矩阵走 setPredictAuto） —— */
-
-    /* —— 概览 —— */
-    $('#ovReloadBtn').addEventListener('click', function () {
-      var sv = activeSave();
-      if (sv && sv.path) {
-        send({ type: 'loadSave', path: sv.path });
-      } else {
-        send({ type: 'pickFile' });
-      }
-    });
-
-    $('#ovOpenBtn').addEventListener('click', function () {
-      send({ type: 'pickFile' });
-    });
-
-    /* —— 道具 —— */
-    var itemSearchTimer = null;
-    $('#itemSearch').addEventListener('input', function (e) {
-      var v = e.target.value;
-      // 2600+ 条目上输入防抖，避免逐字符重排
-      clearTimeout(itemSearchTimer);
-      itemSearchTimer = setTimeout(function () {
-        state.itemQuery = v;
-        state.page = 1;
-        renderItems();
-      }, 120);
-    });
-
-    $('#itemGroup').addEventListener('change', function (e) {
-      state.itemGroup = e.target.value;
-      state.page = 1;
-      renderItems();
-    });
-
-    $('#itemOnlyOwned').addEventListener('change', function (e) {
-      state.itemOnlyOwned = e.target.checked;
-      state.page = 1;
-      renderItems();
-    });
-
-    $$('#itemTable th.sortable').forEach(function (th) {
-      th.addEventListener('click', function () {
-        var key = th.getAttribute('data-sort');
-        if (state.sortKey === key) {
-          state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
-        } else {
-          state.sortKey = key;
-          // 数值列默认降序更符合直觉
-          state.sortDir = (key === 'id' || key === 'group') ? 'asc' : 'desc';
-        }
-        state.page = 1;
-        renderItems();
-      });
-    });
-
-    $('#pagePrev').addEventListener('click', function () {
-      if (state.page > 1) { state.page--; renderItems(); }
-    });
-    $('#pageNext').addEventListener('click', function () {
-      var pageCount = Math.max(1, Math.ceil(computeItems().length / state.pageSize));
-      if (state.page < pageCount) { state.page++; renderItems(); }
-    });
-    $('#pageSize').addEventListener('change', function (e) {
-      state.pageSize = Number(e.target.value) || 50;
-      state.page = 1;
-      renderItems();
-    });
 
     /* —— 自动点击 —— */
     var rateSlider = $('#rateSlider');
@@ -3703,9 +3250,6 @@
       enterPreviewMode();
     }
 
-    renderOverview();
-    renderItems();
-    renderTimers();
     renderAgent();
     renderSettings();
     initAutoView();
@@ -3720,11 +3264,6 @@
     updateLogVisibility();
 
     switchView('agent');        // 概览已摘除，默认落在第一个函数页
-
-    // 计时器每秒刷新
-    setInterval(function () {
-      if (state.view === 'timers') tickTimers();
-    }, 1000);
 
     // 代理状态：停留在该页时定期刷新（自动奖励页也需要，否则状态不更新）
     setInterval(function () {
