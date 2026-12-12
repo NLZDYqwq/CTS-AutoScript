@@ -62,7 +62,7 @@ dotnet build CtsAgent.csproj -c Release `
 
    ```
    ==================================================
-     CTS Agent v1.3.6  已加载
+     CTS Agent v1.3.7  已加载
      功能范围：仅自动点击（无购买 / 无解锁 / 不改数值）
      命名管道：CtsStudio.Agent
      初始状态：已停止  速率 10/s  遵守游戏限流 True
@@ -156,13 +156,13 @@ using (var pipe = new NamedPipeClientStream(".", "CtsStudio.Agent", PipeDirectio
 **成功响应**（`ok` 为 `true`，字段集与协议完全一致）：
 
 ```json
-{"ok":true,"connected":true,"running":false,"rate":10,"respectLimit":true,"tapCount":0,"verifiedTaps":0,"notReadySkips":0,"limitSkips":0,"failCount":0,"lastError":"","lastRate":0,"bankALog10":"","version":"1.3.6"}
+{"ok":true,"connected":true,"running":false,"rate":10,"respectLimit":true,"tapCount":0,"verifiedTaps":0,"notReadySkips":0,"limitSkips":0,"failCount":0,"lastError":"","lastRate":0,"bankALog10":"","version":"1.3.7"}
 ```
 
 **失败响应**（额外多一个 `error` 字段，其余字段照常回带，便于客户端同步状态）：
 
 ```json
-{"ok":false,"connected":true,"running":false,"rate":10,"respectLimit":true,"tapCount":0,"verifiedTaps":0,"notReadySkips":0,"limitSkips":0,"failCount":0,"lastError":"","lastRate":0,"bankALog10":"","version":"1.3.6","error":"未知命令: foo"}
+{"ok":false,"connected":true,"running":false,"rate":10,"respectLimit":true,"tapCount":0,"verifiedTaps":0,"notReadySkips":0,"limitSkips":0,"failCount":0,"lastError":"","lastRate":0,"bankALog10":"","version":"1.3.7","error":"未知命令: foo"}
 ```
 
 所有命令的响应都是**同一份完整状态**——客户端发完命令后无需再补一次 `status` 往返。
@@ -184,7 +184,7 @@ using (var pipe = new NamedPipeClientStream(".", "CtsStudio.Agent", PipeDirectio
 | `lastError` | string | 最近一次错误描述（`类型名: 消息`），无错误时为空串 |
 | `lastRate` | number | **实测速率**：最近一个 1 秒窗口内实际完成的点击次数 |
 | `bankALog10` | string | 当前 `bank.a`（EVO）量级的可读形式，如 `"9.63e43"`；取不到时为空串 |
-| `version` | string | 插件版本，如 `"1.3.6"`（随 `CtsAgent.csproj` 的 `<Version>`） |
+| `version` | string | 插件版本，如 `"1.3.7"`（随 `CtsAgent.csproj` 的 `<Version>`） |
 | `error` | string | **仅失败响应出现**，人类可读的失败原因 |
 
 ---

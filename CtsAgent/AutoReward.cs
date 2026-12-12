@@ -78,14 +78,6 @@ namespace CtsAgent
         /// <summary>干跑：只记录「本来会做什么」，不真正触发。</summary>
         public bool DryRun = true;
 
-        /// <summary>
-        /// 【测试专用】强制把「有无通行证」当作指定值参与决策。
-        /// null = 用真实状态。
-        /// 存在的理由：真实通行证由服务器签发，本地改 noAdsActive 会被游戏每帧覆盖，
-        /// 没法可靠地验证「无通行证」分支。这个开关只影响本插件的判断，不触碰任何游戏状态。
-        /// </summary>
-        public bool? DebugForcePass;
-
         // ---- 运行时状态（供状态回报）----
         public string LastAction = "";
         public string BoostState = "";
@@ -278,7 +270,7 @@ namespace CtsAgent
                     RefreshNanobotRuntime(t, btm);
                 }
 
-                HasPass = DebugForcePass.HasValue ? DebugForcePass.Value : ReadNoAdsActive();
+                HasPass = ReadNoAdsActive();
                 _ = 0;
                 Darwinium = ReadDarwinium();
             }

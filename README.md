@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-8.0-512BD4)](https://dotnet.microsoft.com/)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-lightgrey)]()
-[![Version](https://img.shields.io/badge/version-1.3.6-brightgreen)](../../releases/latest)
+[![Version](https://img.shields.io/badge/version-1.3.7-brightgreen)](../../releases/latest)
 
 ![函数总览](docs/screenshots/functions-dark.png)
 
@@ -131,6 +131,27 @@ dotnet build CtsAgent -c Release -p:GameDir="D:\Steam\steamapps\common\Cell to S
 
 
 ## 更新日志
+
+### v1.3.7
+
+**活动推图 · 跨槽槽位口径**
+
+- 修复：候选推演把跨槽生成器（花 A 币产 B 币）的单位产量、以及升级效果指向跨槽生成器时的加成，
+  记到了成本槽；而内部推演记到产出槽。两套口径在平行实现上分叉，候选评估会系统性低估转换器。
+  统一后：扣成本槽、产出/效果记产出槽，与内部推演逐字一致。
+- 修复：买账逻辑三处重复（旧入口 / 候选入口 / 主循环）收敛为 `ApplyPurchase`，
+  消除槽位口径再次分叉的可能；净减 34 行。
+
+**界面字段透传**
+
+- 修复：`tapProgressBar` / `autoRewardOn` 被宿主白名单丢弃（进度条开关显示错、自动领奖励开关不刷新）。
+- 新增：状态字段对账脚本——「前端读的字段」必须被「宿主转发的字段」覆盖，漏传直接报错。
+
+**瘦身**
+
+- 删除死代码 / 已摘除的存档浏览三页 / 17 个一次性 debug 命令，合并重复反射助手与花园判定，
+  移除 3 个未使用的 Unity 引用；累计净减约 1,100 行。
+- 插件启动日志的「功能范围」文案更新为 8 个自动化函数。
 
 ### v1.3.6
 
