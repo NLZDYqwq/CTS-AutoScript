@@ -136,41 +136,14 @@ namespace CtsAgent
             Array.Copy(_remain, _remainScratch, n);
 
             Node node = _nodes[cand];
-            int s = node.SlotIdx;
-            _banksScratch[s] = LogSub(_banksScratch[s], node.CostLog);
-            // 单位产量记到「产出槽」：跨槽生成器（花 A 币产 B 币）的产能属于 B，
-            // 记到成本槽 A 会让转换链在候选推演里走不通（与 RolloutCore 买账口径保持一致）。
-            int islot = node.IncomeSlotIdx >= 0 ? node.IncomeSlotIdx : s;
-            if (islot < 0 || islot > 3) islot = s;
-            _incomeScratch[islot] = LogAdd(_incomeScratch[islot], node.UnitIncomeLog);
-
+            // 扣钱 + 单位产量（产出槽）；效果只对目标候选施加（生成器候选走 preGen 路径，历史行为）
+            ApplyPurchase(_model, _banksScratch, _incomeScratch, cand, node.CostLog, node.InGoal);
             int preGen = -1;          // 已作为生成器买过 1 次 → 推演里它的可买次数要少 1
             int left = _goalCount;
             if (node.InGoal)
             {
                 _remainScratch[cand] = false;
                 left = _goalCount - 1;
-                // 目标节点自带的产量效果：买下它会让受益条目所在槽位的收入成倍上涨
-                // （活动里「买升级让生成器产量 ×10」就是这条）。
-                //
-                // ★ 为什么必须在这里补：这个候选是「先买下、再进推演」，它这一买没有经过
-                //   RolloutCore 的购买循环（效果施加在循环里，见 RolloutCore 同一段代码），
-                //   不补的话「买升级」在候选比较里等于没算收益，规划器会系统性低估它。
-                //   写法与 RolloutCore 逐字一致：加的是 log10(1+production)，即收入乘以倍数。
-                //   生成器候选（非 InGoal）走 preGen 路径，这里不施加 —— 本次只修目标候选这条漏算路径。
-                if (_model.EffStart != null && _model.EffStart.Length > cand && _model.EffTarget != null)
-                {
-                    int eFrom = _model.EffStart[cand], eTo = _model.EffStart[cand + 1];
-                    for (int e = eFrom; e < eTo && e < _model.EffTarget.Length; e++)
-                    {
-                        int effNode = _model.EffTarget[e];
-                        if (effNode < 0 || effNode >= n) continue;
-                        int eslot = (_model.IncomeSlotOf != null && _model.IncomeSlotOf.Length > effNode)
-                            ? _model.IncomeSlotOf[effNode] : _model.SlotOf[effNode];
-                        if (eslot < 0 || eslot > 3) eslot = _model.SlotOf[effNode];
-                        _incomeScratch[eslot] += _model.EffBoostLog[e];
-                    }
-                }
                 if (left <= 0)
                 {
                     RolloutResult done;
@@ -768,27 +741,8 @@ namespace CtsAgent
             Array.Copy(income, m.ProbeIncome, 4);
             Array.Copy(remaining, m.ProbeRemain, n);
 
-            int s = m.SlotOf[cand];
-            m.ProbeBanks[s] = LogSub(m.ProbeBanks[s], m.CostLog[cand]);
-            // 单位产量记到「产出槽」：与 RolloutCore 买下节点后那段逐字一致（跨槽生成器花 A 产 B）。
-            int islot = (m.IncomeSlotOf != null && m.IncomeSlotOf.Length > cand) ? m.IncomeSlotOf[cand] : s;
-            if (islot < 0 || islot > 3) islot = s;
-            m.ProbeIncome[islot] = LogAdd(m.ProbeIncome[islot], m.UnitIncome[cand]);
-
-            // 条目自带的产量效果：与 RolloutCore 买下节点后那段逐字一致
-            if (m.EffStart != null && m.EffStart.Length > cand + 1 && m.EffTarget != null)
-            {
-                int eFrom = m.EffStart[cand], eTo = m.EffStart[cand + 1];
-                for (int e = eFrom; e < eTo && e < m.EffTarget.Length; e++)
-                {
-                    int effNode = m.EffTarget[e];
-                    if (effNode < 0 || effNode >= n) continue;
-                    int eslot = (m.IncomeSlotOf != null && m.IncomeSlotOf.Length > effNode)
-                        ? m.IncomeSlotOf[effNode] : m.SlotOf[effNode];
-                    if (eslot < 0 || eslot > 3) eslot = m.SlotOf[effNode];
-                    m.ProbeIncome[eslot] += m.EffBoostLog[e];
-                }
-            }
+            // 扣钱 + 单位产量 + 条目效果：与 RolloutCore 的买账口径共用 ApplyPurchase，避免再次分叉
+            ApplyPurchase(m, m.ProbeBanks, m.ProbeIncome, cand, m.CostLog[cand], true);
 
             int left = count;
             int preGen = -1;
@@ -802,6 +756,37 @@ namespace CtsAgent
             if (left <= 0) return done;
             return RolloutCore(m, m.ProbeBanks, m.ProbeIncome, m.ProbeRemain, left, preGen, true, window, cand,
                                gateExempt, cand);
+        }
+
+        /// <summary>
+        /// 「买下 cand」的账务：扣钱，并把单位产量与条目自带的产量效果记到**产出槽**
+        /// （IncomeSlotOf；跨槽生成器花 A 产 B 时产出属于 B）。三处候选/推演入口共用，
+        /// 避免槽位口径再次分叉——v1.3.5 的跨槽 bug 就出在两处平行实现上。
+        ///
+        /// 调用方负责其余语义：涨价（cost scratch / preBoughtCostNode）、remaining/repeat、
+        /// 以及 bought/genBuys 计数；applyEffects=false 用于「历史行为只对目标候选施效果」的旧入口。
+        /// </summary>
+        private static void ApplyPurchase(RolloutModel m, double[] banks, double[] income, int cand,
+                                          double costLog, bool applyEffects)
+        {
+            int costSlot = m.SlotOf[cand];
+            banks[costSlot] = LogSub(banks[costSlot], costLog);
+
+            int incSlot = (m.IncomeSlotOf != null && m.IncomeSlotOf.Length > cand) ? m.IncomeSlotOf[cand] : costSlot;
+            if (incSlot < 0 || incSlot >= 4) incSlot = costSlot;
+            income[incSlot] = LogAdd(income[incSlot], m.UnitIncome[cand]);
+
+            if (!applyEffects) return;
+            if (m.EffStart == null || m.EffTarget == null || m.EffStart.Length <= cand + 1) return;
+            for (int e = m.EffStart[cand]; e < m.EffStart[cand + 1] && e < m.EffTarget.Length; e++)
+            {
+                int effNode = m.EffTarget[e];
+                if (effNode < 0 || effNode >= m.Count) continue;
+                int effSlot = (m.IncomeSlotOf != null && m.IncomeSlotOf.Length > effNode)
+                    ? m.IncomeSlotOf[effNode] : m.SlotOf[effNode];
+                if (effSlot < 0 || effSlot >= 4) effSlot = m.SlotOf[effNode];
+                income[effSlot] += m.EffBoostLog[e];
+            }
         }
 
         private static RolloutResult RolloutCore(RolloutModel m, double[] banks, double[] income, bool[] remaining, int count,
@@ -936,27 +921,8 @@ namespace CtsAgent
                         if (g2 > 0) income[s2] += g2 * bestTime;
                     }
                 }
-                banks[s] = LogSub(banks[s], cost[best]);
-                // ★ 产出记到「产出槽」而不是成本槽：跨槽生成器（花 a 产 b）必须把 b 的产能记到 b 上，
-//   否则转换链在模型里走不通（旧实现记到成本槽，money 的 a→b→e→f 整条链失效）。
-int islot = (m.IncomeSlotOf != null && m.IncomeSlotOf.Length > best) ? m.IncomeSlotOf[best] : s;
-if (islot < 0 || islot >= 4) islot = s;
-income[islot] = LogAdd(income[islot], m.UnitIncome[best]);
-
-                // 条目自带的产量效果：买下它会让受益条目所在槽位的收入成倍上涨
-                // （活动里「买升级让生成器产量 ×10」就是这条，漏了就会一直低估买升级）。
-                if (m.EffStart != null && m.EffStart.Length > best && m.EffTarget != null)
-                {
-                    int eFrom = m.EffStart[best], eTo = m.EffStart[best + 1];
-                    for (int e = eFrom; e < eTo && e < m.EffTarget.Length; e++)
-                    {
-                        int effNode = m.EffTarget[e];
-                        if (effNode < 0 || effNode >= n) continue;
-                        int eslot = (m.IncomeSlotOf != null && m.IncomeSlotOf.Length > effNode) ? m.IncomeSlotOf[effNode] : m.SlotOf[effNode];
-if (eslot < 0 || eslot >= 4) eslot = m.SlotOf[effNode];
-income[eslot] += m.EffBoostLog[e];
-                    }
-                }
+                // 扣钱 + 单位产量 + 效果：与候选入口共用 ApplyPurchase（产出槽口径只有一个来源）
+                ApplyPurchase(m, banks, income, best, cost[best], true);
                 cost[best] += m.MultLog[best];
                 if (remaining[best])
                 {
