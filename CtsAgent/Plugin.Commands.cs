@@ -186,16 +186,6 @@ namespace CtsAgent
                     Log.LogInfo($"[CTS Agent] 桌面程序：现实升级购买模式 = {raw}");
                 }
                 break;
-                case "debugReality": {
-                    // 只读诊断：现实升级购买模式 / 优先表来源 / 上一轮买了什么 / 是否降价兜底。
-                    if (_autoReboot == null) {
-                        cmd.Error = "自动重启未初始化";
-                        break;
-                    }
-                    Log.LogInfo("[CTS Agent] " + _autoReboot.Diagnose());
-                    _statusDirty = true;
-                }
-                break;
                 case "setRebootMode": {
                     if (string.IsNullOrEmpty(cmd.Value)) {
                         cmd.Error = "setRebootMode 缺少字段 value（auto / time / fills）";
@@ -651,11 +641,6 @@ namespace CtsAgent
                     }
                 }
                 break;
-                case "debugPush": {
-                    // 【测试专用】说明推图模式此刻为什么买 / 不买。
-                    Log.LogInfo("[CTS Agent] " + _autoBuy.DiagnosePush());
-                }
-                break;
                 case "debugLogits": {
                     // 【测试专用】读写「罗吉特 / Logits」（游戏把它存在 stat_doober.owned 上），改完立即存档。
                     // 用法：value 空 = 查询；"set 719" = 设为 719；"add 500" / "+500" = 加 500。
@@ -674,23 +659,6 @@ namespace CtsAgent
                         break;
                     }
                     Log.LogInfo("[CTS Agent] 条目诊断：\n" + AutoBuy.Diagnose(cmd.Value));
-                }
-                break;
-                case "debugFields": {
-                    // 【测试专用】反射导出 ItemInfo 的字段 / 属性，用于确认数据驱动的过滤口径。
-                    string v = (cmd.Value ?? "").Trim();
-                    if (v.StartsWith("@types:", StringComparison.Ordinal)) {
-                        Log.LogInfo("[CTS Agent] 类型清单：" + Probe.Types(v.Substring(7)));
-                    }
-                    else if (v == "@uieval") {
-                        Log.LogInfo("[CTS Agent] 进化列表：" + Probe.EvolutionItems());
-                    }
-                    else if (v.StartsWith("@objs:", StringComparison.Ordinal)) {
-                        Log.LogInfo("[CTS Agent] 场景对象：" + Probe.Objects(v.Substring(6)));
-                    }
-                    else {
-                        Log.LogInfo("[CTS Agent] 字段诊断：\n" + Probe.Fields(v));
-                    }
                 }
                 break;
                 case "debugClearBoost": {
@@ -832,37 +800,6 @@ namespace CtsAgent
                     }
                 }
                 break;
-                case "debugOffline": {
-                    // 【测试专用】打印离线奖励运行时状态：面板是否开着是「要不要领」的唯一依据。
-                    try {
-                        var tm = AutoReward.GetSingletonPublic("TimeManager");
-                        if (tm == null) {
-                            cmd.Error = "TimeManager 未找到";
-                            break;
-                        }
-                        var t = tm.GetType();
-                        const BindingFlags F = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
-                        object view = t.GetField("view", F)?.GetValue(tm);
-                        object away = t.GetField("secondAwayFromGame", F)?.GetValue(tm);
-                        object tried = t.GetField("timesTried", F)?.GetValue(tm);
-                        double sense = 0;
-                        var m = t.GetMethod("timeSenceLastDate", F);
-                        if (m != null) {
-                            try {
-                                sense = Convert.ToDouble(m.Invoke(tm, null));
-                            }
-                            catch {
-                            }
-                        }
-                        Log.LogInfo("[CTS Agent] 离线诊断：面板=" + (view == null ? "无" : view.GetType().Name) +
-                        " · secondAway=" + away + " · timesTried=" + tried +
-                        " · 距上次计时=" + sense.ToString("0", CultureInfo.InvariantCulture) + " 秒");
-                    }
-                    catch (Exception e) {
-                        cmd.Error = "离线诊断失败: " + (e.InnerException?.Message ?? e.Message);
-                    }
-                }
-                break;
                 case "debugOfflineForce": {
                     // 【测试专用】把 idleAway 回拨 N 分钟（默认 5，上限 10）并弹一次真实离线面板。
                     // 只置标志，真正调用放到主线程 Update 里做。
@@ -908,27 +845,6 @@ namespace CtsAgent
                     _statusDirty = true;
                 }
                 break;
-                case "debugForcePass": {
-                    // 【测试专用】强制指定「有无通行证」参与决策，不修改任何游戏状态。
-                    // value: "true" / "false" / "auto"
-                    string v = (cmd.Value ?? "").Trim().ToLowerInvariant();
-                    if (v == "auto" || v == "") {
-                        _autoReward.DebugForcePass = null;
-                    }
-                    else if (v == "true" || v == "1") {
-                        _autoReward.DebugForcePass = true;
-                    }
-                    else if (v == "false" || v == "0") {
-                        _autoReward.DebugForcePass = false;
-                    }
-                    else {
-                        cmd.Error = "debugForcePass 取值应为 true / false / auto";
-                        break;
-                    }
-                    _statusDirty = true;
-                    Log.LogInfo($"[CTS Agent] 【测试】通行证判定覆盖 = {v}");
-                }
-                break;
                 case "debugReboot": {
                     // 只读诊断：打印就绪判定各分项、当前现实币、优先表前 8 项、可负担条目数、来源。
                     // 不触发重启、不花钱、不改任何游戏状态。
@@ -937,33 +853,6 @@ namespace CtsAgent
                         break;
                     }
                     string dump = _autoReboot.Diagnose();
-                    foreach (string line in (dump ?? "").Split(new char[] {
-                        (char)10 }
-                    )) {
-                        Log.LogInfo("[CTS Agent] " + line);
-                    }
-                    _statusDirty = true;
-                }
-                break;
-                case "debugCleanup": {
-                    // 只读诊断：重启清理链依赖的游戏 API 是否都在 + 当前运行时状态
-                    // （timeScale / 常驻面板数 / UI 输入 / 自动存档 / 时光流动标记 / 模拟计时暂停）。
-                    // 不清理、不改任何游戏状态。
-                    if (_autoReboot == null) {
-                        cmd.Error = "自动重启未初始化";
-                        break;
-                    }
-                    // value = "dirty"：伪造「时光流动进行中 + UI 输入被禁 + 悬浮弹窗」的现场；
-                    // value = "flux" ：调游戏自己的 RowTimeWarpBoost.FreeClaim() 起一次真的时光流动；
-                    // 两者都用于验收重启前后的清理链。留空 = 只读诊断。
-                    string mode = (cmd.Value ?? "").Trim().ToLowerInvariant();
-                    string dump;
-                    if (mode == "dirty") dump = _autoReboot.DirtyForTest();
-                    else if (mode == "flux") {
-                        _autoReboot.StartTimeFluxForTest();
-                        dump = _autoReboot.DiagnoseCleanup();
-                    }
-                    else dump = _autoReboot.DiagnoseCleanup();
                     foreach (string line in (dump ?? "").Split(new char[] {
                         (char)10 }
                     )) {
@@ -1230,21 +1119,6 @@ namespace CtsAgent
                     Log.LogInfo("[CTS Agent] stopAllFunctions：已关闭 " + n + " 项功能");
                 }
                 break;
-                case "debugEta": {
-                    // 只读诊断：把「预计清空用时」的每一层中间量与最终取值来源一次说清，
-                    // 用来证明倒计时是否还在多层口径之间跳变。不买、不改任何游戏状态。
-                    if (_autoEventPush == null) {
-                        cmd.Error = "活动推图未初始化";
-                        break;
-                    }
-                    SyncAutoEventPushContext();
-                    foreach (string line in _autoEventPush.DiagnoseEta().Split('\n')) {
-                        string t = line.TrimEnd('\r');
-                        if (t.Length > 0) Log.LogInfo("[CTS Agent] " + t);
-                    }
-                    _statusDirty = true;
-                }
-                break;
                 case "debugEventPush": {
                     // 只读诊断：快照口径 + 各槽 bank/income 对数 + goal 前 8 项 + 当前决策 + 预计清空用时。
                     // 不买、不升级、不改任何游戏状态（RunOnce 不在这里调用）。
@@ -1256,15 +1130,6 @@ namespace CtsAgent
                     foreach (string line in _autoEventPush.Diagnose()) {
                         Log.LogInfo("[CTS Agent] " + line);
                     }
-                    _statusDirty = true;
-                }
-                break;
-                case "debugEventInventory": {
-                    if (_autoEventPush == null) {
-                        cmd.Error = "活动推图未初始化";
-                        break;
-                    }
-                    foreach (string line in _autoEventPush.EventInventory()) Log.LogInfo("[CTS Agent] " + line);
                     _statusDirty = true;
                 }
                 break;
@@ -1389,351 +1254,6 @@ namespace CtsAgent
                     _statusDirty = true;
                 }
                 break;
-                case "debugProf": {
-                    // 只读性能探针：逐个字段测「读一遍全表」的耗时排名（value = 采样条数，默认 400）。
-                    if (_autoEventPush == null) {
-                        cmd.Error = "活动推图未初始化";
-                        break;
-                    }
-                    SyncAutoEventPushContext();
-                    foreach (string line in _autoEventPush.ProfReads(cmd.Value)) {
-                        Log.LogInfo("[CTS Agent] " + line);
-                    }
-                }
-                break;
-                case "debugProgbar": {
-                    // 只读诊断：列出所有「进度条型」节点（nodeType=PROGRESS_BAR）的运行状态。
-                    // 活动里这类节点（例如 pollen 的蜜蜂）需要点一下才会跑条，跑满给货币；
-                    // 这里把 progress / running / 每次结算收益 全部打出来，作为「自动点击 + 算法建模」的口径依据。
-                    // 不购买、不改状态。
-                    try {
-                        Type defsT = FindType("ItemDefs");
-                        const BindingFlags F = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
-                        object defsObj = defsT == null ? null : defsT.GetField("defs", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null);
-                        Array defs = defsObj as Array;
-                        if (defs == null) {
-                            cmd.Error = "ItemDefs.defs 读不到";
-                            break;
-                        }
-                        int shown = 0, total = 0;
-                        Log.LogInfo("[CTS Agent] 进度条节点诊断：全表 " + defs.Length + " 项");
-                        for (int i = 0;
-                        i < defs.Length;
-                        i++) {
-                            object it = defs.GetValue(i);
-                            if (it == null) continue;
-                            Type t = it.GetType();
-                            object nt = t.GetField("nodeType", F)?.GetValue(it);
-                            if (nt == null || !string.Equals(nt.ToString(), "PROGRESS_BAR", StringComparison.Ordinal)) continue;
-                            total++;
-                            if (shown >= 20) continue;
-                            shown++;
-                            string id = t.GetField("type", F)?.GetValue(it) as string ?? "?";
-                            object ownedV = t.GetProperty("owned", F)?.GetValue(it, null);
-                            object progV = t.GetProperty("progress", F)?.GetValue(it, null);
-                            object runV = t.GetProperty("running", F)?.GetValue(it, null);
-                            object dVar3 = t.GetField("_dVar3", F)?.GetValue(it);
-                            Log.LogInfo("[CTS Agent]   " + id + " · owned=" + (ownedV ?? "?") +
-                            " · progress=" + (progV ?? "?") +
-                            " · running=" + (runV ?? "?") +
-                            " · dVar3=" + (dVar3 ?? "?"));
-                        }
-                        Log.LogInfo("[CTS Agent] 进度条节点合计 " + total + " 个（上面最多列 20 个）");
-                        // 额外：把第一个活动进度条节点的 uiView 类型与公开方法打出来，
-                        // 用于确认「点击/启动跑条」到底走的是哪个入口。
-                        try {
-                            for (int i = 0;
-                            i < defs.Length;
-                            i++) {
-                                object it = defs.GetValue(i);
-                                if (it == null) continue;
-                                Type t = it.GetType();
-                                object nt = t.GetField("nodeType", F)?.GetValue(it);
-                                if (nt == null || !string.Equals(nt.ToString(), "PROGRESS_BAR", StringComparison.Ordinal)) continue;
-                                string id = t.GetField("type", F)?.GetValue(it) as string ?? "";
-                                if (!id.StartsWith("lte_", StringComparison.Ordinal)) continue;
-                                object view = t.GetField("uiView", F)?.GetValue(it);
-                                if (view == null) {
-                                    Log.LogInfo("[CTS Agent] uiView 诊断：" + id + " 的 uiView 为空");
-                                    break;
-                                }
-                                Type vt = view.GetType();
-                                var names = new List<string>();
-                                foreach (MethodInfo mi in vt.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)) {
-                                    if (mi.IsSpecialName) continue;
-                                    if (mi.DeclaringType == typeof(object)) continue;
-                                    names.Add(mi.DeclaringType.Name + "." + mi.Name + "(" + mi.GetParameters().Length + ")");
-                                }
-                                var ifaces = new List<string>();
-                                foreach (Type ii in vt.GetInterfaces()) ifaces.Add(ii.Name);
-                                Log.LogInfo("[CTS Agent] uiView 诊断：" + id + " · 类型=" + vt.FullName +
-                                " · 父类=" + (vt.BaseType == null ? "?" : vt.BaseType.FullName) +
-                                " · 接口=" + string.Join(",", ifaces.ToArray()));
-                                Log.LogInfo("[CTS Agent] uiView 全部方法（含继承）：" + string.Join(" | ", names.ToArray()));
-                                // 节点上挂着哪些 Button / 事件组件？点击大概率走它们的 onClick。
-                                Component cc = view as Component;
-                                if (cc != null) {
-                                    var btns = cc.GetComponentsInChildren<UnityEngine.UI.Button>(true);
-                                    var txt = new List<string>();
-                                    for (int bi = 0;
-                                    bi < btns.Length;
-                                    bi++) {
-                                        if (btns[bi] == null) continue;
-                                        txt.Add(btns[bi].name + "(onClick=" + btns[bi].onClick.GetPersistentEventCount() + ")");
-                                    }
-                                    Log.LogInfo("[CTS Agent] uiView 子按钮：" + (txt.Count == 0 ? "无" : string.Join(", ", txt.ToArray())));
-                                    // 可疑入口的完整签名（TryTriggerItem 极可能就是「点一下开始跑条」）
-                                    foreach (string want in new[] {
-                                        "TryTriggerItem", "GetTriggerMask", "buyItem", "onBuyButtonDown", "RestartProgBarImpl" }
-                                    ) {
-                                        foreach (MethodInfo mi in vt.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)) {
-                                            if (!string.Equals(mi.Name, want, StringComparison.Ordinal)) continue;
-                                            var ps = new List<string>();
-                                            foreach (ParameterInfo pi in mi.GetParameters()) ps.Add(pi.ParameterType.Name + " " + pi.Name);
-                                            string ret = mi.ReturnType.IsEnum ? "enum:" + mi.ReturnType.Name : mi.ReturnType.Name;
-                                            Log.LogInfo("[CTS Agent] 签名 " + want + " → " + ret + " (" + string.Join(", ", ps.ToArray()) + ")");
-                                        }
-                                    }
-                                }
-                                break;
-                            }
-                        }
-                        catch (Exception e2) {
-                            Log.LogInfo("[CTS Agent] uiView 诊断失败：" + e2.Message);
-                        }
-                    }
-                    catch (Exception e) {
-                        cmd.Error = "进度条诊断失败: " + ((e as System.Reflection.TargetInvocationException)?.InnerException?.Message ?? e.Message);
-                    }
-                    _statusDirty = true;
-                }
-                break;
-                case "debugTapNode": {
-                    // 【测试/诊断】对指定条目所在的 UI 节点发一次真实 UI 点击，
-                    // 用来验证「进度条节点必须点一下才跑条」到底靠哪个事件入口。
-                    // value = 条目 id（例如 lte_pollen_g_bees）。
-                    string wantId = (cmd.Value ?? "").Trim();
-                    if (wantId.Length == 0) {
-                        cmd.Error = "需要条目 id";
-                        break;
-                    }
-                    try {
-                        const BindingFlags F = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
-                        Type defsT = FindType("ItemDefs");
-                        object defsObj = defsT?.GetField("defs", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null);
-                        Array defs = defsObj as Array;
-                        if (defs == null) {
-                            cmd.Error = "ItemDefs.defs 读不到";
-                            break;
-                        }
-                        object target = null;
-                        for (int i = 0;
-                        i < defs.Length;
-                        i++) {
-                            object it = defs.GetValue(i);
-                            if (it == null) continue;
-                            if (string.Equals(it.GetType().GetField("type", F)?.GetValue(it) as string, wantId, StringComparison.Ordinal)) {
-                                target = it;
-                                break;
-                            }
-                        }
-                        if (target == null) {
-                            cmd.Error = "找不到条目 " + wantId;
-                            Log.LogInfo("[CTS Agent] 节点点击失败：找不到条目 " + wantId);
-                            break;
-                        }
-                        Type tt = target.GetType();
-                        object view = tt.GetField("uiView", F)?.GetValue(target);
-                        if (view == null) {
-                            cmd.Error = "该条目没有 uiView（可能不在当前场景显示）";
-                            Log.LogInfo("[CTS Agent] 节点点击失败：" + wantId + " 没有 uiView（不在当前场景显示）");
-                            break;
-                        }
-                        Component comp = view as Component;
-                        if (comp == null) {
-                            cmd.Error = "uiView 不是 Component";
-                            break;
-                        }
-                        Transform tr = comp.transform;
-                        Vector3 screen;
-                        Canvas cv = comp.GetComponentInParent<Canvas>();
-                        if (cv != null && cv.renderMode == RenderMode.ScreenSpaceOverlay) screen = tr.position;
-                        else {
-                            Camera cam = cv != null && cv.worldCamera != null ? cv.worldCamera : Camera.main;
-                            screen = cam != null ? cam.WorldToScreenPoint(tr.position) : tr.position;
-                        }
-                        object runBefore = tt.GetProperty("running", F)?.GetValue(target, null);
-                        object progBefore = tt.GetProperty("progress", F)?.GetValue(target, null);
-                        var es = UnityEngine.EventSystems.EventSystem.current;
-                        if (es == null) {
-                            cmd.Error = "EventSystem 不存在";
-                            Log.LogInfo("[CTS Agent] 节点点击失败：EventSystem 不存在");
-                            break;
-                        }
-                        var ped = new UnityEngine.EventSystems.PointerEventData(es);
-                        ped.position = new Vector2(screen.x, screen.y);
-                        ped.pressPosition = ped.position;
-                        ped.button = UnityEngine.EventSystems.PointerEventData.InputButton.Left;
-                        ped.clickCount = 1;
-                        var hits = new List<UnityEngine.EventSystems.RaycastResult>();
-                        es.RaycastAll(ped, hits);
-                        var execDown = UnityEngine.EventSystems.ExecuteEvents.pointerDownHandler;
-                        var execUp = UnityEngine.EventSystems.ExecuteEvents.pointerUpHandler;
-                        var execClick = UnityEngine.EventSystems.ExecuteEvents.pointerClickHandler;
-                        int fired = 0;
-                        for (int i = 0;
-                        i < hits.Count && i < 3;
-                        i++) {
-                            GameObject go = hits[i].gameObject;
-                            if (go == null) continue;
-                            UnityEngine.EventSystems.ExecuteEvents.Execute(go, ped, execDown);
-                            UnityEngine.EventSystems.ExecuteEvents.Execute(go, ped, execUp);
-                            UnityEngine.EventSystems.ExecuteEvents.Execute(go, ped, execClick);
-                            fired++;
-                            Log.LogInfo("[CTS Agent] 点击命中 " + i + "：" + go.name +
-                            "（在场=" + go.activeInHierarchy + "）");
-                        }
-                        object runAfter = tt.GetProperty("running", F)?.GetValue(target, null);
-                        object progAfter = tt.GetProperty("progress", F)?.GetValue(target, null);
-                        Log.LogInfo("[CTS Agent] 节点点击诊断 " + wantId + "：屏幕=(" +
-                        screen.x.ToString("0", CultureInfo.InvariantCulture) + "," +
-                        screen.y.ToString("0", CultureInfo.InvariantCulture) + ") · 命中 " + fired +
-                        " 个 · running " + runBefore + "→" + runAfter +
-                        " · progress " + progBefore + "→" + progAfter);
-                        // 屏幕坐标不可靠时（树视图平移会把节点推到屏幕外），直接调 UI 自己的点击入口。
-                        // UIProgbarItem.TryTriggerItem(Int32 actionIndex, Boolean bGamepadTriggered) 就是
-                        // 节点被点击时走的方法；GetTriggerMask() 给出当前允许的 action 位掩码。
-                        try {
-                            var mMask = comp.GetType().GetMethod("GetTriggerMask",
-                            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                            object mask = mMask != null ? mMask.Invoke(comp, null) : null;
-                            Log.LogInfo("[CTS Agent] 节点触发掩码 " + wantId + " = " + mask);
-                            var mTry = comp.GetType().GetMethod("TryTriggerItem",
-                            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                            if (mTry == null) {
-                                Log.LogInfo("[CTS Agent] TryTriggerItem 不存在");
-                            }
-                            else {
-                                for (int ai = 0;
-                                ai < 8;
-                                ai++) {
-                                    object rb = tt.GetProperty("running", F)?.GetValue(target, null);
-                                    object pb = tt.GetProperty("progress", F)?.GetValue(target, null);
-                                    object ok = mTry.Invoke(comp, new object[] {
-                                        ai, false }
-                                    );
-                                    object ra = tt.GetProperty("running", F)?.GetValue(target, null);
-                                    object pa = tt.GetProperty("progress", F)?.GetValue(target, null);
-                                    Log.LogInfo("[CTS Agent] TryTriggerItem(" + ai + ") = " + ok +
-                                    " · running " + rb + "→" + ra + " · progress " + pb + "→" + pa);
-                                }
-                            }
-                        }
-                        catch (Exception e4) {
-                            Log.LogInfo("[CTS Agent] TryTriggerItem 失败：" +
-                            ((e4 as System.Reflection.TargetInvocationException)?.InnerException?.Message ?? e4.Message));
-                        }
-                        // 兜底：RestartProgBar 系列
-                        try {
-                            object runB2 = tt.GetProperty("running", F)?.GetValue(target, null);
-                            var mRestart = comp.GetType().GetMethod("RestartProgBarImpl",
-                            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance) ?? comp.GetType().GetMethod("RestartProgBarForUI",
-                            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                            if (mRestart == null) {
-                                Log.LogInfo("[CTS Agent] 重开跑条：" + comp.GetType().Name + " 上没有 RestartProgBar* 方法");
-                            }
-                            else {
-                                if (mRestart.GetParameters().Length == 0) mRestart.Invoke(comp, null);
-                                else mRestart.Invoke(comp, new object[] {
-                                    false }
-                                );
-                                object runA2 = tt.GetProperty("running", F)?.GetValue(target, null);
-                                object progA2 = tt.GetProperty("progress", F)?.GetValue(target, null);
-                                Log.LogInfo("[CTS Agent] 重开跑条 " + wantId + "：调用 " + mRestart.Name +
-                                " · running " + runB2 + "→" + runA2 +
-                                " · progress " + progBefore + "→" + progA2);
-                            }
-                        }
-                        catch (Exception e3) {
-                            Log.LogInfo("[CTS Agent] 重开跑条失败：" +
-                            ((e3 as System.Reflection.TargetInvocationException)?.InnerException?.Message ?? e3.Message));
-                        }
-                    }
-                    catch (Exception e) {
-                        cmd.Error = "节点点击失败: " + ((e as System.Reflection.TargetInvocationException)?.InnerException?.Message ?? e.Message);
-                    }
-                    _statusDirty = true;
-                }
-                break;
-                case "debugPanels": {
-                    // 只读：列出当前常驻的 UIBasePanel（活动里「徽章排名加成」「确认」这类挡操作的面板）。
-                    // 不关闭、不改状态。
-                    try {
-                        Type t = FindType("UIBasePanel");
-                        if (t == null) {
-                            cmd.Error = "UIBasePanel 未找到";
-                            break;
-                        }
-                        const BindingFlags S = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
-                        object active = t.GetField("ActivePanel", S)?.GetValue(null);
-                        Log.LogInfo("[CTS Agent] 面板诊断：ActivePanel=" +
-                        (active == null ? "无" : active.GetType().FullName));
-                        object listObj = t.GetField("activeBasePanels", S)?.GetValue(null);
-                        var list = listObj as System.Collections.IList;
-                        if (list == null) {
-                            Log.LogInfo("[CTS Agent] activeBasePanels 读不到");
-                            break;
-                        }
-                        Log.LogInfo("[CTS Agent] 面板诊断：共 " + list.Count + " 个");
-                        for (int i = 0;
-                        i < list.Count;
-                        i++) {
-                            Component p = list[i] as Component;
-                            if (p == null) {
-                                Log.LogInfo("[CTS Agent]   [" + i + "] （已销毁）");
-                                continue;
-                            }
-                            Log.LogInfo("[CTS Agent]   [" + i + "] " + p.GetType().Name +
-                            " · 激活=" + p.gameObject.activeInHierarchy);
-                        }
-                    }
-                    catch (Exception e) {
-                        cmd.Error = "面板诊断失败: " + ((e as System.Reflection.TargetInvocationException)?.InnerException?.Message ?? e.Message);
-                    }
-                    _statusDirty = true;
-                }
-                break;
-                case "debugClosePanels": {
-                    // 【测试/功能】关掉所有挡操作的常驻面板。
-                    // ★ 不用游戏自己的 CloseAllPanels()：它遍历不判 null，
-                    //   列表里混进已销毁对象时会 NullReferenceException 并中断后续赋值
-                    //   （ActivePanel 就永远清不掉）——项目里已经踩过这个坑。
-                    //   这里自己遍历、过滤 destroyed，并在最后手动把 ActivePanel 置空。
-                    try {
-                        int closed = CloseBlockingPanels(out int destroyed);
-                        Log.LogInfo("[CTS Agent] 关闭面板：关掉 " + closed + " 个 · 跳过已销毁 " + destroyed);
-                    }
-                    catch (Exception e) {
-                        cmd.Error = "关闭面板失败: " + ((e as System.Reflection.TargetInvocationException)?.InnerException?.Message ?? e.Message);
-                    }
-                    _statusDirty = true;
-                }
-                break;
-                case "debugEventPushNode": {
-                    // 只读探针：把某条目 unitIncomeLog 的每一步（output / _baseIncomeRate / readIncomeRate /
-                    // PayoutMultiplier() / owned / multiplier）读出来，定位收入来源到底断在哪一环。
-                    // value = 条目 id（如 t_man_space）；留空则只打印用法与规模。
-                    if (_autoEventPush == null) {
-                        cmd.Error = "活动推图未初始化";
-                        break;
-                    }
-                    SyncAutoEventPushContext();
-                    foreach (string line in _autoEventPush.ProbeNode(cmd.Value)) {
-                        Log.LogInfo("[CTS Agent] " + line);
-                    }
-                    _statusDirty = true;
-                }
-                break;
                 case "debugSim": {
                     // ⚠ 仅用于自动化测试：强制把「当前仿真类型」改成指定值，用来验收主模拟守卫
                     // （真实切模拟要进游戏点半天，且事件模拟还有时间限制）。
@@ -1766,58 +1286,11 @@ namespace CtsAgent
                     _statusDirty = true;
                 }
                 break;
-                case "debugHud": {
-                    // 只读探针：dump 当前场景里所有激活的 TMP 文本原文（保留 <sprite ...> 标记）。
-                    // 用于定位游戏顶栏乱码（方块 / "e" / "▷"）到底出自哪段文本、
-                    // 是游戏数据缺名（活动货币 key 为空）还是精灵不在图集里。
-                    // value = 最多打印条数（默认 40）。
-                    int hudLimit = 40;
-                    if (!string.IsNullOrEmpty(cmd.Value)) int.TryParse(cmd.Value.Trim(), out hudLimit);
-                    foreach (string line in Probe.HudDump(hudLimit)) {
-                        Log.LogInfo("[CTS Agent] " + line);
-                    }
-                    _statusDirty = true;
-                }
-                break;
                 case "debugCurrency": {
                     // 只读诊断：打印当前模拟推导出的货币口径（数量 / 适用目标 / 每个目标的槽位与名字 / 量级）。
                     // 不改任何游戏状态，参数可为空。
                     CurrencyTable.SetSimHint(_simType);
                     foreach (string line in DiagnoseCurrency().Split(new char[] {
-                        (char)10 }
-                    )) {
-                        Log.LogInfo("[CTS Agent] " + line);
-                    }
-                    _statusDirty = true;
-                }
-                break;
-                case "debugTapProbe": {
-                    // 【验证专用】活动币种「点击器类型 → Cry 槽位」映射探针。
-                    // 1) 列出场景里所有 TapEmptySpace 实例（type / defaultType / allowTap / 对象路径 / 场景）；
-                    // 2) value 含 fire 时，对四种 ClickerType 各触发一次游戏自己的
-                    //    TapEmptySpace.ExecuteTriggerBackgroundTap（与插件生产点击同一入口），
-                    //    用 bank 前后差值打印「这个点击器类型实际往哪个 Cry 槽位入账」。
-                    // 用法：debugTapProbe（只列实例） / debugTapProbe fire（列 + 四种各点一次）
-                    //       / debugTapProbe fire:Sci,Dino（只点指定类型）
-                    // 只用于验收；fire 会真的入账一笔点击收入（量级 = 一次点击），不碰存档。
-                    foreach (string line in TapProbe(cmd.Value)) Log.LogInfo("[CTS Agent] " + line);
-                    _statusDirty = true;
-                }
-                break;
-                case "debugEventData": {
-                    // 只读诊断：打印活动数据（LTEData）样例与货币名的翻译命中情况，
-                    // 用来给「活动模拟的货币名」取真证据。
-                    // 不切场景、不改存档、不写 ConfigEntry。
-                    // value 可为空；给数字则作为样例条数（1..32，默认 8）。
-                    int limit = 8;
-                    string raw = (cmd.Value ?? "").Trim();
-                    if (raw.Length > 0) {
-                        int want;
-                        if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out want)) {
-                            limit = Math.Max(1, Math.Min(want, 32));
-                        }
-                    }
-                    foreach (string line in DiagnoseEventData(limit).Split(new char[] {
                         (char)10 }
                     )) {
                         Log.LogInfo("[CTS Agent] " + line);
