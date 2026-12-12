@@ -33,15 +33,7 @@ namespace CtsAgent
             return v.ToString("0.###", CultureInfo.InvariantCulture);
         }
 
-        private static Type TypeOf(string name)
-        {
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                var t = asm.GetType(name, false);
-                if (t != null) return t;
-            }
-            return null;
-        }
+        private static Type TypeOf(string name) => Reflect.TypeOf(name);
 
         private static object GetSingleton(string typeName)
         {
@@ -135,28 +127,10 @@ namespace CtsAgent
         }
 
         private static object ReadMember(Type t, object owner, string name)
-        {
-            try
-            {
-                var f = t.GetField(name, All);
-                if (f != null) return f.GetValue(f.IsStatic ? null : owner);
-                var p = t.GetProperty(name, All);
-                if (p != null) return p.GetValue(owner, null);
-            }
-            catch { }
-            return null;
-        }
+            => Reflect.ReadMember(t, owner, name);
 
         private static double ReadNumber(Type t, object owner, string name)
-        {
-            try
-            {
-                object v = ReadMember(t, owner, name);
-                if (v == null) return 0;
-                return Convert.ToDouble(v, CultureInfo.InvariantCulture);
-            }
-            catch { return 0; }
-        }
+            => Reflect.ReadNumber(t, owner, name);
 
         private static string ReadEnumName(Type t, object item, string field)
         {

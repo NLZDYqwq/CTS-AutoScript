@@ -1033,29 +1033,11 @@ namespace CtsAgent
         private static readonly string[] CostSideOrder = { "a", "b", "e", "f", "c", "d", "g", "h" };
 
         private static object ReadMember(Type t, object owner, string name)
-        {
-            try
-            {
-                var f = t.GetField(name, All);
-                if (f != null) return f.GetValue(owner);
-                var p = t.GetProperty(name, All);
-                if (p != null) return p.GetValue(owner, null);
-            }
-            catch { }
-            return null;
-        }
+            => Reflect.ReadMember(t, owner, name);
 
         /// <summary>读数值成员（字段或属性都试）。BigDouble 的 Exponent / Mantissa 是属性，ReadDouble 读不到。</summary>
         private static double ReadNumber(Type t, object owner, string name)
-        {
-            try
-            {
-                object v = ReadMember(t, owner, name);
-                if (v == null) return 0;
-                return Convert.ToDouble(v, CultureInfo.InvariantCulture);
-            }
-            catch { return 0; }
-        }
+            => Reflect.ReadNumber(t, owner, name);
 
         // ================= 数据访问 =================
 
@@ -1517,15 +1499,7 @@ namespace CtsAgent
             _log?.LogWarning("[CTS Agent] " + msg);
         }
 
-        private static Type TypeOf(string name)
-        {
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                var t = asm.GetType(name, false);
-                if (t != null) return t;
-            }
-            return null;
-        }
+        private static Type TypeOf(string name) => Reflect.TypeOf(name);
 
         private static object GetSingleton(string typeName)
         {
