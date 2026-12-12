@@ -54,5 +54,27 @@ namespace CtsAgent
             }
             catch { return 0; }
         }
+
+        /// <summary>读字符串字段（找不到或异常返回空串）。</summary>
+        internal static string ReadStringField(Type t, object item, string field)
+        {
+            try
+            {
+                var f = t.GetField(field, All);
+                return f?.GetValue(item) as string ?? "";
+            }
+            catch { return ""; }
+        }
+
+        /// <summary>读枚举字段名（找不到或异常返回空串）。</summary>
+        internal static string ReadEnumName(Type t, object item, string field)
+        {
+            try
+            {
+                var f = t.GetField(field, All);
+                return f?.GetValue(item)?.ToString() ?? "";
+            }
+            catch { return ""; }
+        }
     }
 }

@@ -1199,24 +1199,10 @@ namespace CtsAgent
         }
 
         private static string ReadStringField(Type t, object item, string field)
-        {
-            try
-            {
-                var f = t.GetField(field, All);
-                return f?.GetValue(item) as string ?? "";
-            }
-            catch { return ""; }
-        }
+            => Reflect.ReadStringField(t, item, field);
 
         private static string ReadEnumName(Type t, object item, string field)
-        {
-            try
-            {
-                var f = t.GetField(field, All);
-                return f?.GetValue(item)?.ToString() ?? "";
-            }
-            catch { return ""; }
-        }
+            => Reflect.ReadEnumName(t, item, field);
 
         /// <summary>
         /// 读 item.owned。
