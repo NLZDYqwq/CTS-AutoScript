@@ -196,28 +196,24 @@ namespace CtsAgent
                 return null;
                 case FunctionAutoReward: // 权威总开关：状态由它决定，不再从子模式反推
                 // （否则改「自动加速」的子模式会把总开关顶开，真机 bug）。
-                // 权威总开关：状态由它决定，不再从子模式反推
-                // （否则改「自动加速」的子模式会把总开关顶开，真机 bug）。
                 if (_cfgAutoRewardOn != null) _cfgAutoRewardOn.Value = on;
                 if (on) {
-                    // 加速续满打开；AutoBoost / AutoOffline 若还是 off 则恢复上次记住的模式（默认 3 达尔文）。
+                    // AutoBoost / AutoOffline 若还是 off 则恢复上次记住的模式（默认 3 达尔文）。
+                    // ★ 不再强制打开「加速续满」：它是独立开关，由用户自己选。
+                    //   以前打开总开关强写 BoostFillUp=true、关闭又写 false，用户手动关掉后
+                    //   一开总开关又被顶开（真机反馈：「打开这个按钮，自动蓄满就自己打开」）。
                     if (ParseAutoMode(_cfgAutoBoost?.Value) == AutoMode.Off) {
                         _cfgAutoBoost.Value = _lastBoostModeText;
                     }
                     if (ParseAutoMode(_cfgAutoOffline?.Value) == AutoMode.Off) {
                         _cfgAutoOffline.Value = _lastOfflineModeText;
                     }
-                    if (_cfgBoostFillUp != null) _cfgBoostFillUp.Value = true;
                 }
                 else {
-                    // ★ 关闭时**不再把 AutoBoost / AutoOffline 改写成 off**。
-                    //   以前这么做（并在内存里记住上次模式），结果：
-                    //     · 每次关闭都会冲掉用户在关闭状态下选好的模式；
-                    //     · 退出游戏时 StopAllFunctions 会对所有函数再关一次，
-                    //       于是磁盘上的选择被覆盖，重启后又要重选（真机 bug）。
-                    //   现在「关不关」完全由总开关决定（见 ApplyAutoRewardConfig 里
-                    //   masterOn=false 时生效模式一律按 Off），子模式只记录用户偏好，原样保留。
-                    if (_cfgBoostFillUp != null) _cfgBoostFillUp.Value = false;
+                    // ★ 关闭时不再改写 AutoBoost / AutoOffline / BoostFillUp：
+                    //   子开关只记录用户偏好、原样保留；「关不关」完全由总开关决定
+                    //   （见 ApplyAutoRewardConfig 里 masterOn=false 时生效模式一律按 Off）。
+                    //   以前关闭会冲掉用户选好的模式 / 续满开关（真机 bug）。
                 }
                 MarkConfigDirty();
                 ApplyAutoRewardConfig();
