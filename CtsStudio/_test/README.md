@@ -232,3 +232,33 @@ $p.elements | Where-Object { ($_.key -match 'data-target') -and $_.checked }
 ```
 
 写错的后果是"产品明明正常，测试报 FAIL"，排查时先怀疑断言本身。
+
+## 8. 状态字段透传对账（check-status-fields.ps1）
+
+插件 → 宿主 → 前端是一条**手工维护**的字段链：插件 `AgentServer` 序列化状态，
+宿主 `AgentClient.ToFrontendJson` 用白名单逐字段转发，前端 `app.js` 读字段。
+白名单漏一个字段，界面就会静默显示旧值/默认值（v1.3.6 的 `realityBuyMode`，
+以及后来发现的 `tapProgressBar` / `autoRewardOn`，都是这么漏的）。
+
+```powershell
+# 退出码：0 = PASS；1 = 有字段前端在读但宿主没转发；2 = 对账清单本身没覆盖住状态读取位置
+pwsh -NoProfile -File CtsStudio\_test\check-status-fields.ps1
+```
+
+规则：
+- 扫描 `$StatusFns` 清单里的状态读取函数（形参读 `<param>.<field>`），
+  以及全文件的 `lastAgentStatus.<field>`、`state.agent.<field>`；
+- 差集必须被 `AgentClient.cs` 的 `Copy(src, obj, "x")` 或默认值段覆盖；
+- `$KnownOptional` 只放**前端自己显式判过 undefined/null** 的历史字段，新增条目必须写原因；
+- 新增读取状态的前端函数要加进 `$StatusFns`，否则脚本以退出码 2 直接提示。
+
+红/绿对照（验证检查本身有效）：
+
+```powershell
+git show 461b4ac:CtsStudio/Core/AgentClient.cs > $env:TEMP\AgentClient.before.cs
+pwsh -NoProfile -File CtsStudio\_test\check-status-fields.ps1 -AgentClientPath $env:TEMP\AgentClient.before.cs
+# 期望 FAIL 并列出 v1.3.6 修复前的 5 个漏传：
+# autoRewardOn / realityBuyMode / realityFallbackToCost / tapProgressBar / tapTargetsSelected
+```
+
+发布前建议跑一次；它不依赖游戏或宿主，纯静态检查。
