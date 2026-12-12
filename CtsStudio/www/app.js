@@ -892,7 +892,7 @@
 
   /** 大按钮上的文字：只放短状态；代理下发的详细状态交给旁边的 #fnState */
   function fnToggleText(on) {
-    return on ? "运行中" : "已停止";
+    return on ? "停止" : "开始";
   }
 
   /**
@@ -2087,7 +2087,12 @@
     var errEl = $('#agentError');
     if (a.lastError) {
       errEl.hidden = false;
-      errEl.textContent = '最近错误：' + a.lastError;
+      // 连接层的异常（UnauthorizedAccessException / Pipe is broken 等）不甩给用户
+      var errText = a.lastError;
+      if (/Exception|Access is denied|System\.IO|Pipe is broken|UnauthorizedAccess/i.test(errText)) {
+        errText = '连接失败，请重启游戏或宿主';
+      }
+      errEl.textContent = '最近错误：' + errText;
     } else {
       errEl.hidden = true;
       errEl.textContent = '';
@@ -2444,9 +2449,9 @@
     $('#saveDirInput').value = state.saveDir || '';
     var hint = $('#saveDirHint');
     if (hint) {
-      hint.textContent = state.saveDir
-        ? '当前生效：' + state.saveDir
-        : '尚未设置，将使用游戏默认存档目录。';
+      // 输入框里已经有路径时不再重复显示一遍
+      hint.textContent = state.saveDir ? '' : '尚未设置，将使用游戏默认存档目录。';
+      hint.hidden = !!state.saveDir;
     }
     $('#detectGame').checked = state.settings.detectGame;
     $('#autoLoad').checked = state.settings.autoLoad;
@@ -2790,8 +2795,7 @@
 
     if (state.view === 'settings') renderSettings();
 
-    var hint = $('#saveDirHint');
-    if (hint) hint.textContent = dir;
+    // 路径已回显到输入框；hint 只在「尚未设置」时显示提示（见 renderSettings）
   }
 
   /* ========================================================================
