@@ -1,25 +1,26 @@
-# CTS Agent — 极简自动点击代理插件
+# CTS Agent — 游戏内 BepInEx 插件
 
-《从细胞到奇点》（Cell to Singularity）的 BepInEx 插件，**只做两件事**：
+《从细胞到奇点》（Cell to Singularity）的 BepInEx 插件：在游戏进程内执行宿主下发的自动化指令，
+并通过本地命名管道向桌面端回报状态。
 
-1. **模拟玩家点击**——调用游戏自身的 `TapEmptySpace.ExecuteTriggerBackgroundTap()`，
-   与真人点击走完全相同的代码路径（含 `PlayFabWrapper.UpdateLastActiveTime()` 活跃上报）。
-2. **提供本地命名管道服务端**——供外部桌面程序（CtsStudio）控制启停、速率与单次点击。
-
-> ★ **本插件不包含任何购买 / 解锁 / 改数值的功能，今后也不会加入。**
-> 它不做 IMGUI 面板，不注册任何热键，不读写存档文件。
-> 存档解析 / 对比 / 诊断已全部移到独立桌面程序中完成。
+> **功能清单、使用说明与界面介绍见仓库根目录的 [README.md](../README.md)。**
+> 本文只记录插件侧内容：编译、安装、命名管道协议、线程模型与点击语义。
 
 ---
 
-## 1. 文件清单
+## 1. 代码组织
+
+插件按职责拆成多个 partial 文件：
 
 | 文件 | 说明 |
 | --- | --- |
 | `CtsAgent.csproj` | net472 工程（Unity Mono 运行时，**不能用 net8**） |
-| `Plugin.cs` | 插件主逻辑：BepInEx 入口、配置、自动点击节流、游戏状态只读反射 |
+| `Plugin*.cs` | BepInEx 入口、配置绑定、命令分发、游戏状态只读读取、自动点击 |
 | `AgentServer.cs` | 命名管道服务端 + 极简 JSON 解析/生成（无第三方依赖） |
-| `README.md` | 本文件 |
+| `Auto*.cs` | 各自动化函数的游戏侧执行（领奖励 / 购买 / 重启 / 预测矩阵 / 活动推图） |
+| `CurrencyTable.cs` / `Probe.cs` / `PluginLog.cs` / `AutomationGate.cs` | 币种映射、游戏对象探针、日志桥、场景门控 |
+
+各函数的用途见根目录 [README.md 的「功能」表](../README.md#功能)。
 
 ---
 
@@ -61,7 +62,7 @@ dotnet build CtsAgent.csproj -c Release `
 
    ```
    ==================================================
-     CTS Agent v1.0.0  已加载
+     CTS Agent v1.3.6  已加载
      功能范围：仅自动点击（无购买 / 无解锁 / 不改数值）
      命名管道：CtsStudio.Agent
      初始状态：已停止  速率 10/s  遵守游戏限流 True
@@ -80,7 +81,7 @@ dotnet build CtsAgent.csproj -c Release `
 
 ## 4. 配置项（`BepInEx\config\local.cts.agent.cfg`）
 
-配置项由 BepInEx 在首次启动时自动生成，**精简为 4 项**：
+配置项由 BepInEx 在首次启动时自动生成。下表是自动点击的 4 个常用项，其余函数与参数的配置项在同一个文件里自动生成：
 
 | 节 | 键 | 默认 | 说明 |
 | --- | --- | --- | --- |
@@ -126,6 +127,9 @@ using (var pipe = new NamedPipeClientStream(".", "CtsStudio.Agent", PipeDirectio
 
 ### 5.2 请求
 
+下表是基础命令；宿主还可以透传 `setFunction` / `runFunction` 与各函数的 `set*` 命令，
+完整命令集见 `Plugin.Commands.cs`。
+
 | 请求 | 含义 |
 | --- | --- |
 | `{"cmd":"start"}` | 启动自动点击（等价于把 `Enabled` 置 true 并落盘） |
@@ -147,16 +151,18 @@ using (var pipe = new NamedPipeClientStream(".", "CtsStudio.Agent", PipeDirectio
 
 ### 5.3 响应
 
+下面是简化示例；实际状态字段随功能增加（完整字段见 `AgentServer.AgentStatus` 与宿主 `AgentStatusMapper`）。
+
 **成功响应**（`ok` 为 `true`，字段集与协议完全一致）：
 
 ```json
-{"ok":true,"connected":true,"running":false,"rate":10,"respectLimit":true,"tapCount":0,"verifiedTaps":0,"notReadySkips":0,"limitSkips":0,"failCount":0,"lastError":"","lastRate":0,"bankALog10":"","version":"1.0.0"}
+{"ok":true,"connected":true,"running":false,"rate":10,"respectLimit":true,"tapCount":0,"verifiedTaps":0,"notReadySkips":0,"limitSkips":0,"failCount":0,"lastError":"","lastRate":0,"bankALog10":"","version":"1.3.6"}
 ```
 
 **失败响应**（额外多一个 `error` 字段，其余字段照常回带，便于客户端同步状态）：
 
 ```json
-{"ok":false,"connected":true,"running":false,"rate":10,"respectLimit":true,"tapCount":0,"verifiedTaps":0,"notReadySkips":0,"limitSkips":0,"failCount":0,"lastError":"","lastRate":0,"bankALog10":"","version":"1.0.0","error":"未知命令: foo"}
+{"ok":false,"connected":true,"running":false,"rate":10,"respectLimit":true,"tapCount":0,"verifiedTaps":0,"notReadySkips":0,"limitSkips":0,"failCount":0,"lastError":"","lastRate":0,"bankALog10":"","version":"1.3.6","error":"未知命令: foo"}
 ```
 
 所有命令的响应都是**同一份完整状态**——客户端发完命令后无需再补一次 `status` 往返。
@@ -178,7 +184,7 @@ using (var pipe = new NamedPipeClientStream(".", "CtsStudio.Agent", PipeDirectio
 | `lastError` | string | 最近一次错误描述（`类型名: 消息`），无错误时为空串 |
 | `lastRate` | number | **实测速率**：最近一个 1 秒窗口内实际完成的点击次数 |
 | `bankALog10` | string | 当前 `bank.a`（EVO）量级的可读形式，如 `"9.63e43"`；取不到时为空串 |
-| `version` | string | 插件版本，固定 `"1.0.0"` |
+| `version` | string | 插件版本，如 `"1.3.6"`（随 `CtsAgent.csproj` 的 `<Version>`） |
 | `error` | string | **仅失败响应出现**，人类可读的失败原因 |
 
 ---
@@ -277,5 +283,6 @@ Unity 的 API **只能在主线程调用**，而命名管道的 accept / 读写*
 
 ## 9. 版本
 
-- `1.0.0` —— 从 `CtsAuto` v1.0.0 派生：删除 IMGUI / 热键 / 存档诊断，
-  新增命名管道 IPC，配置项精简为 4 项，`Enabled` 默认改为 `false`。
+当前版本见 `CtsAgent.csproj` 的 `<Version>` 与仓库根 README 的版本徽章。
+
+- `1.0.0` —— 从 `CtsAuto` v1.0.0 派生：新增命名管道 IPC，`Enabled` 默认改为 `false`。

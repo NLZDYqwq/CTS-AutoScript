@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-8.0-512BD4)](https://dotnet.microsoft.com/)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-lightgrey)]()
-[![Version](https://img.shields.io/badge/version-1.3.4-brightgreen)](../../releases/latest)
+[![Version](https://img.shields.io/badge/version-1.3.6-brightgreen)](../../releases/latest)
 
 ![函数总览](docs/screenshots/functions-dark.png)
 
@@ -131,6 +131,24 @@ dotnet build CtsAgent -c Release -p:GameDir="D:\Steam\steamapps\common\Cell to S
 
 
 ## 更新日志
+
+### v1.3.6
+
+- 修复：现实升级页「推荐优先 / 只按推荐 / 价格优先」按钮点了不动。
+  宿主把插件状态转给界面时用白名单逐字段拷贝，漏了 `realityBuyMode`，界面回落成 `auto`，
+  每秒一次的状态刷新又把按钮改回去；顺带补上同类的 `realityFallbackToCost` 与 `tapTargetsSelected`。
+
+### v1.3.5
+
+**活动推图 · 建模与逻辑修正（多币种活动应当明显变快）**
+
+- 修复：等待时间里只给当前操作的币种加钱，其余币种被当成冻结的（完成时间高估 1.05~1.76 倍）。
+- 修复：跨槽生成器（花 A 币产 B 币）的产出被记到成本币种，money 的 a→b→e→f 转换链整条走不通。
+- 修复：跨槽生成器被伪回本值误筛（A 币成本减 B 币收入，假回本 10⁹~10¹⁶ 秒）。
+- 修复：目标全锁时「干等着买门」，改为按回本周期投资压缩买门时间。
+- 修复：用付费货币（达尔文币）计价的节点会被自动购买；改为识别外部货币并剔除。
+- 修复：够钱时等待时间被算成无穷，导致「明明买得起」被判成推演不可估算。
+- 清理：删除已废弃的新规划器与「不投资基线」诊断指标。
 
 ### v1.3.4
 
