@@ -416,7 +416,7 @@ namespace CtsAgent{
             }
             Log.LogInfo("==================================================");
             Log.LogInfo($"  {PluginName} v{PluginVersion}  已加载");
-            Log.LogInfo("  功能范围：仅自动点击（无购买 / 无解锁 / 不改数值）");
+            Log.LogInfo("  功能范围：8 个自动化函数（点击 / 领奖励 / 购买 / 重启 / 预测矩阵 / 活动推图，游戏侧执行）");
             Log.LogInfo($"  命名管道：{AgentServer.DefaultPipeName}");
             Log.LogInfo($"  初始状态：{(_running ? "运行中" : "已停止")}  速率 {_rate:0.##}/s  遵守游戏限流 {_respectLimit}");
             Log.LogInfo("==================================================");
