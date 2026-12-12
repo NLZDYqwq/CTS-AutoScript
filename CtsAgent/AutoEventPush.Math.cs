@@ -138,7 +138,11 @@ namespace CtsAgent
             Node node = _nodes[cand];
             int s = node.SlotIdx;
             _banksScratch[s] = LogSub(_banksScratch[s], node.CostLog);
-            _incomeScratch[s] = LogAdd(_incomeScratch[s], node.UnitIncomeLog);
+            // 单位产量记到「产出槽」：跨槽生成器（花 A 币产 B 币）的产能属于 B，
+            // 记到成本槽 A 会让转换链在候选推演里走不通（与 RolloutCore 买账口径保持一致）。
+            int islot = node.IncomeSlotIdx >= 0 ? node.IncomeSlotIdx : s;
+            if (islot < 0 || islot > 3) islot = s;
+            _incomeScratch[islot] = LogAdd(_incomeScratch[islot], node.UnitIncomeLog);
 
             int preGen = -1;          // 已作为生成器买过 1 次 → 推演里它的可买次数要少 1
             int left = _goalCount;
@@ -161,7 +165,10 @@ namespace CtsAgent
                     {
                         int effNode = _model.EffTarget[e];
                         if (effNode < 0 || effNode >= n) continue;
-                        _incomeScratch[_model.SlotOf[effNode]] += _model.EffBoostLog[e];
+                        int eslot = (_model.IncomeSlotOf != null && _model.IncomeSlotOf.Length > effNode)
+                            ? _model.IncomeSlotOf[effNode] : _model.SlotOf[effNode];
+                        if (eslot < 0 || eslot > 3) eslot = _model.SlotOf[effNode];
+                        _incomeScratch[eslot] += _model.EffBoostLog[e];
                     }
                 }
                 if (left <= 0)
@@ -184,7 +191,8 @@ namespace CtsAgent
         /// 用**本轮统一的计划视界 window** 推演尾部（而不是旧实现里那个「来自别人的基线」的窗口）。
         /// 与旧入口的差别见 <see cref="RolloutAfterBuyCore"/> 的注释（补 N1 效果/涨价、扣可买次数）。
         ///
-        /// 旧入口 <see cref="RolloutAfterBuy(int)"/> 保持逐位不变：74 项离线基准、主模拟都靠它。
+        /// 旧入口 <see cref="RolloutAfterBuy(int)"/> 只改槽位口径（跨槽生成器/效果记到产出槽），
+        /// 单币种活动行为不变；74 项离线基准用的合成形状没有跨槽信息，因此也不受影响。
         /// </summary>
         private RolloutResult RolloutAfterBuy(int cand, double window, bool gateExempt)
         {
@@ -762,7 +770,10 @@ namespace CtsAgent
 
             int s = m.SlotOf[cand];
             m.ProbeBanks[s] = LogSub(m.ProbeBanks[s], m.CostLog[cand]);
-            m.ProbeIncome[s] = LogAdd(m.ProbeIncome[s], m.UnitIncome[cand]);
+            // 单位产量记到「产出槽」：与 RolloutCore 买下节点后那段逐字一致（跨槽生成器花 A 产 B）。
+            int islot = (m.IncomeSlotOf != null && m.IncomeSlotOf.Length > cand) ? m.IncomeSlotOf[cand] : s;
+            if (islot < 0 || islot > 3) islot = s;
+            m.ProbeIncome[islot] = LogAdd(m.ProbeIncome[islot], m.UnitIncome[cand]);
 
             // 条目自带的产量效果：与 RolloutCore 买下节点后那段逐字一致
             if (m.EffStart != null && m.EffStart.Length > cand + 1 && m.EffTarget != null)
@@ -772,7 +783,10 @@ namespace CtsAgent
                 {
                     int effNode = m.EffTarget[e];
                     if (effNode < 0 || effNode >= n) continue;
-                    m.ProbeIncome[m.SlotOf[effNode]] += m.EffBoostLog[e];
+                    int eslot = (m.IncomeSlotOf != null && m.IncomeSlotOf.Length > effNode)
+                        ? m.IncomeSlotOf[effNode] : m.SlotOf[effNode];
+                    if (eslot < 0 || eslot > 3) eslot = m.SlotOf[effNode];
+                    m.ProbeIncome[eslot] += m.EffBoostLog[e];
                 }
             }
 
