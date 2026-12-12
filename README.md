@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-8.0-512BD4)](https://dotnet.microsoft.com/)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-lightgrey)]()
-[![Version](https://img.shields.io/badge/version-1.3.7-brightgreen)](../../releases/latest)
+[![Version](https://img.shields.io/badge/version-1.3.8-brightgreen)](../../releases/latest)
 
 ![函数总览](docs/screenshots/functions-dark.png)
 
@@ -131,6 +131,20 @@ dotnet build CtsAgent -c Release -p:GameDir="D:\Steam\steamapps\common\Cell to S
 
 
 ## 更新日志
+
+### v1.3.8
+
+**修复**
+
+- 修复：打开「自动领奖励」总开关会强行打开「加速续满」（手动关掉后一开总开关又被顶开）。
+  总开关只控制「是否执行自动领奖励」，子开关改为记录用户偏好、原样保留。
+
+**界面清理**
+
+- 去掉每个页面大标题下的副标题、字段下的解释小字、函数卡描述、花园「说明」卡、
+  统计页成句说明、设置页开关说明（保留单位、状态、警告与动态信息）。
+- 删除 WIP 药丸、呼吸灯动画、函数卡「固定」文字；侧栏快速开关改为默认灰描边。
+- 状态按钮改写动作「开始 / 停止」；字号收敛到 4 档（12/13/15/20）；圆角统一到令牌。
 
 ### v1.3.7
 
