@@ -470,6 +470,11 @@ namespace CtsStudio.Core
                 // ★ 点击目标的多选结果（空 = 全部适用）：前端用它渲染选中态，
                 //   漏了就会让「点击货币清单」永远显示全选。
                 Copy(src, obj, "tapTargetsSelected");
+                // ★ 进度条自动点击开关：前端用它渲染设置页的开关（app.js 里
+                //   `if (s.tapProgressBar !== undefined)`）。漏了之后前端只能保持默认值 true，
+                //   重启宿主后「关着」的开关会显示成「开着」——与 v1.3.6 的 realityBuyMode
+                //   是同一类漏传（插件发了、前端读了、这一层没转发）。
+                Copy(src, obj, "tapProgressBar");
                 Copy(src, obj, "simType");
                 Copy(src, obj, "simSkips");
                 Copy(src, obj, "currencyNames");
@@ -478,6 +483,9 @@ namespace CtsStudio.Core
                 Copy(src, obj, "version");
 
                 // 自动领奖励（加速 / 机器人 / 离线奖励）
+                // ★ 「自动领奖励」总开关的权威值：前端 fnOnFromStatus 在 functions[] 缺席时
+                //   回落到它（app.js 注释写明「用总开关的权威值，不要拿子模式反推」）。
+                Copy(src, obj, "autoRewardOn");
                 Copy(src, obj, "autoBoost");
                 Copy(src, obj, "autoNanobot");
                 Copy(src, obj, "autoOffline");
