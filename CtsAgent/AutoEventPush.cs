@@ -45,6 +45,9 @@ namespace CtsAgent
         private static readonly int[] EmptyInts = new int[0];
         private static readonly double[] EmptyDoubles = new double[0];
         private const float DecisionIntervalSeconds = 0.5f;
+        // 同一 tick 内批量购买生成器：推演说该买多个生产器时，一次买齐（不必每买一个都等下一拍 0.5 秒）。
+        private const int MaxGeneratorBatchPerTick = 8;
+        private const double GeneratorBatchBudgetMs = 90.0;
         private const float BuyLogSeconds = 5f;
         private const float WarnLogSeconds = 600f;   // 抢购提醒每 10 分钟最多一条，别把日志刷满
         private const int MaxCandidateRollouts = 24;      // Legacy 旧路径的目标候选硬上限（统一模式改用预算反推）
@@ -250,6 +253,44 @@ namespace CtsAgent
             }
             public readonly int[] BestIdx = new int[4];
             public readonly double[] BestLog = new double[4];
+
+            /// <summary>
+            /// 并行候选推演用：给一个 worker 一份独立的 scratch（只共享只读的模型数组）。
+            /// 多个 worker 同时推演不同候选时，ScratchCost / Repeat / Unmet / Have / Probe* / BestIdx 等必须互不干扰。
+            /// </summary>
+            internal RolloutModel CloneScratchForWorker()
+            {
+                var c = new RolloutModel();
+                c.Count = Count;
+                c.CostLog = CostLog;
+                c.SlotOf = SlotOf;
+                c.IncomeSlotOf = IncomeSlotOf;
+                c.MultLog = MultLog;
+                c.UnitIncome = UnitIncome;
+                for (int s = 0; s < 4; s++) c.IncomeGrowth[s] = IncomeGrowth[s];
+                c.Horizon = Horizon;
+                c.EffStart = EffStart;
+                c.EffTarget = EffTarget;
+                c.EffBoostLog = EffBoostLog;
+                c.SlotNodes = SlotNodes;
+                c.RepeatInit = RepeatInit;
+                c.GenExempt = GenExempt;
+                c.HasReq = HasReq;
+                c.SuccStart = SuccStart;
+                c.SuccNode = SuccNode;
+                c.SuccNeed = SuccNeed;
+                c.UnmetInit = UnmetInit;
+                c.HaveInit = HaveInit;
+                c.ExtOk = ExtOk;
+                int n = Count;
+                c.ScratchCost = new double[n];
+                c.Repeat = new int[n];
+                c.Unmet = new int[n];
+                c.Have = new double[SuccNode == null ? 0 : SuccNode.Length];
+                c.BaseRemain = new bool[n];
+                c.ProbeRemain = new bool[n];
+                return c;
+            }
         }
 
         private readonly ManualLogSource _log;
@@ -485,6 +526,7 @@ namespace CtsAgent
         private int _decisionBestLeft;
         private int _decisionBestBought;  // 本轮最优买分支（超时限模式）清掉的目标数
         private bool _decisionFallback;   // 本轮是否走了「两分支都不可估算」的兜底购买
+        private bool _lastBuyWasGenerator;   // 刚结束的这次 Decide 是否成功买下生成器（同一 tick 批量连续买的判据）
 
         // ==================================================================
         // 主循环（Unity 主线程，由 Plugin.Update 调用）
@@ -620,7 +662,23 @@ namespace CtsAgent
                 Log("活动推图 → 建议关闭自动购买·进化技术以免抢购（本插件不改你的设置）");
             }
 
-            Decide(true);
+            // 同一 tick 内批量购买生成器：本次决策买下的是生产器时，立刻重建快照再决策一次；
+            // 若下一决策仍然是「买生产器」就接着买（最多 8 个 / 90 ms），不用每买一个都等下一拍 0.5 秒。
+            int batchBuys = 0;
+            while (true)
+            {
+                Decide(true);
+                if (!_lastBuyWasGenerator) break;
+                batchBuys++;
+                if (batchBuys >= MaxGeneratorBatchPerTick) break;
+                if (_budgetSw.Elapsed.TotalMilliseconds >= GeneratorBatchBudgetMs) break;
+                InSim = IsEventSim();
+                RefreshSimLeft();
+                if (!BuildSnapshot()) break;
+                Bought = Total - _goalCount;
+                UpdateIncomeGrowth();
+                if (Total <= 0 || _goalCount == 0) break;
+            }
         }
 
     }

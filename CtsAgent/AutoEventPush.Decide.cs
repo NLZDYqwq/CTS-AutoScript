@@ -46,9 +46,7 @@ namespace CtsAgent
         private void RememberRolloutCost(long ticks)
         {
             if (ticks <= 0) return;
-            double ms = ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            if (ms <= 0 || double.IsNaN(ms) || double.IsInfinity(ms)) return;
-            _rolloutMsEma = _rolloutMsEma <= 0.05 ? ms : (_rolloutMsEma * 0.7 + ms * 0.3);
+            RememberRolloutCostMs(ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
         }
 
         /// <summary>
@@ -70,6 +68,72 @@ namespace CtsAgent
             return fit;
         }
 
+        /// <summary>并行候选的 worker 数：最多 8 个（别把整机 CPU 占满——Unity 主线程、渲染、游戏逻辑还在跑）。</summary>
+        private static int ParallelCandidateWorkers(int count)
+        {
+            int cores = Environment.ProcessorCount;
+            if (cores < 2) return 1;
+            int w = cores > 8 ? 8 : cores;
+            if (w > count) w = count;
+            return w;
+        }
+
+        /// <summary>
+        /// 候选是否值得走并行：按「候选数 × 单次推演 EMA」估顺序总耗时；太短（&lt;0.6ms）时
+        /// 线程派发开销比省下的还多，且活动里常见的 2~6 个候选往往是 0.03ms 级的小推演 → 走顺序。
+        /// </summary>
+        private bool UseParallelCandidates(int candN)
+        {
+            if (candN < 2 || _rolloutMsEma <= 0.05) return false;
+            return candN * _rolloutMsEma >= 0.6;
+        }
+
+        /// <summary>
+        /// 统一目标模式（活动/事件场景）的候选并行推演：每个 worker 一份独立的 scratch 模型，
+        /// 候选按 k % workers 轮转分配；结果写回 results[k]（与 cands 同序），单候选耗时写进 msOut[k]。
+        /// 逐候选的推演与顺序路径调用的是同一个 RolloutAfterBuyCore，只是换了自己的 scratch 模型，
+        /// 所以「每个候选的结果」与顺序推演逐位一致。返回 false = 没跑并行（调用方退回顺序路径）。
+        /// </summary>
+        internal static bool EvaluateCandidatesParallel(RolloutModel model, double[] banks, double[] income, bool[] remain,
+                                                        int goalCount, List<int> cands, double window, bool gateExempt,
+                                                        RolloutResult[] results, double[] msOut)
+        {
+            int count = cands == null ? 0 : cands.Count;
+            int workers = ParallelCandidateWorkers(count);
+            if (workers <= 1 || results == null || msOut == null || results.Length < count || msOut.Length < count) return false;
+            try
+            {
+                var models = new RolloutModel[workers];
+                for (int w = 0; w < workers; w++) models[w] = model.CloneScratchForWorker();
+                var tasks = new System.Threading.Tasks.Task[workers];
+                for (int w = 0; w < workers; w++)
+                {
+                    int wi = w;
+                    tasks[w] = System.Threading.Tasks.Task.Run(() =>
+                    {
+                        RolloutModel wm = models[wi];
+                        for (int k = wi; k < count; k += workers)
+                        {
+                            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                            RolloutResult r = RolloutAfterBuyCore(wm, banks, income, remain, goalCount, cands[k], window, gateExempt);
+                            msOut[k] = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                            results[k] = r;
+                        }
+                    });
+                }
+                System.Threading.Tasks.Task.WaitAll(tasks);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>单次推演耗时（毫秒）→ EMA（并行路径用；与 RememberRolloutCost 同一公式）。</summary>
+        private void RememberRolloutCostMs(double ms)
+        {
+            if (ms <= 0 || double.IsNaN(ms) || double.IsInfinity(ms)) return;
+            _rolloutMsEma = _rolloutMsEma <= 0.05 ? ms : (_rolloutMsEma * 0.7 + ms * 0.3);
+        }
+
         private void Decide(bool allowBuy)
         {
             _overBudget = false;   // 上一轮（冷启动快照那轮）留下的标记不能带进本轮，否则会一直判「超预算」而不买
@@ -79,6 +143,7 @@ namespace CtsAgent
             _decisionBestLeft = 0;
             _decisionBestBought = 0;
             _decisionFallback = false;
+            _lastBuyWasGenerator = false;
 
             System.Diagnostics.Stopwatch phaseSw = System.Diagnostics.Stopwatch.StartNew();
 
@@ -217,16 +282,40 @@ namespace CtsAgent
             int bestBought = deadlineMode ? -1 : 0;
             int bestLeft = deadlineMode ? int.MaxValue : 0;
             phaseSw.Restart();
-            for (int k = 0; k < _candIdx.Count; k++)
+            // ---- 统一目标模式（活动场景）：候选推演并行（多核）----
+            // 各候选互不依赖（每个 worker 用自己的 scratch 模型），结果按候选原顺序回填后，
+            // 再走与顺序路径完全一样的比较/追踪逻辑 → 选择结果与顺序推演逐位一致。
+            // 旧路径（主模拟/恐龙/超越）仍走逐候选顺序推演，行为不变。
+            int candN = _candIdx.Count;
+            RolloutResult[] parResults = null;
+            double[] parMs = null;
+            if (unified && !_overBudget && UseParallelCandidates(candN))
             {
-                // 耗时保护：单个 Step 超过 DecisionBudgetMs 就立刻放弃本轮推演，绝不卡住游戏主线程
-                if (OverBudget()) { _overBudget = true; break; }
+                parResults = new RolloutResult[candN];
+                parMs = new double[candN];
+                if (!EvaluateCandidatesParallel(_model, _banks, _income, _remain, _goalCount, _candIdx,
+                                                _plan.Window, true, parResults, parMs))
+                    parResults = null;
+            }
+            for (int k = 0; k < candN; k++)
+            {
                 int i = _candIdx[k];
-                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                // 统一目标：候选推演用本轮同一个计划视界 + 开门豁免（与准入/尾部口径一致）；
-                // 旧路径：逐位保留原入口（74 项离线基准靠它）。
-                RolloutResult r = unified ? RolloutAfterBuy(i, _plan.Window, true) : RolloutAfterBuy(i);
-                RememberRolloutCost(System.Diagnostics.Stopwatch.GetTimestamp() - t0);
+                RolloutResult r;
+                if (parResults != null)
+                {
+                    r = parResults[k];
+                    RememberRolloutCostMs(parMs[k]);
+                }
+                else
+                {
+                    // 耗时保护：单个 Step 超过 DecisionBudgetMs 就立刻放弃本轮推演，绝不卡住游戏主线程
+                    if (OverBudget()) { _overBudget = true; break; }
+                    long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    // 统一目标：候选推演用本轮同一个计划视界 + 开门豁免（与准入/尾部口径一致）；
+                    // 旧路径：逐位保留原入口（74 项离线基准靠它）。
+                    r = unified ? RolloutAfterBuy(i, _plan.Window, true) : RolloutAfterBuy(i);
+                    RememberRolloutCost(System.Diagnostics.Stopwatch.GetTimestamp() - t0);
+                }
                 Node cn = _nodes[i];
                 int candBoughtTotal = r.Bought + (cn.InGoal ? 1 : 0);
                 if (_trace)
@@ -260,6 +349,7 @@ namespace CtsAgent
                     _decisionIndex = i;
                 }
             }
+            if (parResults != null && OverBudget()) _overBudget = true;
             if (deadlineMode)
             {
                 _decisionBestBought = bestBought;   // 超时限模式的进度读数（诊断/日志）
@@ -598,6 +688,7 @@ namespace CtsAgent
 
             if (boughtOk)
             {
+                _lastBuyWasGenerator = isGenerator;
                 if (isGenerator)
                 {
                     // 物品不推进度：_goalCount / Bought / Total 一个都不动
