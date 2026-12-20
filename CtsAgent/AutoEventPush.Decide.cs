@@ -638,10 +638,34 @@ namespace CtsAgent
                         if (!double.IsNaN(goalNeed) && !double.IsInfinity(goalNeed)
                             && Math.Log10(Math.Max(goalNeed, 1.0)) < gen.PaybackLog + Math.Log10(2.0))
                         {
-                            buyNow = false;
-                            _decisionIndex = -1;
-                            Plan = "攒钱买目标：下一个 " + nextGoal.Id + "(" + nextGoal.Name + ")" +
-                                   "（还需 " + FormatDuration(goalNeed) + "，暂不买物品）";
+                            double goalNeedLog = Math.Log10(Math.Max(goalNeed, 1.0));
+                            // 别「一票否决」：这一支回本不满足存钱罐判据，但同一轮候选里还有回本更快的生成器
+                            // → 改买那一支，别让「选中了一支不划算的」变成「什么都不买」（真机：计划写着
+                            // 「还需 0 秒，暂不买物品」，生产器一支都不买了）。
+                            int altGen = -1;
+                            double altPayback = double.PositiveInfinity;
+                            for (int ck = 0; ck < _candIdx.Count; ck++)
+                            {
+                                int ci = _candIdx[ck];
+                                Node cn = _nodes[ci];
+                                if (cn.InGoal || cn.Locked || !cn.Repeatable) continue;
+                                if (double.IsNaN(cn.PaybackLog) || double.IsInfinity(cn.PaybackLog)) continue;
+                                if (!(goalNeedLog >= cn.PaybackLog + Math.Log10(2.0))) continue;   // 目标在它的 2×回本之内 → 也不买
+                                if (cn.PaybackLog < altPayback) { altPayback = cn.PaybackLog; altGen = ci; }
+                            }
+                            if (altGen >= 0)
+                            {
+                                _decisionIndex = altGen;
+                                buyNow = true;
+                                Plan = "买物品（回本更快）：" + _nodes[altGen].Id + "(" + _nodes[altGen].Name + ")";
+                            }
+                            else
+                            {
+                                buyNow = false;
+                                _decisionIndex = -1;
+                                Plan = "攒钱买目标：下一个 " + nextGoal.Id + "(" + nextGoal.Name + ")" +
+                                       "（还需 " + FormatDuration(goalNeed) + "，暂不买物品）";
+                            }
                         }
                     }
                 }

@@ -81,7 +81,8 @@ namespace CtsAgent
         internal static double TimeToReachGrow(double bankLog, double incomeLog, double costLog, double growth)
         {
             if (costLog <= NegInf) return 0;
-            if (growth <= 0 || double.IsNaN(growth)) return TimeToReach(bankLog, incomeLog, costLog);
+            // growth 非有限（Infinity/NaN）或约等于 0 时按线性处理：否则「10^x / 除法」会退化成 0 秒。
+            if (growth <= 0 || double.IsNaN(growth) || double.IsInfinity(growth)) return TimeToReach(bankLog, incomeLog, costLog);
             double delta = costLog - bankLog;
             if (delta <= 0) return 0;
             if (double.IsNaN(incomeLog) || incomeLog <= NegInf) return double.PositiveInfinity;
@@ -99,8 +100,12 @@ namespace CtsAgent
             {
                 double cb = Math.Pow(10.0, costLog) - Math.Pow(10.0, bankLog);
                 double r = cb * Math.Pow(10.0, kLog);
-                if (r <= 0 || double.IsNaN(r)) return TimeToReach(bankLog, incomeLog, costLog);
-                t = Math.Log10(1.0 + r) / growth;
+                // r 太小（增长极慢，10^r−1 在 double 里下溢成 0）→ 退化为线性 TimeToReach：
+                // 否则 log10(1+r)/growth 会算出 0 秒（真机：计划显示「还需 0 秒，暂不买物品」）。
+                if (r <= 0 || double.IsNaN(r) || r < 1e-12) return TimeToReach(bankLog, incomeLog, costLog);
+                double lr = Math.Log10(1.0 + r);
+                if (double.IsNaN(lr) || lr <= 1e-12) return TimeToReach(bankLog, incomeLog, costLog);
+                t = lr / growth;
             }
             if (double.IsNaN(t) || t < 0) return 0;
             return t > TimeCap ? TimeCap : t;
