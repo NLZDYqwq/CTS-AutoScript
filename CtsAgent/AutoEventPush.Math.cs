@@ -18,6 +18,13 @@ namespace CtsAgent
         // ==================================================================
         // 数学：全程 log10
         // ==================================================================
+        // 热路径（LogAdd / LogSub / TimeToReachLog）改用 exp/log 形式：实测 Pow 17ns / Log10 5ns，
+        // Exp 6ns / Log 5ns；数学上与 10^x / log10 等价，仅末位舍入可能不同。
+        // TimeToReach / TimeToReachGrow 仍保留原式：它们是最终「用时」的来源，改动舍入会让
+        // 离线 A/B 复演里「银行恰好等于价格」的边界判定翻转（实测：换掉它们后有 1 个形状死锁）。
+        private const double Ln10 = 2.30258509299404568402;
+        private const double InvLn10 = 0.43429448190325182765;
+
         internal static double LogAdd(double x, double y)
         {
             if (double.IsNaN(x) || x <= NegInf) return (double.IsNaN(y) || y <= NegInf) ? NegInf : y;
@@ -26,7 +33,7 @@ namespace CtsAgent
             double lo = x > y ? y : x;
             double d = hi - lo;
             if (d > 17.0) return hi;
-            return hi + Math.Log10(1.0 + Math.Pow(10.0, -d));
+            return hi + Math.Log(1.0 + Math.Exp(-d * Ln10)) * InvLn10;
         }
 
         internal static double LogSub(double x, double y)
@@ -36,7 +43,7 @@ namespace CtsAgent
             if (x <= y) return NegInf;
             double d = x - y;
             if (d > 17.0) return x;
-            return x + Math.Log10(1.0 - Math.Pow(10.0, -d));
+            return x + Math.Log(1.0 - Math.Exp(-d * Ln10)) * InvLn10;
         }
 
         /// <summary>
@@ -58,7 +65,7 @@ namespace CtsAgent
             else
             {
                 // log10(10^(bankLog-incomeLog) * (10^delta - 1))
-                tl = Math.Min(bankLog - incomeLog, 300.0) + delta + Math.Log10(1.0 - Math.Pow(10.0, -delta));
+                tl = Math.Min(bankLog - incomeLog, 300.0) + delta + Math.Log(1.0 - Math.Exp(-delta * Ln10)) * InvLn10;
             }
             if (double.IsNaN(tl)) return double.PositiveInfinity;
             const double capLog = 18.0; // TimeCap = 1e18
@@ -222,6 +229,7 @@ namespace CtsAgent
         /// </summary>
         private static bool IsGateStillNeeded(RolloutModel m, int i, double[] have)
         {
+
             if (have == null || m.SuccStart == null || m.SuccNode == null || m.SuccNeed == null) return false;
             if (i < 0 || i + 1 >= m.SuccStart.Length) return false;
             int from = m.SuccStart[i], to = m.SuccStart[i + 1];
@@ -236,6 +244,7 @@ namespace CtsAgent
                                         double bankLog, double incomeLog, double genLimitLog,
                                         int[] unmet, bool[] extOk, double[] have, bool gateExempt, out double timeLog)
         {
+
             timeLog = double.PositiveInfinity;
             if (idx == null) return -1;
             double[] cost = m.ScratchCost;
@@ -301,17 +310,232 @@ namespace CtsAgent
             return best;
         }
 
+        // ==================================================================
+        // 槽位动作索引（性能）：Segment Tree 替代每一步的整槽扫描
+        // ==================================================================
+        private sealed class SlotTree
+        {
+            public int Size;
+            public int Len;
+            public int[] Idx = EmptyInts;
+            public double[] T = new double[2];
+            public double[] G = new double[2];
+        }
+
+        [ThreadStatic] private static SlotTree[] _slotTrees;
+        [ThreadStatic] private static int[] _slotPos;
+        [ThreadStatic] private static int[] _unlockBuf;
+
+        private static bool GenLeafEligible(RolloutModel m, int i, double[] cost, bool[] remaining, int[] repeat,
+                                            double genLimitLog, int[] unmet, bool[] extOk, double[] have, bool gateExempt)
+        {
+            if (unmet != null && unmet[i] > 0) return false;
+            if (extOk != null && !extOk[i]) return false;
+            if (remaining[i]) return false;
+            if (repeat == null || repeat[i] <= 0) return false;
+            bool crossSlot = m.GenExempt.Length > i && m.GenExempt[i];
+            if (!crossSlot && cost[i] - m.UnitIncome[i] >= genLimitLog)
+            {
+                if (!(gateExempt && IsGateStillNeeded(m, i, have))) return false;
+            }
+            return true;
+        }
+
+        private static void BuildSlotTrees(RolloutModel m, double[] cost, bool[] remaining, int[] repeat,
+                                           double genLimitLog, int[] unmet, bool[] extOk, double[] have, bool gateExempt)
+        {
+            int n = m.Count;
+            if (_slotTrees == null) _slotTrees = new SlotTree[4];
+            if (_slotPos == null || _slotPos.Length < n) _slotPos = new int[n];
+            if (_unlockBuf == null || _unlockBuf.Length < n) _unlockBuf = new int[n];
+            for (int s = 0; s < 4; s++)
+            {
+                int[] idx = m.SlotNodes[s];
+                int len = idx == null ? 0 : idx.Length;
+                int size = 1;
+                while (size < len) size <<= 1;
+                SlotTree st = _slotTrees[s];
+                if (st == null || st.T.Length < 2 * size)
+                {
+                    st = new SlotTree();
+                    st.T = new double[2 * size];
+                    st.G = new double[2 * size];
+                    _slotTrees[s] = st;
+                }
+                st.Size = size;
+                st.Len = len;
+                st.Idx = idx == null ? EmptyInts : idx;
+                double[] T = st.T, G = st.G;
+                for (int p = 0; p < size; p++)
+                {
+                    double tv = double.PositiveInfinity, gv = double.PositiveInfinity;
+                    if (p < len)
+                    {
+                        int i = idx[p];
+                        _slotPos[i] = p;
+                        if (unmet == null || unmet[i] <= 0)
+                        {
+                            if (extOk == null || extOk[i])
+                            {
+                                if (remaining[i]) tv = cost[i];
+                                else if (GenLeafEligible(m, i, cost, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt))
+                                    gv = cost[i];
+                            }
+                        }
+                    }
+                    T[size + p] = tv;
+                    G[size + p] = gv;
+                }
+                for (int p = size - 1; p >= 1; p--)
+                {
+                    double l = T[p << 1], r = T[p << 1 | 1];
+                    T[p] = l < r ? l : r;
+                    l = G[p << 1]; r = G[p << 1 | 1];
+                    G[p] = l < r ? l : r;
+                }
+            }
+        }
+
+        /// <summary>扫描序最靠前、且值 ≤ limit 的叶子（对应 PickEarliest 的「第一个够钱」）。</summary>
+        private static int FindFirstLE(double[] tree, int size, double limit)
+        {
+            if (tree[1] > limit) return -1;
+            int node = 1;
+            while (node < size)
+            {
+                node <<= 1;
+                if (tree[node] > limit) node |= 1;
+            }
+            return node - size;
+        }
+
+        /// <summary>值等于 value 的最左叶子（并列时取扫描序靠前的，对应 PickEarliest 的严格小于）。</summary>
+        private static int FindFirstMin(double[] tree, int size, double value)
+        {
+            int node = 1;
+            while (node < size)
+            {
+                node <<= 1;
+                if (tree[node] > value) node |= 1;
+            }
+            return node - size;
+        }
+
+        private static void TreeSet(double[] tree, int size, int pos, double value)
+        {
+            int p = size + pos;
+            if (tree[p] == value) return;
+            tree[p] = value;
+            for (p >>= 1; p >= 1; p >>= 1)
+            {
+                double l = tree[p << 1], r = tree[p << 1 | 1];
+                double nv = l < r ? l : r;
+                if (tree[p] == nv) break;
+                tree[p] = nv;
+            }
+        }
+
+        /// <summary>买下 best 之后更新它在槽索引里的叶子（目标出局 / 生成器新价）。</summary>
+        private static void AfterBuyUpdateLeaf(RolloutModel m, int best, bool wasTarget, double[] cost, bool[] remaining, int[] repeat,
+                                               double genLimitLog, int[] unmet, bool[] extOk, double[] have, bool gateExempt)
+        {
+            int s = m.SlotOf[best];
+            SlotTree st = _slotTrees[s];
+            int pos = _slotPos[best];
+            if (wasTarget) TreeSet(st.T, st.Size, pos, double.PositiveInfinity);
+            double gv = GenLeafEligible(m, best, cost, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt) ? cost[best] : double.PositiveInfinity;
+            TreeSet(st.G, st.Size, pos, gv);
+        }
+
+        /// <summary>解锁传播让某些节点的 unmet 归零：把它们按当前状态补进槽索引。</summary>
+        private static void AfterUnlockUpdateLeaf(RolloutModel m, int k, double[] cost, bool[] remaining, int[] repeat,
+                                                  double genLimitLog, int[] unmet, bool[] extOk, double[] have, bool gateExempt)
+        {
+            int s = m.SlotOf[k];
+            SlotTree st = _slotTrees[s];
+            int pos = _slotPos[k];
+            TreeSet(st.T, st.Size, pos, remaining[k] ? cost[k] : double.PositiveInfinity);
+            double gv = GenLeafEligible(m, k, cost, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt) ? cost[k] : double.PositiveInfinity;
+            TreeSet(st.G, st.Size, pos, gv);
+        }
+
         // 重扫某一个槽位的「最早到达」动作（胜者算一次 TimeToReachLog 即可）。
         // 动作池 = 剩余目标 ∪ 值得买的生成器：目标优先（并列时先推进度），生成器必须严格更早到达才顶掉目标。
+        // 用槽位 Segment Tree 取「第一个够钱」/「最便宜」，把每步的 O(槽节点数) 扫描降到 O(log 槽节点数)。
         private static void ScanSlot(RolloutModel m, int s, double[] banks, double[] income, bool[] remaining, int[] repeat,
                                      double genLimitLog, int[] unmet, bool[] extOk, double[] have, bool gateExempt)
         {
-            int[] idx = m.SlotNodes[s];
+
+            SlotTree st = _slotTrees[s];
+            int[] idx = st.Idx;
+            int size = st.Size;
+            double[] T = st.T, G = st.G;
+            double[] cost = m.ScratchCost;
             double bankLog = banks[s];
             double incomeLog = income[s];
-            double targetLog, genLog;
-            int target = PickEarliest(m, idx, remaining, repeat, false, bankLog, incomeLog, genLimitLog, unmet, extOk, have, gateExempt, out targetLog);
-            int gen = PickEarliest(m, idx, remaining, repeat, true, bankLog, incomeLog, genLimitLog, unmet, extOk, have, gateExempt, out genLog);
+
+            // ---- 目标 ----
+            int target;
+            double targetLog;
+            int tp = FindFirstLE(T, size, bankLog);
+            if (tp >= 0)
+            {
+                // 目标已够钱 → 到达时间 -inf；生成器不可能「严格更早」（genLog < -inf 恒不成立），直接选目标。
+                m.BestIdx[s] = idx[tp];
+                m.BestLog[s] = double.NegativeInfinity;
+                return;
+            }
+            else
+            {
+                double minT = T[1];
+                if (double.IsPositiveInfinity(minT))
+                {
+                    target = -1;
+                    targetLog = double.PositiveInfinity;
+                }
+                else
+                {
+                    target = idx[FindFirstMin(T, size, minT)];
+                    targetLog = TimeToReachLog(bankLog, incomeLog, minT);
+                    if (targetLog >= 12.0)
+                        target = PickEarliest(m, idx, remaining, repeat, false, bankLog, incomeLog, genLimitLog, unmet, extOk, have, gateExempt, out targetLog);
+                }
+            }
+
+            // ---- 生成器（叶子可能因回本窗口收紧/门已满足而过期：取到时懒校验并摘除）----
+            int gen = -1;
+            double genLog = double.PositiveInfinity;
+            while (true)
+            {
+                int gp = FindFirstLE(G, size, bankLog);
+                if (gp >= 0)
+                {
+                    int i = idx[gp];
+                    if (GenLeafEligible(m, i, cost, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt))
+                    {
+                        gen = i;
+                        genLog = double.NegativeInfinity;
+                        break;
+                    }
+                    TreeSet(G, size, gp, double.PositiveInfinity);
+                    continue;
+                }
+                double minG = G[1];
+                if (double.IsPositiveInfinity(minG)) break;
+                int q = FindFirstMin(G, size, minG);
+                int gi = idx[q];
+                if (!GenLeafEligible(m, gi, cost, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt))
+                {
+                    TreeSet(G, size, q, double.PositiveInfinity);
+                    continue;
+                }
+                gen = gi;
+                genLog = TimeToReachLog(bankLog, incomeLog, minG);
+                if (genLog >= 12.0)
+                    gen = PickEarliest(m, idx, remaining, repeat, true, bankLog, incomeLog, genLimitLog, unmet, extOk, have, gateExempt, out genLog);
+                break;
+            }
+
             if (gen >= 0 && genLog < targetLog) { m.BestIdx[s] = gen; m.BestLog[s] = genLog; }
             else { m.BestIdx[s] = target; m.BestLog[s] = targetLog; }
         }
@@ -322,6 +546,13 @@ namespace CtsAgent
         /// 每步只碰这一个节点的后继，绝不整表重扫。
         /// </summary>
         private static int PropagateUnlock(RolloutModel m, int node, int[] unmet, double[] have, bool[] extOk)
+        {
+            int c = 0;
+            return PropagateUnlock(m, node, unmet, have, extOk, null, ref c);
+        }
+
+        private static int PropagateUnlock(RolloutModel m, int node, int[] unmet, double[] have, bool[] extOk,
+                                           int[] unlocked, ref int unlockedCount)
         {
             if (node < 0 || unmet == null || have == null) return 0;
             int mask = 0;
@@ -337,7 +568,11 @@ namespace CtsAgent
                 have[e] = h;
                 if (!(h > need)) continue;
                 unmet[k]--;
-                if (unmet[k] == 0 && (extOk == null || extOk[k])) mask |= 1 << m.SlotOf[k];
+                if (unmet[k] == 0 && (extOk == null || extOk[k]))
+                {
+                    mask |= 1 << m.SlotOf[k];
+                    if (unlocked != null && unlockedCount < unlocked.Length) unlocked[unlockedCount++] = k;
+                }
             }
             return mask;
         }
@@ -774,7 +1009,9 @@ namespace CtsAgent
 
             int incSlot = (m.IncomeSlotOf != null && m.IncomeSlotOf.Length > cand) ? m.IncomeSlotOf[cand] : costSlot;
             if (incSlot < 0 || incSlot >= 4) incSlot = costSlot;
-            income[incSlot] = LogAdd(income[incSlot], m.UnitIncome[cand]);
+            double unitInc = m.UnitIncome[cand];
+            // 目标/升级节点没有单位产量（-inf）→ LogAdd 恒等于原值，跳过（每步省一次超越函数）。
+            if (!(double.IsNaN(unitInc) || unitInc <= NegInf)) income[incSlot] = LogAdd(income[incSlot], unitInc);
 
             if (!applyEffects) return;
             if (m.EffStart == null || m.EffTarget == null || m.EffStart.Length <= cand + 1) return;
@@ -789,10 +1026,261 @@ namespace CtsAgent
             }
         }
 
+        /// <summary>算「还要等多久」的线性秒数（相对当前时刻），供快速推演用。idx&lt;0 / +inf 表示无候选。</summary>
+        private static double OffFromLog(int idx, double bestLog)
+        {
+            if (idx < 0) return double.PositiveInfinity;
+            if (bestLog <= NegInf) return 0.0;
+            if (double.IsPositiveInfinity(bestLog) || double.IsNaN(bestLog)) return double.PositiveInfinity;
+            double v = Math.Pow(10.0, bestLog);
+            return v > TimeCap ? TimeCap : v;
+        }
+
+        /// <summary>把币槽的银行余额懒推进到当前时刻（等待期间其余币种也在累积）。</summary>
+        private static void AdvanceBankTo(int s, double t, double[] bankAt, double[] banks, double[] income)
+        {
+            if (t <= bankAt[s]) return;
+            double last = bankAt[s];
+            bankAt[s] = t;
+            double dLog = Math.Log10(t - last);
+            if (double.IsNaN(dLog) || double.IsInfinity(dLog) || dLog <= NegInf) return;
+            banks[s] = LogAdd(banks[s], income[s] + dLog);
+        }
+
+        /// <summary>
+        /// 无收入增长率（四槽 IncomeGrowth 全为 0）时的快速推演：与 RolloutCore 语义等价，但不再每一步
+        /// 对「其余三个槽」重算 TimeToReachLog / 重加银行余额，而是维护「还剩多久到账」的相对秒数：
+        ///   · 等待 Δ 秒 → 所有槽的剩余时间同时减 Δ（一次减法，不再逐个做对数运算）
+        ///   · 跨槽给出最早到达的槽时，只把该槽的余额懒推进到当前时刻（LogAdd 一次），其余槽不动
+        /// 这样「多货币并行累积」从每步 O(槽数) 次超越函数降到只在真正操作/重扫该槽时才算。
+        /// 增长率非零的场景（挂机收入正在变）仍走原 RolloutCore，行为不变。
+        /// </summary>
+        private static RolloutResult RolloutCoreFast(RolloutModel m, double[] banks, double[] income, bool[] remaining, int count,
+                                                     int preBoughtGen, bool allowGen, double genWindowSeconds, int preBoughtNode,
+                                                     bool gateExempt, int preBoughtCostNode)
+        {
+            int n = m.Count;
+            int[] repeat = null;
+            if (allowGen)
+            {
+                if (m.Repeat.Length < n) m.Repeat = new int[n];
+                repeat = m.Repeat;
+                int[] init = m.RepeatInit;
+                int len = init == null ? 0 : init.Length;
+                for (int i = 0; i < n; i++)
+                {
+                    int v = i < len ? init[i] : 0;
+                    repeat[i] = v > RepeatBudgetCap ? RepeatBudgetCap : (v > 0 ? v : 0);
+                }
+                if (preBoughtGen >= 0 && preBoughtGen < n && repeat[preBoughtGen] > 0) repeat[preBoughtGen]--;
+            }
+
+            int[] unmet = null;
+            double[] have = null;
+            bool[] extOk = null;
+            int dirtyMask = 0;
+            if (m.HasReq && m.SuccStart != null && m.SuccStart.Length >= n + 1 && m.UnmetInit != null && m.UnmetInit.Length >= n)
+            {
+                if (m.Unmet.Length < n) m.Unmet = new int[n];
+                unmet = m.Unmet;
+                Array.Copy(m.UnmetInit, unmet, n);
+                int ec = m.SuccNode == null ? 0 : m.SuccNode.Length;
+                if (m.Have.Length < ec) m.Have = new double[ec];
+                have = m.Have;
+                for (int e = 0; e < ec; e++) have[e] = m.HaveInit != null && e < m.HaveInit.Length ? m.HaveInit[e] : 0.0;
+                extOk = m.ExtOk != null && m.ExtOk.Length >= n ? m.ExtOk : null;
+                if (preBoughtNode >= 0 && preBoughtNode < n) PropagateUnlock(m, preBoughtNode, unmet, have, extOk);
+            }
+
+            int genAllow = allowGen ? GenStepAllowance(m, n) : 0;
+            if (genAllow > GenStepCap) genAllow = GenStepCap;
+            int budget = count + genAllow;
+            if (budget > RolloutMaxSteps) budget = RolloutMaxSteps;
+
+            double[] cost = m.ScratchCost;
+            for (int i = 0; i < n; i++) cost[i] = m.CostLog[i];
+            if (preBoughtCostNode >= 0 && preBoughtCostNode < n) cost[preBoughtCostNode] += m.MultLog[preBoughtCostNode];
+
+            double genLimitLog = allowGen ? GenLimitLog(genWindowSeconds, 0) : double.NegativeInfinity;
+            BuildSlotTrees(m, cost, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
+            for (int s0 = 0; s0 < 4; s0++) ScanSlot(m, s0, banks, income, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
+
+            double[] off = new double[4];
+            double[] bankAt = new double[4];
+            for (int s0 = 0; s0 < 4; s0++)
+            {
+                off[s0] = OffFromLog(m.BestIdx[s0], m.BestLog[s0]);
+                bankAt[s0] = 0.0;   // 余额基准 = 时刻 0
+            }
+
+            double t = 0;
+            int bought = 0;
+            int genBuys = 0;
+            bool genBlocked = false;
+            bool reviveGens = false;
+
+            for (int step = 0; step < budget; step++)
+            {
+                if (allowGen && !genBlocked && (budget - step) <= count)
+                {
+                    genBlocked = true;
+                    reviveGens = true;
+                    genLimitLog = double.NegativeInfinity;
+                    for (int s0b = 0; s0b < 4; s0b++)
+                    {
+                        AdvanceBankTo(s0b, t, bankAt, banks, income);
+                        ScanSlot(m, s0b, banks, income, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
+                        off[s0b] = OffFromLog(m.BestIdx[s0b], m.BestLog[s0b]);
+                    }
+                }
+
+                int best = -1;
+                double bestOff = double.PositiveInfinity;
+                for (int s0 = 0; s0 < 4; s0++)
+                {
+                    if (m.BestIdx[s0] < 0) continue;
+                    if (off[s0] < bestOff) { bestOff = off[s0]; best = m.BestIdx[s0]; }
+                }
+                if (best < 0 || double.IsPositiveInfinity(bestOff)) return Unreachable(t, bought, count);
+                int bs = m.SlotOf[best];
+                double bestTime = bestOff;
+                double limit = (m.Horizon > 0 && !double.IsInfinity(m.Horizon)) ? m.Horizon : RolloutUnreachable;
+                if (double.IsInfinity(bestTime) || bestTime >= limit) return Unreachable(t, bought, count);
+
+                t += bestTime;
+                if (t >= limit || t >= TimeCap) return Unreachable(t, bought, count);
+                if (bestTime > 0)
+                {
+                    for (int s2 = 0; s2 < 4; s2++)
+                    {
+                        double o = off[s2];
+                        if (double.IsPositiveInfinity(o)) continue;
+                        o -= bestTime;
+                        off[s2] = o > 0 ? o : 0.0;
+                    }
+                }
+                AdvanceBankTo(bs, t, bankAt, banks, income);
+
+                // 买下这一件会改 income（本槽单位产量 + 条目效果目标槽）→ 先把这些槽的余额按「旧收入」
+                // 结算到当前时刻，再改收入；否则懒推进会用新收入去补它生效之前的等待，把余额算多。
+                int changedMask = 0;
+                {
+                    int incSlot = (m.IncomeSlotOf != null && m.IncomeSlotOf.Length > best) ? m.IncomeSlotOf[best] : m.SlotOf[best];
+                    if (incSlot < 0 || incSlot >= 4) incSlot = m.SlotOf[best];
+                    changedMask |= 1 << incSlot;
+                    AdvanceBankTo(incSlot, t, bankAt, banks, income);
+                    if (m.EffStart != null && m.EffTarget != null && m.EffStart.Length > best + 1)
+                    {
+                        for (int e = m.EffStart[best]; e < m.EffStart[best + 1] && e < m.EffTarget.Length; e++)
+                        {
+                            int effNode = m.EffTarget[e];
+                            if (effNode < 0 || effNode >= m.Count) continue;
+                            int effSlot = (m.IncomeSlotOf != null && m.IncomeSlotOf.Length > effNode)
+                                ? m.IncomeSlotOf[effNode] : m.SlotOf[effNode];
+                            if (effSlot < 0 || effSlot >= 4) effSlot = m.SlotOf[effNode];
+                            changedMask |= 1 << effSlot;
+                            AdvanceBankTo(effSlot, t, bankAt, banks, income);
+                        }
+                    }
+                }
+                ApplyPurchase(m, banks, income, best, cost[best], true);
+                cost[best] += m.MultLog[best];
+                bool wasTarget = remaining[best];
+                if (remaining[best])
+                {
+                    remaining[best] = false;
+                    count--;
+                    bought++;
+                }
+                else if (repeat != null && repeat[best] > 0)
+                {
+                    repeat[best]--;
+                    genBuys++;
+                }
+                if (count <= 0) break;
+                if (allowGen)
+                {
+                    genLimitLog = GenLimitLog(genWindowSeconds, t);
+                    if (reviveGens)
+                    {
+                        reviveGens = false;
+                        BuildSlotTrees(m, cost, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
+                    }
+                }
+                AfterBuyUpdateLeaf(m, best, wasTarget, cost, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
+                int unlockCount = 0;
+                dirtyMask = unmet == null ? 0 : PropagateUnlock(m, best, unmet, have, extOk, _unlockBuf, ref unlockCount);
+                for (int u = 0; u < unlockCount; u++)
+                    AfterUnlockUpdateLeaf(m, _unlockBuf[u], cost, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
+
+                ScanSlot(m, bs, banks, income, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
+                off[bs] = OffFromLog(m.BestIdx[bs], m.BestLog[bs]);
+                for (int d = 0; d < 4; d++)
+                {
+                    if (d == bs) continue;
+                    if ((dirtyMask & (1 << d)) != 0)
+                    {
+                        AdvanceBankTo(d, t, bankAt, banks, income);
+                        ScanSlot(m, d, banks, income, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
+                        off[d] = OffFromLog(m.BestIdx[d], m.BestLog[d]);
+                        continue;
+                    }
+                    int bi = m.BestIdx[d];
+                    if (bi < 0)
+                    {
+                        off[d] = double.PositiveInfinity;
+                        continue;
+                    }
+                    if ((changedMask & (1 << d)) != 0)
+                    {
+                        // 该槽的 income 刚被这次购买改过 → 旧口径会立刻按新收入重算到达时间；
+                        // 这里同样按（已结算到当前时刻的）余额 + 新收入重算一次。
+                        off[d] = OffFromLog(bi, TimeToReachLog(banks[d], income[d], cost[bi]));
+                    }
+                    if (!remaining[bi])
+                    {
+                        bool stillOk = repeat != null && repeat[bi] > 0
+                                       && (cost[bi] - m.UnitIncome[bi] < genLimitLog
+                                           || (gateExempt && IsGateStillNeeded(m, bi, have)));
+                        if (!stillOk)
+                        {
+                            AdvanceBankTo(d, t, bankAt, banks, income);
+                            ScanSlot(m, d, banks, income, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
+                            off[d] = OffFromLog(m.BestIdx[d], m.BestLog[d]);
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            if (count > 0) return Unreachable(t, bought, count);
+            RolloutResult done;
+            done.Seconds = t;
+            done.Bought = bought;
+            done.Left = 0;
+            done.GenBuys = genBuys;
+            done.Baseline = 0;
+            return done;
+        }
+
         private static RolloutResult RolloutCore(RolloutModel m, double[] banks, double[] income, bool[] remaining, int count,
                                                  int preBoughtGen, bool allowGen, double genWindowSeconds, int preBoughtNode,
                                                  bool gateExempt, int preBoughtCostNode)
         {
+            // 四槽都没有正的收入增长率 → 走「剩余时间」缓存快路径（与下方逐步累积同语义，见 RolloutCoreFast）。
+            bool noGrowth = true;
+            if (m.IncomeGrowth != null)
+            {
+                for (int s = 0; s < 4; s++)
+                {
+                    double g = m.IncomeGrowth[s];
+                    if (!(double.IsNaN(g) || g <= 0)) { noGrowth = false; break; }
+                }
+            }
+            if (noGrowth)
+                return RolloutCoreFast(m, banks, income, remaining, count, preBoughtGen, allowGen, genWindowSeconds,
+                                       preBoughtNode, gateExempt, preBoughtCostNode);
+
             int n = m.Count;
             int[] repeat = null;
             if (allowGen)
@@ -842,14 +1330,17 @@ namespace CtsAgent
 
             // 每个槽位的「最早到达」动作缓存：一趟扫描按槽位分组，买掉某个动作后只重扫该槽。
             double genLimitLog = allowGen ? GenLimitLog(genWindowSeconds, 0) : double.NegativeInfinity;
+            BuildSlotTrees(m, cost, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
             for (int s0 = 0; s0 < 4; s0++) ScanSlot(m, s0, banks, income, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
 
             double t = 0;
             int bought = 0;
             int genBuys = 0;
             bool genBlocked = false;
+            bool reviveGens = false;
             for (int step = 0; step < budget; step++)
             {
+
                 // 【给目标预留步数】预算 = 目标数 + 物品额度，但每次买物品也吃掉一步却不减少 count。
                 // 物品回本很快时贪心会连买几百次，把留给目标的步数吃光，于是「买物品这支」被判成
                 // 推演不下去（真机现象：不买分支剩 0 项、最优买分支剩 17 项）——两支不可比，
@@ -857,6 +1348,7 @@ namespace CtsAgent
                 if (allowGen && !genBlocked && (budget - step) <= count)
                 {
                     genBlocked = true;
+                    reviveGens = true;
                     genLimitLog = double.NegativeInfinity;      // -inf 门槛让生成器分支全部跳过
                     for (int s0b = 0; s0b < 4; s0b++)
                         ScanSlot(m, s0b, banks, income, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
@@ -921,9 +1413,11 @@ namespace CtsAgent
                         if (g2 > 0) income[s2] += g2 * bestTime;
                     }
                 }
+
                 // 扣钱 + 单位产量 + 效果：与候选入口共用 ApplyPurchase（产出槽口径只有一个来源）
                 ApplyPurchase(m, banks, income, best, cost[best], true);
                 cost[best] += m.MultLog[best];
+                bool wasTarget = remaining[best];
                 if (remaining[best])
                 {
                     // 目标节点：买一次即清空（remaining=false），推进进度
@@ -938,16 +1432,32 @@ namespace CtsAgent
                     genBuys++;
                 }
                 if (count <= 0) break;
-                if (allowGen) genLimitLog = GenLimitLog(genWindowSeconds, t);
+                if (allowGen)
+                {
+                    genLimitLog = GenLimitLog(genWindowSeconds, t);
+                    // genBlocked 只是本次重扫临时把门槛压到 -inf；下一买之后门槛又恢复有限值
+                    // （旧实现同一行为）。索引里被摘除的生成器叶子要按新门槛重建，否则会永久消失。
+                    if (reviveGens)
+                    {
+                        reviveGens = false;
+                        BuildSlotTrees(m, cost, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
+                    }
+                }
+                AfterBuyUpdateLeaf(m, best, wasTarget, cost, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
                 // 解锁传播：O(后继数)。买下的节点让后继的 Have +1，够数就 Unmet--，
                 // 归零即变为可买 —— 把它所在槽位标脏，下面只重扫那几个槽，绝不整表重扫。
-                dirtyMask = unmet == null ? 0 : PropagateUnlock(m, best, unmet, have, extOk);
+                int unlockCount = 0;
+                dirtyMask = unmet == null ? 0 : PropagateUnlock(m, best, unmet, have, extOk, _unlockBuf, ref unlockCount);
+                for (int u = 0; u < unlockCount; u++)
+                    AfterUnlockUpdateLeaf(m, _unlockBuf[u], cost, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
+
                 // ★ 并行累积后，四个槽的「最早到达」缓存理论上都失效了，
                 //   但只有「赢家槽」和「新解锁的槽」的**可用集合**真的变了。
                 //   其余槽只是余额/收入涨了 → 最优仍是上次那个节点，
                 //   用 O(1) 重算它的到达时间即可（不必整表重扫，否则推演慢 4 倍、超 120ms 预算）。
                 //   注意：TimeToReachLog 对 cost 单调，所以「到达最早」等价于「成本最低」，
                 //   缓存下来的 BestIdx 只要仍可用，就仍是 argmin。
+
                 ScanSlot(m, s, banks, income, remaining, repeat, genLimitLog, unmet, extOk, have, gateExempt);
                 for (int d = 0; d < 4; d++)
                 {
@@ -977,6 +1487,7 @@ namespace CtsAgent
                     }
                     m.BestLog[d] = TimeToReachLog(banks[d], income[d], cost[bi]);
                 }
+
             }
 
             if (count > 0) return Unreachable(t, bought, count);
