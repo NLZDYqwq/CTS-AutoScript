@@ -62,7 +62,7 @@ dotnet build CtsAgent.csproj -c Release `
 
    ```
    ==================================================
-     CTS Agent v1.3.8  已加载
+     CTS Agent v1.3.9  已加载
      功能范围：仅自动点击（无购买 / 无解锁 / 不改数值）
      命名管道：CtsStudio.Agent
      初始状态：已停止  速率 10/s  遵守游戏限流 True
@@ -184,7 +184,7 @@ using (var pipe = new NamedPipeClientStream(".", "CtsStudio.Agent", PipeDirectio
 | `lastError` | string | 最近一次错误描述（`类型名: 消息`），无错误时为空串 |
 | `lastRate` | number | **实测速率**：最近一个 1 秒窗口内实际完成的点击次数 |
 | `bankALog10` | string | 当前 `bank.a`（EVO）量级的可读形式，如 `"9.63e43"`；取不到时为空串 |
-| `version` | string | 插件版本，如 `"1.3.8"`（随 `CtsAgent.csproj` 的 `<Version>`） |
+| `version` | string | 插件版本，如 `"1.3.9"`（随 `CtsAgent.csproj` 的 `<Version>`） |
 | `error` | string | **仅失败响应出现**，人类可读的失败原因 |
 
 ---

@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-8.0-512BD4)](https://dotnet.microsoft.com/)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-lightgrey)]()
-[![Version](https://img.shields.io/badge/version-1.3.8-brightgreen)](../../releases/latest)
+[![Version](https://img.shields.io/badge/version-1.3.9-brightgreen)](../../releases/latest)
 
 ![函数总览](docs/screenshots/functions-dark.png)
 
@@ -132,7 +132,7 @@ dotnet build CtsAgent -c Release -p:GameDir="D:\Steam\steamapps\common\Cell to S
 
 ## 更新日志
 
-### 未发布
+### v1.3.9
 
 **活动推图 · 贪心推演提速（多货币 / 四槽）**
 
@@ -157,6 +157,11 @@ dotnet build CtsAgent -c Release -p:GameDir="D:\Steam\steamapps\common\Cell to S
 - **同一 tick 连续买多个生产器**：决策买下的是生成器时，若预算（90ms）与上限（8 个）允许，
   立即重建快照再决策一次；只要下一决策仍是「买生成器」就接着买，不再每买一个都等下一拍 0.5 秒。
   下一决策是目标/没有可买时立刻停（批量只针对生成器）。
+- **修复：「攒钱买目标」一票否决 / 增长极慢时算出「还需 0 秒」**：
+  - `TimeToReachGrow` 在收入增长率极小或非有限时数值下溢，`10^r−1` 变成 0 →
+    算出 0 秒（真机：计划显示「还需 0 秒，暂不买物品」）。现在退回线性 `TimeToReach`。
+  - 「别砸存钱罐」把选中的那一支生成器否掉后直接放弃整轮，同一轮里回本更快的生成器也被连坐 →
+    一支都不买。现在改买候选里「目标剩余 ≥ 2×回本」中回本最快的那支；真没有才继续攒钱。
 
 ### v1.3.8
 
